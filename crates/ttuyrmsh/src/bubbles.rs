@@ -31,6 +31,8 @@ pub struct Opts<'a> {
     pub group: bool,
     /// no half-block padding rows
     pub compact: bool,
+    /// ids of saved messages (marked 🔖)
+    pub saved: &'a std::collections::HashSet<String>,
 }
 
 /// Stable identity of a message in the UI: the server id, or for local
@@ -49,6 +51,8 @@ pub enum Target {
     Reply(String),
     Forward(String),
     Copy(String),
+    /// save / un-save (Teams' bookmark)
+    Save(String),
     /// toggle reaction `key` on message `msg`
     React { msg: String, key: String },
     /// a link in a message
@@ -425,6 +429,12 @@ fn message_rows(m: &Message, o: &Opts, bg: Color, accent: Color, max_inner: usiz
             last.width += 9;
         }
     }
+    if m.id.as_ref().is_some_and(|id| o.saved.contains(id)) {
+        if let Some(last) = rows.last_mut() {
+            last.spans.push(Span::styled(" 🔖", Style::new().bg(bg)));
+            last.width += 3;
+        }
+    }
     if state == Some("failed") {
         rows.push(Row::new(
             vec![Span::styled("(not sent)", Style::new().fg(Color::LightRed).bg(bg))],
@@ -528,6 +538,13 @@ fn action_bar(out: &mut Rendered, msg: &str, mine: bool, o: &Opts) {
         (vec![Span::styled("r", key), Span::styled(" reply", label)], Target::Reply(msg.into())),
         (vec![Span::styled("f", key), Span::styled(" forward", label)], Target::Forward(msg.into())),
         (vec![Span::styled("y", key), Span::styled(" copy", label)], Target::Copy(msg.into())),
+        (
+            vec![
+                Span::styled("s", key),
+                Span::styled(if o.saved.contains(msg) { " 🔖 saved" } else { " save" }, label),
+            ],
+            Target::Save(msg.into()),
+        ),
     ];
     for (i, (react, emoji)) in QUICK.iter().enumerate() {
         items.push((

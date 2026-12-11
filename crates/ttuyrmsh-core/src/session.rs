@@ -30,6 +30,9 @@ pub struct Session {
     pub access_expires_at: i64,
     #[serde(default)]
     pub middle_tier: Option<String>,
+    /// access tokens for other Teams services, by resource (memory only)
+    #[serde(skip)]
+    pub other_tokens: std::collections::HashMap<String, (String, i64)>,
 }
 
 fn now() -> i64 {
@@ -120,6 +123,7 @@ impl Session {
             display_name,
             access_expires_at: now() + tokens.expires_in as i64,
             access_token: tokens.access_token,
+            other_tokens: Default::default(),
         })
     }
 
@@ -131,6 +135,40 @@ impl Session {
     }
 
     /// Base URL of the middle-tier API, e.g. https://teams.microsoft.com/api/mt/amer
+    /// Region of the middle tier and chat aggregation APIs ("amer", "emea", …).
+    pub fn api_region(&self) -> String {
+        self.middle_tier_url()
+            .rsplit('/')
+            .next()
+            .filter(|r| !r.is_empty())
+            .unwrap_or("amer")
+            .to_string()
+    }
+
+    /// An access token for another Teams service (e.g.
+    /// `https://chatsvcagg.teams.microsoft.com`), from the refresh token.
+    pub async fn token_for(&mut self, http: &reqwest::Client, resource: &str) -> Result<String> {
+        if let Some((token, expires)) = self.other_tokens.get(resource) {
+            if expires - now() > 120 {
+                return Ok(token.clone());
+            }
+        }
+        let tokens = auth::refresh(http, &self.tenant, &self.refresh_token, resource)
+            .await
+            .with_context(|| format!("token for {resource}"))?;
+        if let Some(rt) = &tokens.refresh_token {
+            if *rt != self.refresh_token {
+                self.refresh_token = rt.clone();
+                self.save()?;
+            }
+        }
+        self.other_tokens.insert(
+            resource.to_string(),
+            (tokens.access_token.clone(), now() + tokens.expires_in as i64),
+        );
+        Ok(tokens.access_token)
+    }
+
     pub fn middle_tier_url(&self) -> String {
         self.middle_tier.clone().unwrap_or_else(|| {
             format!(

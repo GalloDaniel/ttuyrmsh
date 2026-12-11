@@ -9,6 +9,7 @@ pub mod profiles;
 pub mod reactions;
 pub mod session;
 pub mod sync;
+pub mod teams;
 
 /// Re-exported so front-ends use the same HTTP client type.
 pub use reqwest;

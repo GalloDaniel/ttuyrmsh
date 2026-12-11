@@ -300,6 +300,43 @@ impl Conversation {
     }
 }
 
+/// A page of history: messages oldest first, and the link to the page
+/// before it (None at the start of the conversation).
+pub struct Page {
+    pub messages: Vec<Message>,
+    pub older: Option<String>,
+}
+
+/// A message saved for later (Teams' "Saved"): where it lives.
+#[derive(Debug, Clone)]
+pub struct SavedRef {
+    pub conversation: String,
+    pub message_id: String,
+    /// topic of the chat, when it has one
+    pub topic: Option<String>,
+    /// when it was saved (ms)
+    pub saved_ms: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Meeting {
+    pub subject: Option<String>,
+    pub start: Option<String>,
+    pub end: Option<String>,
+    pub join_url: Option<String>,
+    pub organizer: Option<String>,
+    pub cancelled: bool,
+}
+
+/// What `/v1/threads/{id}` tells about a conversation.
+#[derive(Debug, Clone, Default)]
+pub struct ThreadInfo {
+    /// member MRIs (people only)
+    pub members: Vec<String>,
+    pub topic: Option<String>,
+    pub meeting: Option<Meeting>,
+}
+
 pub struct ChatClient {
     http: reqwest::Client,
     base: String,
@@ -358,6 +395,131 @@ impl ChatClient {
         self.messages_since(conv_id, 1, page_size).await
     }
 
+    /// The latest `page_size` messages, with the link to older ones.
+    pub async fn latest_page(&self, conv_id: &str, page_size: u32) -> Result<Page> {
+        let path = format!(
+            "/v1/users/ME/conversations/{}/messages?view=msnp24Equivalent|supportsMessageProperties&pageSize={page_size}&startTime=1",
+            encode(conv_id)
+        );
+        self.page(&path).await
+    }
+
+    /// The page behind a `Page::older` link.
+    pub async fn older_page(&self, link: &str) -> Result<Page> {
+        // the link is absolute; follow it only on our own chat service
+        let Some(path) = link.strip_prefix(&self.base).filter(|p| p.starts_with("/v1/")) else {
+            bail!("unexpected history link");
+        };
+        self.page(path).await
+    }
+
+    async fn page(&self, path: &str) -> Result<Page> {
+        let v = self.get_json(path).await?;
+        let mut messages: Vec<Message> =
+            serde_json::from_value(v["messages"].clone()).context("messages")?;
+        messages.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
+        // an empty page means the start was reached, whatever the link says
+        let older = v["_metadata"]["backwardLink"]
+            .as_str()
+            .filter(|l| !l.is_empty() && !messages.is_empty())
+            .map(str::to_string);
+        Ok(Page { messages, older })
+    }
+
+    /// One message by id.
+    pub async fn message(&self, conv_id: &str, message_id: &str) -> Result<Message> {
+        let v = self
+            .get_json(&format!(
+                "/v1/users/ME/conversations/{}/messages/{}?view=supportsMessageProperties",
+                encode(conv_id),
+                encode(message_id)
+            ))
+            .await?;
+        serde_json::from_value(v).context("message")
+    }
+
+    /// Saves a message for later, or un-saves it (Teams' bookmark).
+    pub async fn set_saved(&self, conv_id: &str, message_id: &str, saved: bool) -> Result<()> {
+        let id: u64 = message_id.parse().context("message id")?;
+        let path = format!("/v1/users/ME/conversations/{}/rcmetadata/{id}", encode(conv_id));
+        let body = json!({ "s": if saved { 1 } else { 0 }, "mid": id });
+        let resp = self.req(reqwest::Method::PUT, &path).json(&body).send().await?;
+        let status = resp.status();
+        if !status.is_success() {
+            bail!("save: HTTP {status}: {}", resp.text().await.unwrap_or_default());
+        }
+        Ok(())
+    }
+
+    /// Saved messages, most recently saved first. The `48:saved` stream has
+    /// one record per message ever saved, `saved` or `unSaved`.
+    pub async fn saved(&self) -> Result<Vec<SavedRef>> {
+        let v = self
+            .get_json("/v1/users/ME/conversations/48%3Asaved/messages?view=msnp24Equivalent|supportsMessageProperties&pageSize=200&startTime=1")
+            .await?;
+        let mut out = Vec::new();
+        for m in v["messages"].as_array().into_iter().flatten() {
+            let a = &m["properties"]["activity"];
+            if a["activityType"] != "savedMessage" || a["activitySubtype"] != "saved" {
+                continue;
+            }
+            let (Some(conversation), Some(message_id)) = (
+                a["sourceThreadId"].as_str(),
+                a["sourceMessageId"].as_u64().map(|n| n.to_string()).or_else(|| a["sourceMessageId"].as_str().map(str::to_string)),
+            ) else {
+                continue;
+            };
+            if out.iter().any(|r: &SavedRef| r.message_id == message_id) {
+                continue;
+            }
+            out.push(SavedRef {
+                conversation: conversation.to_string(),
+                message_id,
+                topic: a["sourceThreadTopic"].as_str().filter(|t| !t.is_empty()).map(str::to_string),
+                saved_ms: m["id"].as_str().and_then(|i| i.parse().ok()).unwrap_or(0),
+            });
+        }
+        out.sort_by_key(|r| std::cmp::Reverse(r.saved_ms));
+        Ok(out)
+    }
+
+    /// Members, topic and meeting details of a conversation.
+    pub async fn thread_info(&self, conv_id: &str) -> Result<ThreadInfo> {
+        if conv_id.starts_with("48:") {
+            return Ok(ThreadInfo::default());
+        }
+        let v = self
+            .get_json(&format!("/v1/threads/{}?view=msnp24Equivalent", encode(conv_id)))
+            .await?;
+        let members = v["members"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| m["id"].as_str())
+            .filter(|id| id.starts_with("8:"))
+            .map(str::to_string)
+            .collect();
+        let meeting = v["properties"]["meeting"]
+            .as_str()
+            .and_then(|m| serde_json::from_str::<Value>(m).ok())
+            .map(|m| {
+                let s = |k: &str| m[k].as_str().filter(|v| !v.is_empty()).map(str::to_string);
+                Meeting {
+                    subject: s("subject"),
+                    start: s("startTime"),
+                    end: s("endTime"),
+                    join_url: s("meetingJoinUrl"),
+                    organizer: s("organizerId").map(|id| format!("8:orgid:{id}")),
+                    cancelled: m["isCancelled"].as_bool().unwrap_or(false),
+                }
+            });
+        Ok(ThreadInfo {
+            members,
+            topic: v["properties"]["topic"].as_str().filter(|t| !t.is_empty()).map(str::to_string),
+            meeting,
+        })
+    }
+
     /// Up to `page_size` messages at or after `since_ms`, oldest first.
     pub async fn messages_since(
         &self,
@@ -379,14 +541,7 @@ impl ChatClient {
     /// The official join link of a meeting chat (from the thread's `meeting`
     /// property; it carries the organizer, which Teams web needs).
     pub async fn meeting_join_url(&self, conv_id: &str) -> Result<Option<String>> {
-        let v = self
-            .get_json(&format!("/v1/threads/{}?view=msnp24Equivalent", encode(conv_id)))
-            .await?;
-        let Some(meeting) = v["properties"]["meeting"].as_str() else {
-            return Ok(None);
-        };
-        let meeting: Value = serde_json::from_str(meeting).context("meeting property")?;
-        Ok(meeting["meetingJoinUrl"].as_str().map(str::to_string))
+        Ok(self.thread_info(conv_id).await?.meeting.and_then(|m| m.join_url))
     }
 
     /// Moves our read marker to `message` (others see it as a read receipt).

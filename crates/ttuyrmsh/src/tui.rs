@@ -8,7 +8,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
-use ttuyrmsh_core::chatsvc::{new_client_message_id, ChatClient, Conversation, ConversationKind, Message};
+use ttuyrmsh_core::chatsvc::{
+    new_client_message_id, ChatClient, Conversation, ConversationKind, Message, Page, SavedRef, ThreadInfo,
+};
+use ttuyrmsh_core::profiles::{fetch_short_profiles, ShortProfile};
+use ttuyrmsh_core::teams::{self, Folder, FolderKind, FolderSort, Presence};
 use ttuyrmsh_core::reactions::QUICK;
 use ttuyrmsh_core::{browser, html, media};
 use ttuyrmsh_core::profiles::Names;
@@ -31,12 +35,14 @@ use tokio::sync::{mpsc, Mutex, Notify};
 use unicode_width::UnicodeWidthChar;
 
 use crate::bubbles;
-use crate::util::{compact_time, copy_to_clipboard, desktop_notify, fit, kind_icon, open_url};
+use crate::util::{compact_time, copy_to_clipboard, desktop_notify, fit, kind_icon, message_time, open_url};
 
 const POLL: Duration = Duration::from_secs(5);
 const POLL_AFTER_ERROR: Duration = Duration::from_secs(30);
 const HISTORY_PAGE: u32 = 60;
 const LIST_WIDTH: u16 = 36;
+/// The pseudo-conversation of saved messages.
+const SAVED_ID: &str = "48:saved";
 
 struct Backend {
     http: Client,
@@ -56,7 +62,11 @@ impl Backend {
 enum Msg {
     Input(CtEvent),
     Convs(Result<Vec<Conversation>>),
-    History(String, Result<Vec<Message>>),
+    /// a page of history; `true` for an older page (scrolling up)
+    History(String, Result<Page>, bool),
+    Folders(Result<Vec<Folder>>),
+    Info(String, Result<ConvInfo>),
+    Saved(Result<(Vec<SavedRef>, HashMap<String, Message>)>),
     Synced(Result<Vec<Event>>),
     Sent {
         conv: String,
@@ -65,9 +75,36 @@ enum Msg {
     },
     Names(Names),
     Status(String),
+    ReloadSaved,
 }
 
 type Tx = mpsc::UnboundedSender<Msg>;
+
+/// What the conversation header shows.
+struct ConvInfo {
+    thread: ThreadInfo,
+    /// 1:1 chats: the other person
+    presence: Option<Presence>,
+    profile: Option<ShortProfile>,
+    fetched: std::time::Instant,
+}
+
+/// A row of the chat list.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ListRow {
+    Saved,
+    /// a section header (index into `App::sections()`)
+    Header(usize),
+    /// a chat (index into `App::convs`)
+    Conv(usize),
+}
+
+/// A section of the chat list, from the user's Teams chat folders.
+struct Section {
+    id: String,
+    name: String,
+    convs: Vec<usize>,
+}
 
 #[derive(PartialEq, Clone, Copy)]
 enum Focus {
@@ -118,6 +155,31 @@ struct App {
     focus: Focus,
     status: String,
     quit: bool,
+
+    // ---- sections, header, saved, paging ----
+    folders: Vec<Folder>,
+    /// ids of collapsed sections
+    collapsed: HashSet<String>,
+    /// sections whose initial expanded state was applied
+    folders_seen: HashSet<String>,
+    info: HashMap<String, ConvInfo>,
+    info_loading: HashSet<String>,
+    saved: Vec<SavedRef>,
+    /// ids of saved messages
+    saved_ids: HashSet<String>,
+    saved_msgs: HashMap<String, Message>,
+    saved_loading: bool,
+    saved_sel: usize,
+    /// screen rows of the saved cards: (y0, y1, index)
+    saved_hits: Vec<(u16, u16, usize)>,
+    /// link to the page before the oldest loaded one; `None` inside = start reached
+    older: HashMap<String, Option<String>>,
+    loading_older: HashSet<String>,
+    /// (conversation, lines) of the last drawn conversation
+    drawn: (String, usize),
+    /// (conversation, message id, pages tried): select it once loaded
+    jump_to: Option<(String, String, u32)>,
+    join_button: Option<Rect>,
 
     // ---- mouse ----
     mouse: bool,
@@ -244,8 +306,25 @@ pub async fn run(http: Client, notify: bool, mouse: bool) -> Result<()> {
         drag: None,
         drag_text: String::new(),
         follow_selection: false,
+        folders: Vec::new(),
+        collapsed: HashSet::new(),
+        folders_seen: HashSet::new(),
+        info: HashMap::new(),
+        info_loading: HashSet::new(),
+        saved: Vec::new(),
+        saved_ids: HashSet::new(),
+        saved_msgs: HashMap::new(),
+        saved_loading: false,
+        saved_sel: 0,
+        saved_hits: Vec::new(),
+        older: HashMap::new(),
+        loading_older: HashSet::new(),
+        drawn: (String::new(), 0),
+        jump_to: None,
+        join_button: None,
     };
     app.load_convs();
+    app.load_saved();
 
     let mut terminal = ratatui::init();
     let _ = execute!(std::io::stdout(), EnableBracketedPaste);
@@ -261,6 +340,7 @@ pub async fn run(http: Client, notify: bool, mouse: bool) -> Result<()> {
         while let Ok(msg) = rx.try_recv() {
             app.handle(msg);
         }
+        app.maybe_load_older();
         if app.quit {
             break Ok(());
         }
@@ -279,7 +359,137 @@ impl App {
         tokio::spawn(async move {
             let res = async { b.client().await?.conversations().await }.await;
             let _ = tx.send(Msg::Convs(res));
+            let folders = async {
+                let mut s = b.session.lock().await;
+                s.ensure_fresh(&b.http).await?;
+                teams::folders(&b.http, &mut s).await
+            }
+            .await;
+            let _ = tx.send(Msg::Folders(folders));
         });
+    }
+
+    /// Header data: members and meeting details; for 1:1 chats the other
+    /// person's presence and profile.
+    fn load_info(&mut self, id: &str) {
+        if id == SAVED_ID || !self.info_loading.insert(id.to_string()) {
+            return;
+        }
+        let other = self
+            .conv(id)
+            .filter(|c| c.kind() == ConversationKind::OneOnOne && c.id != ttuyrmsh_core::chatsvc::NOTES_ID)
+            .and_then(|c| c.other_member(&self.me));
+        let (b, tx, id) = (self.backend.clone(), self.tx.clone(), id.to_string());
+        tokio::spawn(async move {
+            let res = async {
+                let thread = b.client().await?.thread_info(&id).await.unwrap_or_default();
+                let (presence, profile) = match other {
+                    Some(other) => {
+                        let mut s = b.session.lock().await;
+                        let presence = teams::presence(&b.http, &mut s, std::slice::from_ref(&other))
+                            .await
+                            .ok()
+                            .and_then(|mut p| p.remove(&other));
+                        let profile = fetch_short_profiles(&b.http, &s, &[other])
+                            .await
+                            .ok()
+                            .and_then(|v| v.into_iter().next());
+                        (presence, profile)
+                    }
+                    None => (None, None),
+                };
+                Ok(ConvInfo { thread, presence, profile, fetched: std::time::Instant::now() })
+            }
+            .await;
+            let _ = tx.send(Msg::Info(id, res));
+        });
+    }
+
+    /// Saved messages: the list, then each message (the ones not known yet).
+    fn load_saved(&mut self) {
+        if self.saved_loading {
+            return;
+        }
+        self.saved_loading = true;
+        let known: HashSet<String> = self.saved_msgs.keys().cloned().collect();
+        let (b, tx) = (self.backend.clone(), self.tx.clone());
+        tokio::spawn(async move {
+            let res = async {
+                let client = Arc::new(b.client().await?);
+                let refs = client.saved().await?;
+                let mut set = tokio::task::JoinSet::new();
+                for r in refs.iter().take(100).filter(|r| !known.contains(&r.message_id)) {
+                    let (client, r) = (client.clone(), r.clone());
+                    set.spawn(async move {
+                        (r.message_id.clone(), client.message(&r.conversation, &r.message_id).await)
+                    });
+                }
+                let mut msgs = HashMap::new();
+                while let Some(Ok((id, m))) = set.join_next().await {
+                    if let Ok(m) = m {
+                        msgs.insert(id, m);
+                    }
+                }
+                Ok((refs, msgs))
+            }
+            .await;
+            let _ = tx.send(Msg::Saved(res));
+        });
+    }
+
+    /// The page before the oldest loaded one (scrolling up).
+    fn load_older(&mut self, id: &str) {
+        let Some(Some(link)) = self.older.get(id).cloned() else { return };
+        if !self.loading_older.insert(id.to_string()) {
+            return;
+        }
+        let (b, tx, id) = (self.backend.clone(), self.tx.clone(), id.to_string());
+        tokio::spawn(async move {
+            let res = async { b.client().await?.older_page(&link).await }.await;
+            let _ = tx.send(Msg::History(id, res, true));
+        });
+    }
+
+    /// At the top of the conversation with more history: fetch it.
+    fn maybe_load_older(&mut self) {
+        let Some(id) = self.open.clone() else { return };
+        if id == SAVED_ID || !self.history.contains_key(&id) || self.drawn.0 != id {
+            return;
+        }
+        if self.scroll + self.view_height >= self.drawn.1 {
+            self.load_older(&id);
+        }
+    }
+
+    /// After a chat opened from Saved: select the message once it's loaded,
+    /// fetching older pages until it is.
+    fn try_jump(&mut self) {
+        let Some((conv, mid, tries)) = self.jump_to.clone() else { return };
+        if self.open.as_deref() != Some(conv.as_str()) {
+            self.jump_to = None;
+            return;
+        }
+        let Some(h) = self.history.get(&conv) else { return };
+        if let Some(m) = h.iter().find(|m| m.id.as_deref() == Some(mid.as_str())) {
+            self.selected_msg = Some(bubbles::key(m));
+            self.focus = Focus::Messages;
+            self.follow_selection = true;
+            self.jump_to = None;
+            return;
+        }
+        match self.older.get(&conv) {
+            Some(Some(_)) if tries < 40 => {
+                if !self.loading_older.contains(&conv) {
+                    self.jump_to = Some((conv.clone(), mid, tries + 1));
+                    self.load_older(&conv);
+                }
+            }
+            Some(_) => {
+                self.jump_to = None;
+                self.status = "couldn't find that message in the chat".into();
+            }
+            None => {}
+        }
     }
 
     fn load_history(&mut self, id: &str) {
@@ -288,8 +498,8 @@ impl App {
         }
         let (b, tx, id) = (self.backend.clone(), self.tx.clone(), id.to_string());
         tokio::spawn(async move {
-            let res = async { b.client().await?.messages(&id, HISTORY_PAGE).await }.await;
-            let _ = tx.send(Msg::History(id, res));
+            let res = async { b.client().await?.latest_page(&id, HISTORY_PAGE).await }.await;
+            let _ = tx.send(Msg::History(id, res, false));
         });
     }
 
@@ -334,7 +544,7 @@ impl App {
     fn send(&mut self) {
         let text: String = self.input.iter().collect();
         let text = text.trim().to_string();
-        let Some(conv) = self.open.clone() else { return };
+        let Some(conv) = self.open.clone().filter(|c| c != SAVED_ID) else { return };
         if text.is_empty() {
             return;
         }
@@ -382,31 +592,111 @@ impl App {
 
     // ---------- state ----------
 
-    fn visible(&self) -> Vec<usize> {
-        let f = self.filter.to_lowercase();
-        (0..self.convs.len())
-            .filter(|&i| f.is_empty() || self.title(&self.convs[i]).to_lowercase().contains(&f))
-            .collect()
+    /// The chat list's sections: the user's folders in their order, each
+    /// chat in the first user folder that has it, the rest under "Chats".
+    /// Meeting chats stay in "Chats", like Teams shows them by default
+    /// (its separate meetings section is an opt-in setting).
+    fn sections(&self) -> Vec<Section> {
+        use FolderKind::*;
+        let index: HashMap<&str, usize> =
+            self.convs.iter().enumerate().map(|(i, c)| (c.id.as_str(), i)).collect();
+        let mut placed: HashSet<usize> = HashSet::new();
+        let mut out = Vec::new();
+        for f in &self.folders {
+            let mut convs: Vec<usize> = match f.kind {
+                Favorites | UserCreated => f
+                    .items
+                    .iter()
+                    .filter_map(|id| index.get(id.as_str()).copied())
+                    .filter(|i| placed.insert(*i))
+                    .collect(),
+                _ => continue,
+            };
+            match f.sort {
+                // convs are sorted by recent activity: index order
+                FolderSort::MostRecent => convs.sort_unstable(),
+                FolderSort::Alphabetical => {
+                    convs.sort_by_cached_key(|&i| self.title(&self.convs[i]).to_lowercase())
+                }
+                FolderSort::Custom => {}
+            }
+            out.push((f, convs));
+        }
+        let mut result: Vec<Section> = Vec::new();
+        let mut user = out.into_iter();
+        for f in &self.folders {
+            let convs: Vec<usize> = match f.kind {
+                Favorites | UserCreated => match user.next() {
+                    Some((_, convs)) => convs,
+                    None => continue,
+                },
+                RecentChats => (0..self.convs.len()).filter(|i| !placed.contains(i)).collect(),
+                _ => continue,
+            };
+            let name = match f.kind {
+                RecentChats => "Chats".to_string(),
+                _ => f.name.clone(),
+            };
+            result.push(Section { id: f.id.clone(), name, convs });
+        }
+        result
+    }
+
+    /// What the chat list shows: Saved, then the sections; a flat list
+    /// while filtering or picking a forward target (or without sections).
+    fn rows(&self) -> Vec<ListRow> {
+        let flat = !self.filter.is_empty() || self.forwarding.is_some() || self.folders.is_empty();
+        let mut rows = Vec::new();
+        if self.forwarding.is_none() && self.filter.is_empty() {
+            rows.push(ListRow::Saved);
+        }
+        if flat {
+            let f = self.filter.to_lowercase();
+            rows.extend(
+                (0..self.convs.len())
+                    .filter(|&i| f.is_empty() || self.title(&self.convs[i]).to_lowercase().contains(&f))
+                    .map(ListRow::Conv),
+            );
+            return rows;
+        }
+        for (n, sec) in self.sections().iter().enumerate() {
+            rows.push(ListRow::Header(n));
+            if !self.collapsed.contains(&sec.id) {
+                rows.extend(sec.convs.iter().map(|&i| ListRow::Conv(i)));
+            }
+        }
+        rows
+    }
+
+    fn selected_row(&self) -> Option<ListRow> {
+        self.rows().get(self.list_state.selected()?).copied()
     }
 
     fn title(&self, c: &Conversation) -> String {
         c.title(&self.me, &self.names)
     }
 
+    /// Id of the selected chat (or SAVED_ID); None on a section header.
     fn selected_id(&self) -> Option<String> {
-        let vis = self.visible();
-        self.list_state
-            .selected()
-            .and_then(|i| vis.get(i))
-            .map(|&i| self.convs[i].id.clone())
+        match self.selected_row()? {
+            ListRow::Conv(i) => Some(self.convs[i].id.clone()),
+            ListRow::Saved => Some(SAVED_ID.to_string()),
+            ListRow::Header(_) => None,
+        }
     }
 
     fn select_id(&mut self, id: Option<&str>) {
-        let vis = self.visible();
-        let pos = id.and_then(|id| vis.iter().position(|&i| self.convs[i].id == id));
-        let fallback = self.list_state.selected().unwrap_or(0).min(vis.len().saturating_sub(1));
+        let rows = self.rows();
+        let pos = id.and_then(|id| {
+            rows.iter().position(|r| match r {
+                ListRow::Conv(i) => self.convs[*i].id == id,
+                ListRow::Saved => id == SAVED_ID,
+                ListRow::Header(_) => false,
+            })
+        });
+        let fallback = self.list_state.selected().unwrap_or(0).min(rows.len().saturating_sub(1));
         self.list_state
-            .select(if vis.is_empty() { None } else { Some(pos.unwrap_or(fallback)) });
+            .select(if rows.is_empty() { None } else { Some(pos.unwrap_or(fallback)) });
     }
 
     fn conv(&self, id: &str) -> Option<&Conversation> {
@@ -420,10 +710,41 @@ impl App {
     }
 
     fn open_selected(&mut self) {
-        let Some(id) = self.selected_id() else { return };
+        match self.selected_row() {
+            Some(ListRow::Header(n)) => {
+                if let Some(sec) = self.sections().get(n) {
+                    if !self.collapsed.remove(&sec.id) {
+                        self.collapsed.insert(sec.id.clone());
+                    }
+                }
+            }
+            Some(ListRow::Saved) => self.open_saved(),
+            Some(ListRow::Conv(i)) => {
+                let id = self.convs[i].id.clone();
+                self.open_conv(&id);
+            }
+            None => {}
+        }
+    }
+
+    fn open_saved(&mut self) {
+        self.open = Some(SAVED_ID.to_string());
+        self.focus = Focus::Messages;
+        self.selected_msg = None;
+        self.reply_to = None;
+        self.load_saved();
+    }
+
+    fn open_conv(&mut self, id: &str) {
+        let id = id.to_string();
         self.open = Some(id.clone());
         self.scroll = 0;
         self.focus = Focus::Input;
+        self.selected_msg = None;
+        let stale = self.info.get(&id).is_none_or(|i| i.fetched.elapsed().as_secs() > 60);
+        if stale {
+            self.load_info(&id);
+        }
         if self.unread.remove(&id) {
             if let Some(m) = self.conv(&id).and_then(|c| c.last_message.clone()) {
                 self.mark_read(&id, &m);
@@ -522,16 +843,65 @@ impl App {
                 self.resolve_names();
             }
             Msg::Convs(Err(e)) => self.status = format!("could not load chats: {e:#}"),
-            Msg::History(id, res) => {
-                self.loading.remove(&id);
+            Msg::History(id, res, older) => {
+                if older {
+                    self.loading_older.remove(&id);
+                } else {
+                    self.loading.remove(&id);
+                }
                 match res {
-                    Ok(msgs) => {
+                    Ok(page) => {
                         let forwarded: Vec<String> =
-                            msgs.iter().filter_map(Message::forwarded_from).collect();
-                        merge(self.history.entry(id).or_default(), msgs);
+                            page.messages.iter().filter_map(Message::forwarded_from).collect();
+                        merge(self.history.entry(id.clone()).or_default(), page.messages);
+                        // a refresh of the latest page must not forget how far
+                        // back we already are
+                        if older {
+                            self.older.insert(id, page.older);
+                        } else {
+                            self.older.entry(id).or_insert(page.older);
+                        }
                         self.resolve_mris(forwarded);
+                        self.try_jump();
                     }
                     Err(e) => self.status = format!("could not load messages: {e:#}"),
+                }
+            }
+            Msg::Folders(Ok(folders)) => {
+                for f in &folders {
+                    if self.folders_seen.insert(f.id.clone()) && !f.expanded
+                        && matches!(f.kind, FolderKind::Favorites | FolderKind::UserCreated)
+                    {
+                        self.collapsed.insert(f.id.clone());
+                    }
+                }
+                let keep = self.selected_id();
+                self.folders = folders;
+                self.select_id(keep.as_deref());
+            }
+            // sections are a nicety: without them the list is flat
+            Msg::Folders(Err(_)) => {}
+            Msg::Info(id, res) => {
+                self.info_loading.remove(&id);
+                if let Ok(info) = res {
+                    let mut people = info.thread.members.clone();
+                    people.extend(info.thread.meeting.as_ref().and_then(|m| m.organizer.clone()));
+                    self.resolve_mris(people);
+                    self.info.insert(id, info);
+                }
+            }
+            Msg::ReloadSaved => self.load_saved(),
+            Msg::Saved(res) => {
+                self.saved_loading = false;
+                match res {
+                    Ok((refs, msgs)) => {
+                        self.saved_ids = refs.iter().map(|r| r.message_id.clone()).collect();
+                        self.saved_msgs.extend(msgs);
+                        self.saved_msgs.retain(|id, _| self.saved_ids.contains(id));
+                        self.saved = refs;
+                        self.saved_sel = self.saved_sel.min(self.saved.len().saturating_sub(1));
+                    }
+                    Err(e) => self.status = format!("could not load saved messages: {e:#}"),
                 }
             }
             Msg::Synced(Ok(events)) => {
@@ -539,10 +909,22 @@ impl App {
                 // reactions and edits don't show up as new messages: refresh
                 // the open conversation every few ticks to pick them up
                 self.ticks += 1;
-                if self.ticks % 3 == 0 {
-                    if let Some(id) = self.open.clone() {
-                        self.load_history(&id);
+                match self.open.clone() {
+                    Some(id) if id == SAVED_ID => {
+                        if self.ticks % 6 == 0 {
+                            self.load_saved();
+                        }
                     }
+                    Some(id) => {
+                        if self.ticks % 3 == 0 {
+                            self.load_history(&id);
+                        }
+                        // presence changes: refresh the header now and then
+                        if self.ticks % 6 == 0 {
+                            self.load_info(&id);
+                        }
+                    }
+                    None => {}
                 }
             }
             Msg::Synced(Err(e)) => self.status = format!("sync failed, retrying: {e:#}"),
@@ -658,7 +1040,7 @@ impl App {
     }
 
     fn move_selection(&mut self, delta: isize) {
-        let len = self.visible().len();
+        let len = self.rows().len();
         if len == 0 {
             return;
         }
@@ -677,6 +1059,7 @@ impl App {
             KeyCode::Enter if self.forwarding.is_some() => self.forward_to_selected(),
             KeyCode::Esc if self.forwarding.is_some() => self.cancel_forward(),
             KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') => self.open_selected(),
+            KeyCode::Tab if self.open.as_deref() == Some(SAVED_ID) => self.focus = Focus::Messages,
             KeyCode::Tab if self.open.is_some() => self.focus = Focus::Input,
             KeyCode::Char('/') => {
                 self.focus = Focus::Filter;
@@ -951,6 +1334,9 @@ impl App {
     }
 
     fn key_messages(&mut self, k: KeyEvent) {
+        if self.open.as_deref() == Some(SAVED_ID) {
+            return self.key_saved(k);
+        }
         match k.code {
             KeyCode::Up | KeyCode::Char('k') => self.move_message_selection(-1),
             KeyCode::Down | KeyCode::Char('j') => self.move_message_selection(1),
@@ -967,6 +1353,7 @@ impl App {
             KeyCode::Enter | KeyCode::Char('r') => self.reply_selected(),
             KeyCode::Char('f') => self.start_forward(),
             KeyCode::Char('y') => self.copy_selected(),
+            KeyCode::Char('s') => self.toggle_save(),
             KeyCode::Char('z') => self.compact = !self.compact,
             KeyCode::Char('o') => self.open_in_browser(),
             KeyCode::Char(c @ '1'..='6') => {
@@ -996,6 +1383,9 @@ impl App {
                 let up = m.kind == MouseEventKind::ScrollUp;
                 if inside(self.list_area) {
                     self.move_selection(if up { -3 } else { 3 });
+                } else if inside(self.chat_area) && self.open.as_deref() == Some(SAVED_ID) {
+                    let last = self.saved.len().saturating_sub(1);
+                    self.saved_sel = if up { self.saved_sel.saturating_sub(1) } else { (self.saved_sel + 1).min(last) };
                 } else if inside(self.chat_area) {
                     self.scroll = if up { self.scroll + 3 } else { self.scroll.saturating_sub(3) };
                 }
@@ -1005,6 +1395,14 @@ impl App {
                 self.drag = None;
                 if inside(self.list_area) {
                     self.click_list(y);
+                } else if self.join_button.is_some_and(inside) {
+                    self.open_in_browser();
+                } else if self.open.as_deref() == Some(SAVED_ID) && inside(self.chat_area) {
+                    if let Some(&(_, _, n)) = self.saved_hits.iter().find(|(y0, y1, _)| (*y0..=*y1).contains(&y)) {
+                        self.saved_sel = n;
+                        self.focus = Focus::Messages;
+                        self.open_saved_message(n);
+                    }
                 } else if inside(self.input_area) && self.open.is_some() {
                     self.selected_msg = None;
                     self.focus = Focus::Input;
@@ -1047,7 +1445,7 @@ impl App {
     fn click_list(&mut self, y: u16) {
         let Some(row) = y.checked_sub(self.list_area.y + 1) else { return };
         let index = self.list_state.offset() + row as usize;
-        if index >= self.visible().len() || row + 2 > self.list_area.height {
+        if index >= self.rows().len() || row + 2 > self.list_area.height {
             return;
         }
         self.list_state.select(Some(index));
@@ -1077,7 +1475,7 @@ impl App {
         };
         use bubbles::Target as T;
         let msg = match &target {
-            T::Message(k) | T::Reply(k) | T::Forward(k) | T::Copy(k) => k.clone(),
+            T::Message(k) | T::Reply(k) | T::Forward(k) | T::Copy(k) | T::Save(k) => k.clone(),
             T::React { msg, .. } => msg.clone(),
             T::Link(url) => return self.open_link(url.clone()),
             T::Image(url) => return self.open_image(url.clone()),
@@ -1089,6 +1487,7 @@ impl App {
             T::Reply(_) => self.reply_selected(),
             T::Forward(_) => self.start_forward(),
             T::Copy(_) => self.copy_selected(),
+            T::Save(_) => self.toggle_save(),
             T::React { key, .. } => self.toggle_reaction(&key),
             T::Link(_) | T::Image(_) => {}
         }
@@ -1125,8 +1524,8 @@ impl App {
             }
             // reconcile with the server either way
             if let Ok(c) = b.client().await {
-                let res = c.messages(&conv, HISTORY_PAGE).await;
-                let _ = tx.send(Msg::History(conv, res));
+                let res = c.latest_page(&conv, HISTORY_PAGE).await;
+                let _ = tx.send(Msg::History(conv, res, false));
             }
         });
     }
@@ -1288,10 +1687,36 @@ impl App {
             _ => " Chats ".into(),
         };
         let inner = area.width.saturating_sub(2) as usize;
+        let sections = self.sections();
+        let dim = Style::new().fg(Color::DarkGray);
         let items: Vec<ListItem> = self
-            .visible()
+            .rows()
             .into_iter()
-            .map(|i| {
+            .map(|row| {
+                let i = match row {
+                    ListRow::Saved => {
+                        let count = if self.saved.is_empty() { String::new() } else { self.saved.len().to_string() };
+                        return ListItem::new(Line::from(vec![
+                            Span::raw("  "),
+                            Span::styled("🔖 Saved", Style::new().fg(Color::Rgb(235, 130, 190))),
+                            Span::styled(format!("{count:>w$}", w = inner.saturating_sub(10)), dim),
+                        ]));
+                    }
+                    ListRow::Header(n) => {
+                        let Some(sec) = sections.get(n) else { return ListItem::new("") };
+                        let open = !self.collapsed.contains(&sec.id);
+                        let unread = sec.convs.iter().filter(|&&i| self.unread.contains(&self.convs[i].id)).count();
+                        let mut spans = vec![
+                            Span::styled(if open { "▾ " } else { "▸ " }, dim),
+                            Span::styled(fit(&sec.name, inner.saturating_sub(8)).trim_end().to_string(), Style::new().fg(Color::Rgb(170, 170, 200)).add_modifier(Modifier::BOLD)),
+                        ];
+                        if unread > 0 && !open {
+                            spans.push(Span::styled(format!("  ● {unread}"), Style::new().fg(Color::Cyan)));
+                        }
+                        return ListItem::new(Line::from(spans));
+                    }
+                    ListRow::Conv(i) => i,
+                };
                 let c = &self.convs[i];
                 let unread = self.unread.contains(&c.id);
                 let time = compact_time(c.last_activity());
@@ -1332,6 +1757,9 @@ impl App {
             f.render_widget(hint, area);
             return;
         };
+        if id == SAVED_ID {
+            return self.draw_saved(f, area);
+        }
 
         let input_width = area.width.saturating_sub(2) as usize;
         let (input_lines, cursor_pos) = layout_input(&self.input, self.cursor, input_width.max(1));
@@ -1342,14 +1770,28 @@ impl App {
         // conversation
         let conv = self.conv(&id).cloned();
         let title = conv.as_ref().map(|c| self.title(c)).unwrap_or_default();
-        let mut block = Block::bordered()
-            .title(format!(" {title} "))
-            .border_style(self.border(false));
-        if conv.as_ref().map(|c| c.kind()) == Some(ConversationKind::Meeting) {
-            block = block.title_top(Line::from(" o: join meeting ").right_aligned());
-        }
-        let inner = block.inner(msgs_area);
+        let block = Block::bordered().border_style(self.border(false));
+        let framed = block.inner(msgs_area);
         f.render_widget(block, msgs_area);
+        // header: who / what this conversation is, then a rule
+        self.join_button = None;
+        let [head, rule, inner] = Layout::vertical([
+            Constraint::Length(2),
+            Constraint::Length(1),
+            Constraint::Min(1),
+        ])
+        .areas(framed);
+        if let Some(c) = &conv {
+            let (lines, join) = self.header_lines(c, &title, head.width as usize);
+            f.render_widget(Paragraph::new(lines), head);
+            if let Some((x0, x1)) = join {
+                self.join_button = Some(Rect::new(head.x + x0 as u16, head.y, (x1 - x0) as u16, 1));
+            }
+        }
+        f.render_widget(
+            Paragraph::new("─".repeat(rule.width as usize)).style(Style::new().fg(Color::Rgb(60, 60, 60))),
+            rule,
+        );
 
         let width = inner.width as usize;
         let height = inner.height as usize;
@@ -1365,6 +1807,7 @@ impl App {
             selected,
             group: conv.as_ref().is_some_and(|c| c.kind() != ConversationKind::OneOnOne),
             compact: self.compact,
+            saved: &self.saved_ids,
         };
         let rendered = match self.history.get(&id) {
             Some(h) => bubbles::render(h, &opts),
@@ -1378,10 +1821,29 @@ impl App {
                 hits: Vec::new(),
             },
         };
-        let lines = rendered.lines;
+        let mut lines = rendered.lines;
+        let mut rendered_hits = rendered.hits;
+        let mut rendered_selected = rendered.selected;
+        // top of the history: more is loading, or this is the start
+        let top = if self.loading_older.contains(&id) {
+            Some("⋯ loading older messages")
+        } else if matches!(self.older.get(&id), Some(None)) && self.history.contains_key(&id) {
+            Some("─ start of the conversation ─")
+        } else {
+            None
+        };
+        if let Some(text) = top {
+            let pad = width.saturating_sub(width_of(text)) / 2;
+            lines.insert(0, Line::styled(format!("{}{text}", " ".repeat(pad)), Style::new().fg(Color::DarkGray)));
+            for h in &mut rendered_hits {
+                h.line += 1;
+            }
+            rendered_selected = rendered_selected.map(|(a, b)| (a + 1, b + 1));
+        }
+        self.drawn = (id.clone(), lines.len());
         // keep the selected message on screen after keyboard moves; the
         // wheel may scroll it away
-        if let (Some((a, b)), true) = (rendered.selected, std::mem::take(&mut self.follow_selection)) {
+        if let (Some((a, b)), true) = (rendered_selected, std::mem::take(&mut self.follow_selection)) {
             let total = lines.len();
             let top = total.saturating_sub(height + self.scroll);
             let bottom = total - self.scroll.min(total);
@@ -1401,7 +1863,7 @@ impl App {
         shown.extend(lines[start..end].iter().cloned());
         f.render_widget(Paragraph::new(shown), inner);
         self.chat_area = inner;
-        for h in rendered.hits {
+        for h in rendered_hits {
             if (start..end).contains(&h.line) {
                 let row = (pad + h.line - start) as u16;
                 self.hits.push(ScreenHit {
@@ -1450,6 +1912,256 @@ impl App {
         }
     }
 
+    /// The saved messages, as cards: who, where and when, then the start
+    /// of the message.
+    fn draw_saved(&mut self, f: &mut Frame, area: Rect) {
+        let focused = self.focus == Focus::Messages;
+        let block = Block::bordered()
+            .title(Line::from(vec![
+                Span::raw(" "),
+                Span::styled("🔖 Saved", Style::new().fg(Color::Rgb(235, 130, 190)).add_modifier(Modifier::BOLD)),
+                Span::raw(" "),
+            ]))
+            .border_style(self.border(focused));
+        let inner = block.inner(area);
+        f.render_widget(block, area);
+        self.saved_hits.clear();
+        self.chat_area = inner;
+        self.input_area = Rect::default();
+        let width = inner.width as usize;
+        let dim = Style::new().fg(Color::Rgb(150, 150, 150));
+        if self.saved.is_empty() {
+            let text = if self.saved_loading {
+                "  loading…"
+            } else {
+                "  Nothing saved. Select a message in a chat and press s (or click 🔖 save)."
+            };
+            f.render_widget(Paragraph::new(text).style(dim), inner);
+            return;
+        }
+        const CARD: usize = 4;
+        let per_page = (inner.height as usize / CARD).max(1);
+        let first = self.saved_sel.saturating_sub(per_page - 1);
+        let mut lines: Vec<Line> = Vec::new();
+        for (n, r) in self.saved.iter().enumerate().skip(first).take(per_page) {
+            let selected = n == self.saved_sel && focused;
+            let bg = if selected { Color::Rgb(44, 48, 62) } else { Color::Reset };
+            let base = Style::new().bg(bg);
+            let m = self.saved_msgs.get(&r.message_id);
+            let who = m
+                .and_then(|m| m.imdisplayname.clone())
+                .filter(|n| !n.is_empty())
+                .or_else(|| m.and_then(|m| m.sender_mri()).and_then(|s| self.names.get(s)).map(str::to_string))
+                .unwrap_or_else(|| "…".into());
+            let place = self
+                .conv(&r.conversation)
+                .map(|c| self.title(c))
+                .or_else(|| r.topic.clone())
+                .unwrap_or_else(|| "a chat".into());
+            let when = m.map(|m| message_time(m.time())).unwrap_or_default();
+            let head_left = format!(" {who}");
+            // a 1:1 chat is named after the person: "in <them>" says nothing
+            let head_mid = if place == who { String::new() } else { format!("  in {place}") };
+            let room = width.saturating_sub(width_of(&head_left) + width_of(&when) + 2);
+            let head_mid = fit(&head_mid, room);
+            let pad = width.saturating_sub(width_of(&head_left) + width_of(&head_mid) + width_of(&when) + 1);
+            lines.push(Line::from(vec![
+                Span::styled(head_left, base.add_modifier(Modifier::BOLD)),
+                Span::styled(head_mid, base.fg(Color::Rgb(150, 150, 150))),
+                Span::styled(" ".repeat(pad), base),
+                Span::styled(format!("{when} "), base.fg(Color::Rgb(150, 150, 150))),
+            ]));
+            let text = m
+                .map(|m| html::preview(m.content.as_deref().unwrap_or("")))
+                .unwrap_or_else(|| "(couldn't load this message)".into());
+            let mut wrapped = crate::util::wrap(&text, width.saturating_sub(3));
+            if wrapped.len() > 2 {
+                wrapped.truncate(2);
+                wrapped[1].push('…');
+            }
+            wrapped.resize(2, String::new());
+            for l in wrapped {
+                let pad = width.saturating_sub(width_of(&l) + 2);
+                lines.push(Line::from(vec![
+                    Span::styled(format!("  {l}"), base),
+                    Span::styled(" ".repeat(pad), base),
+                ]));
+            }
+            lines.push(Line::from(""));
+            let y0 = inner.y + ((n - first) * CARD) as u16;
+            self.saved_hits.push((y0, y0 + CARD as u16 - 1, n));
+        }
+        f.render_widget(Paragraph::new(lines), inner);
+    }
+
+    fn key_saved(&mut self, k: KeyEvent) {
+        let last = self.saved.len().saturating_sub(1);
+        match k.code {
+            KeyCode::Up | KeyCode::Char('k') => self.saved_sel = self.saved_sel.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => self.saved_sel = (self.saved_sel + 1).min(last),
+            KeyCode::Home | KeyCode::Char('g') => self.saved_sel = 0,
+            KeyCode::End | KeyCode::Char('G') => self.saved_sel = last,
+            KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') => self.open_saved_message(self.saved_sel),
+            KeyCode::Char('s') | KeyCode::Char('u') | KeyCode::Delete => self.unsave_card(self.saved_sel),
+            KeyCode::Char('y') => {
+                if let Some(m) = self.saved.get(self.saved_sel).and_then(|r| self.saved_msgs.get(&r.message_id)) {
+                    let text = html::to_plain(m.content.as_deref().unwrap_or(""));
+                    self.status = match copy_to_clipboard(&text) {
+                        Ok(_) => "message copied".into(),
+                        Err(e) => format!("copy failed: {e:#}"),
+                    };
+                }
+            }
+            KeyCode::Char('r') => self.load_saved(),
+            KeyCode::Esc | KeyCode::Tab | KeyCode::Left | KeyCode::Char('h') | KeyCode::Char('q') => {
+                self.focus = Focus::List
+            }
+            _ => {}
+        }
+    }
+
+    /// Opens the chat of a saved message and selects the message there.
+    fn open_saved_message(&mut self, n: usize) {
+        let Some(r) = self.saved.get(n).cloned() else { return };
+        if self.conv(&r.conversation).is_none() {
+            self.status = "that chat isn't in your chat list".into();
+            return;
+        }
+        self.select_id(Some(&r.conversation));
+        self.open_conv(&r.conversation);
+        self.jump_to = Some((r.conversation.clone(), r.message_id.clone(), 0));
+        self.try_jump();
+    }
+
+    fn unsave_card(&mut self, n: usize) {
+        let Some(r) = self.saved.get(n).cloned() else { return };
+        self.saved.remove(n);
+        self.saved_ids.remove(&r.message_id);
+        self.saved_sel = self.saved_sel.min(self.saved.len().saturating_sub(1));
+        self.set_saved_remote(r.conversation, r.message_id, false);
+    }
+
+    /// The selected chat message: save it, or un-save it.
+    fn toggle_save(&mut self) {
+        let (Some(conv), Some(m)) = (self.open.clone(), self.selected_message()) else { return };
+        let Some(id) = m.id.clone().filter(|id| id.parse::<u64>().is_ok() && m.properties.get("ttuyrmsh").is_none()) else {
+            self.status = "this message isn't on the server yet".into();
+            return;
+        };
+        let save = !self.saved_ids.contains(&id);
+        if save {
+            self.saved_ids.insert(id.clone());
+        } else {
+            self.saved_ids.remove(&id);
+            self.saved.retain(|r| r.message_id != id);
+        }
+        self.status = if save { "saved 🔖".into() } else { "removed from saved".into() };
+        self.set_saved_remote(conv, id, save);
+    }
+
+    fn set_saved_remote(&mut self, conv: String, id: String, save: bool) {
+        let (b, tx) = (self.backend.clone(), self.tx.clone());
+        tokio::spawn(async move {
+            let res = async { b.client().await?.set_saved(&conv, &id, save).await }.await;
+            if let Err(e) = res {
+                let _ = tx.send(Msg::Status(format!("save failed: {e:#}")));
+            }
+            // the saved list changed on the server: fetch it again
+            let _ = tx.send(Msg::ReloadSaved);
+        });
+    }
+
+    /// Two header lines and, for meetings, the join button's columns.
+    fn header_lines(&self, c: &Conversation, title: &str, width: usize) -> (Vec<Line<'static>>, Option<(usize, usize)>) {
+        let dim = Style::new().fg(Color::Rgb(150, 150, 150));
+        let bold = Style::new().add_modifier(Modifier::BOLD);
+        let info = self.info.get(&c.id);
+        let name = |mri: &str| -> String {
+            if mri == self.me {
+                "you".into()
+            } else {
+                self.names.get(mri).unwrap_or("…").to_string()
+            }
+        };
+        let people = |info: Option<&ConvInfo>| -> Vec<String> {
+            info.map(|i| i.thread.members.iter().filter(|m| **m != self.me).map(|m| name(m)).collect())
+                .unwrap_or_default()
+        };
+        let mut join = None;
+        let (line1, line2): (Vec<Span<'static>>, String) = match c.kind() {
+            _ if c.id == ttuyrmsh_core::chatsvc::NOTES_ID => (
+                vec![Span::styled(" 📝 ", dim), Span::styled(title.to_string(), bold)],
+                " notes to yourself".into(),
+            ),
+            ConversationKind::OneOnOne => {
+                let p = info.and_then(|i| i.presence.as_ref());
+                let (color, label) = p.map_or((Color::DarkGray, "…".to_string()), presence_label);
+                let mut l1 = vec![
+                    Span::styled(" ● ", Style::new().fg(color)),
+                    Span::styled(title.to_string(), bold),
+                    Span::styled(format!("  {label}"), Style::new().fg(color)),
+                ];
+                if p.is_some_and(|p| p.out_of_office) {
+                    l1.push(Span::styled("  · out of office", Style::new().fg(Color::Rgb(200, 120, 220))));
+                }
+                let mut parts: Vec<String> = Vec::new();
+                if let Some(pr) = info.and_then(|i| i.profile.as_ref()) {
+                    parts.extend(pr.job_title.clone().filter(|s| !s.is_empty()));
+                    parts.extend(pr.department.clone().filter(|s| !s.is_empty()));
+                    parts.extend(pr.email.clone().filter(|s| !s.is_empty()));
+                }
+                let mut l2 = format!(" {}", parts.join(" · "));
+                if let Some(note) = p.and_then(|p| p.note.clone()) {
+                    l2.push_str(&format!("  💬 {}", note.replace('\n', " ")));
+                }
+                (l1, l2)
+            }
+            ConversationKind::Meeting => {
+                let m = info.and_then(|i| i.thread.meeting.as_ref());
+                let subject = m.and_then(|m| m.subject.clone()).unwrap_or_else(|| title.to_string());
+                let button = " ▶ Join (o) ";
+                let room = width.saturating_sub(width_of(button) + 6);
+                let subject = fit(&subject, room).trim_end().to_string();
+                let used = 4 + width_of(&subject);
+                let gap = width.saturating_sub(used + width_of(button) + 1).max(1);
+                join = Some((used + gap, used + gap + width_of(button)));
+                let l1 = vec![
+                    Span::styled(" 📅 ", dim),
+                    Span::styled(subject, bold),
+                    Span::raw(" ".repeat(gap)),
+                    Span::styled(button, Style::new().bg(Color::Rgb(70, 70, 140)).fg(Color::White).add_modifier(Modifier::BOLD)),
+                ];
+                let mut parts: Vec<String> = Vec::new();
+                if let Some(m) = m {
+                    if m.cancelled {
+                        parts.push("cancelled".into());
+                    }
+                    if let Some(when) = meeting_time(m.start.as_deref(), m.end.as_deref()) {
+                        parts.push(when);
+                    }
+                    if let Some(org) = &m.organizer {
+                        parts.push(format!("organized by {}", name(org)));
+                    }
+                }
+                let n = info.map_or(0, |i| i.thread.members.len());
+                if n > 0 {
+                    parts.push(format!("{n} people"));
+                }
+                (l1, format!(" {}", parts.join(" · ")))
+            }
+            _ => {
+                let others = people(info);
+                let l2 = if others.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {} people: {}", others.len() + 1, others.join(", "))
+                };
+                (vec![Span::styled(" 👥 ", dim), Span::styled(title.to_string(), bold)], l2)
+            }
+        };
+        (vec![Line::from(line1), Line::styled(fit(&line2, width).trim_end().to_string(), dim)], join)
+    }
+
     fn draw_status(&self, f: &mut Frame, area: Rect) {
         let (text, style) = if !self.status.is_empty() {
             (self.status.clone(), Style::new().fg(Color::Yellow))
@@ -1462,12 +2174,60 @@ impl App {
                 Focus::Filter => "type to filter · Enter open · Esc clear",
                 Focus::Input if self.reply_to.is_some() => "Enter send reply · Alt+Enter newline · Esc cancel reply",
                 Focus::Input => "Enter send · Alt+Enter newline · **b** *i* ~~s~~ `code` ```block``` > - 1. · Ctrl+Z/Y undo · ↑ messages · Esc chats · F2 mouse",
+                Focus::Messages if self.open.as_deref() == Some(SAVED_ID) => {
+                    "↑↓ pick · Enter go to the message · s un-save · y copy · r refresh · Esc chats"
+                }
                 Focus::Messages => "↑↓ select message · Enter reply · actions under the message (keys or click) · z compact · Esc back to typing",
             };
             (hints.to_string(), Style::new().fg(Color::DarkGray))
         };
         f.render_widget(Paragraph::new(format!(" {text}")).style(style), area);
     }
+}
+
+fn width_of(s: &str) -> usize {
+    unicode_width::UnicodeWidthStr::width(s)
+}
+
+/// (color, label) for a presence, Teams' words.
+fn presence_label(p: &Presence) -> (Color, String) {
+    let green = Color::Rgb(90, 190, 90);
+    let red = Color::Rgb(220, 80, 80);
+    let yellow = Color::Rgb(230, 180, 60);
+    let gray = Color::Rgb(130, 130, 130);
+    let color = match p.availability.as_str() {
+        "Available" | "AvailableIdle" => green,
+        "Busy" | "BusyIdle" | "DoNotDisturb" => red,
+        "Away" | "BeRightBack" => yellow,
+        _ => gray,
+    };
+    let label = match (p.availability.as_str(), p.activity.as_str()) {
+        (_, "InACall" | "InAConferenceCall") => "In a call",
+        (_, "InAMeeting") => "In a meeting",
+        (_, "Presenting") => "Presenting",
+        (_, "Focusing") => "Focusing",
+        ("DoNotDisturb", _) => "Do not disturb",
+        ("BeRightBack", _) => "Be right back",
+        ("Away", _) => "Away",
+        ("Busy" | "BusyIdle", _) => "Busy",
+        ("Available" | "AvailableIdle", _) => "Available",
+        ("Offline" | "PresenceUnknown" | "", _) => "Offline",
+        (other, _) => other,
+    };
+    (color, label.to_string())
+}
+
+/// "Thu 11/12 14:00–15:00" from ISO times.
+fn meeting_time(start: Option<&str>, end: Option<&str>) -> Option<String> {
+    let parse = |s: &str| chrono::DateTime::parse_from_rfc3339(s).ok().map(|t| t.with_timezone(&chrono::Local));
+    let start = parse(start?)?;
+    let mut out = start.format("%a %d/%m %H:%M").to_string();
+    if let Some(end) = end.and_then(parse) {
+        if end.date_naive() == start.date_naive() {
+            out.push_str(&end.format("–%H:%M").to_string());
+        }
+    }
+    Some(out)
 }
 
 /// Whether the terminal draws emoji written with U+FE0F (❤️, ☺️…) in one

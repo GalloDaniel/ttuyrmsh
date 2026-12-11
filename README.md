@@ -43,7 +43,7 @@ ttuyrmsh logout
 |-------------|------|
 | chat list   | `↑↓`/`jk` move · `Enter` open · `/` filter · `o` join meeting / open in Teams web · `r` reload · `z` compact bubbles · `q` quit |
 | message box | `Enter` send · `↑` (empty box) select messages · `Alt+Enter` newline · `Esc` back to list · `Ctrl+O` join meeting / open in Teams web · `Ctrl`/`Alt`+`←→` move by word · `Ctrl`/`Alt`+`Backspace`/`Delete` delete a word · `Ctrl+U`/`Ctrl+W` delete to start / previous word · `Ctrl+A` line start · `Ctrl+Z`/`Ctrl+Y` undo/redo · `Ctrl+B` bold · `Ctrl+E` code |
-| selected message | `↑↓` move · `Enter`/`r` reply · `f` forward (then pick the chat) · `y` copy text · `1`–`6` toggle 👍 ❤️ 😆 😮 😢 😠 · `Esc` back |
+| selected message | `↑↓` move · `Enter`/`r` reply · `f` forward (then pick the chat) · `y` copy text · `s` save / un-save · `1`–`6` toggle 👍 ❤️ 😆 😮 😢 😠 · `Esc` back |
 | anywhere    | `PgUp`/`PgDn` scroll the conversation · `F2` mouse on/off · `Ctrl+C` quit |
 
 ### Mouse
@@ -75,6 +75,20 @@ only sent to Teams' own media servers, never to other image hosts.
 Click a link to open it: Teams links in the ttuyrmsh
 browser window, which is signed in to Teams; any other link in your
 default browser.
+
+The chat list follows your Teams sections (VIPs and your own folders, in
+your order, collapsed or not; `Enter` or a click on a section folds it),
+with everything else under "Chats". At the top, **🔖 Saved** lists the
+messages you saved: `Enter` opens the chat at that message. In a chat,
+`s` (or the 🔖 button) saves the selected message or un-saves it.
+
+Above each conversation, a header says who or what it is: for a 1:1 chat
+the person's presence (Available, Busy, In a meeting…), status message,
+job title and email; for a group its members; for a meeting its time,
+organizer and a Join button.
+
+Scrolling up past the oldest message loads the history before it, all the
+way to the start of the conversation.
 
 Conversations are drawn as bubbles: yours on the right, others on the left,
 one color per person in group chats (made for dark terminal themes).

@@ -71,12 +71,16 @@ impl Names {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct ShortProfile {
     pub mri: String,
     #[serde(rename = "displayName")]
     pub display_name: Option<String>,
     pub email: Option<String>,
+    #[serde(rename = "jobTitle", default)]
+    pub job_title: Option<String>,
+    #[serde(default)]
+    pub department: Option<String>,
 }
 
 pub async fn fetch_short_profiles(
