@@ -48,7 +48,7 @@ ttuyrmsh logout
 
 ### Mouse
 
-Click a chat to open it, a message to select it, and the actions under the
+Click a chat to open it, a link to open it, a message to select it, and the actions under the
 selected message (reply, forward, copy, reactions) or a reaction chip to
 toggle it. The wheel scrolls the list and the conversation. Dragging in the
 conversation selects text there only (not the chat list beside it) and
@@ -64,6 +64,13 @@ Messages are sent as Markdown, the way Teams renders it: `**bold**`,
 `*italic*` or `_italic_`, `~~strike~~`, `` `code` ``, fenced ```` ``` ````
 code blocks (with a language: ` ```rust `), `> quote`, `- list`, `1. list`,
 `---` rule, `[text](https://…)` and bare links.
+
+Received messages keep their formatting too, as far as a terminal goes:
+bold, italic, underline, strikethrough, inline code and code blocks,
+quotes, lists (nested ones indented), rules, tables (cells split by `│`),
+mentions and links. Click a link to open it: Teams links in the ttuyrmsh
+browser window, which is signed in to Teams; any other link in your
+default browser.
 
 Conversations are drawn as bubbles: yours on the right, others on the left,
 one color per person in group chats (made for dark terminal themes).

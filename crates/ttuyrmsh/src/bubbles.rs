@@ -15,7 +15,8 @@ use ttuyrmsh_core::profiles::Names;
 use ttuyrmsh_core::reactions::{emoji_for, QUICK};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use unicode_width::UnicodeWidthStr;
+use ttuyrmsh_core::html::style;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::util::{message_time, wrap};
 
@@ -50,6 +51,8 @@ pub enum Target {
     Copy(String),
     /// toggle reaction `key` on message `msg`
     React { msg: String, key: String },
+    /// a link in a message
+    Link(String),
 }
 
 /// A clickable range: line index into `Rendered::lines`, columns [x0, x1).
@@ -78,6 +81,9 @@ const DIM: Color = Color::Rgb(150, 150, 150);
 const MARKER: Color = Color::Cyan;
 /// action bar buttons
 const BUTTON_BG: Color = Color::Rgb(52, 56, 66);
+const LINK_FG: Color = Color::Rgb(135, 175, 255);
+const CODE_FG: Color = Color::Rgb(240, 180, 140);
+const MENTION_FG: Color = Color::Rgb(180, 160, 255);
 
 /// (bubble background, name color) per person in group chats.
 const GROUP_PALETTE: [(Color, Color); 7] = [
@@ -169,17 +175,175 @@ fn width_of(s: &str) -> usize {
 }
 
 /// A row inside a bubble: spans (without padding), their width, and
-/// clickable reaction chips in it as (x0, x1, reaction key).
+/// clickable things in it as (x0, x1, target), columns from the row start.
 #[derive(Default)]
 struct Row {
     spans: Vec<Span<'static>>,
     width: usize,
-    chips: Vec<(usize, usize, String)>,
+    hits: Vec<(usize, usize, Target)>,
+    /// part of a code block: padded to the block's width
+    pre: bool,
+    /// horizontal rule: drawn across the whole bubble
+    rule: bool,
 }
 
 impl Row {
     fn new(spans: Vec<Span<'static>>, width: usize) -> Self {
-        Row { spans, width, chips: Vec::new() }
+        Row { spans, width, ..Row::default() }
+    }
+}
+
+/// One char of formatted text and its `style` code.
+type Cell = (char, u32);
+
+/// A line of `html::to_rich` text -> styled chars (lines start plain).
+fn parse_rich_line(line: &str) -> Vec<Cell> {
+    let mut code = 0;
+    let mut out = Vec::with_capacity(line.len());
+    for c in line.chars() {
+        match style::of(c) {
+            Some(k) => code = k,
+            None => out.push((c, code)),
+        }
+    }
+    out
+}
+
+/// Word wrap of styled chars at `width` columns. Runs of spaces are kept
+/// (code indentation) except where a line breaks; words longer than a line
+/// are split.
+fn wrap_cells(cells: &[Cell], width: usize) -> Vec<Vec<Cell>> {
+    let width = width.max(1);
+    let cw = |c: char| UnicodeWidthChar::width(c).unwrap_or(0);
+    let mut lines = Vec::new();
+    let mut line: Vec<Cell> = Vec::new();
+    let mut lw = 0;
+    let mut i = 0;
+    while i < cells.len() {
+        let space = cells[i].0 == ' ';
+        let mut j = i;
+        while j < cells.len() && (cells[j].0 == ' ') == space {
+            j += 1;
+        }
+        let tok = &cells[i..j];
+        let tw: usize = tok.iter().map(|c| cw(c.0)).sum();
+        if lw + tw <= width {
+            line.extend_from_slice(tok);
+            lw += tw;
+        } else if space {
+            // break at the spaces, dropping them
+            lines.push(std::mem::take(&mut line));
+            lw = 0;
+        } else if tw <= width {
+            while line.last().is_some_and(|c| c.0 == ' ') {
+                line.pop();
+            }
+            if !line.is_empty() {
+                lines.push(std::mem::take(&mut line));
+            }
+            line.extend_from_slice(tok);
+            lw = tw;
+        } else {
+            for &c in tok {
+                let w = cw(c.0);
+                if lw + w > width && !line.is_empty() {
+                    lines.push(std::mem::take(&mut line));
+                    lw = 0;
+                }
+                line.push(c);
+                lw += w;
+            }
+        }
+        i = j;
+    }
+    if !line.is_empty() || lines.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
+fn cell_style(code: u32, base: Style, bg: Color) -> Style {
+    let mut st = base;
+    for (flag, modifier) in [
+        (style::BOLD, Modifier::BOLD),
+        (style::ITALIC, Modifier::ITALIC),
+        (style::UNDERLINE, Modifier::UNDERLINED),
+        (style::STRIKE, Modifier::CROSSED_OUT),
+    ] {
+        if code & flag != 0 {
+            st = st.add_modifier(modifier);
+        }
+    }
+    if code & style::PRE != 0 {
+        st = st.bg(darken(bg));
+    } else if code & style::CODE != 0 {
+        st = st.bg(darken(bg)).fg(CODE_FG);
+    }
+    if code & style::MENTION != 0 {
+        st = st.fg(MENTION_FG).add_modifier(Modifier::BOLD);
+    }
+    if style::link(code).is_some() {
+        st = st.fg(LINK_FG).add_modifier(Modifier::UNDERLINED);
+    }
+    st
+}
+
+/// A row of styled chars after `prefix` (already `prefix_w` wide); links
+/// become click targets.
+fn styled_row(
+    mut prefix: Vec<Span<'static>>,
+    prefix_w: usize,
+    cells: &[Cell],
+    base: Style,
+    bg: Color,
+    links: &[String],
+) -> Row {
+    let mut width = prefix_w;
+    let mut hits = Vec::new();
+    let mut start = 0;
+    while start < cells.len() {
+        let code = cells[start].1;
+        let mut end = start;
+        while end < cells.len() && cells[end].1 == code {
+            end += 1;
+        }
+        let text: String = cells[start..end].iter().map(|c| c.0).collect();
+        let w = width_of(&text);
+        if let Some(url) = style::link(code).and_then(|i| links.get(i)) {
+            hits.push((width, width + w, Target::Link(url.clone())));
+        }
+        prefix.push(Span::styled(text, cell_style(code, base, bg)));
+        width += w;
+        start = end;
+    }
+    let pre = cells.first().is_some_and(|c| c.1 & style::PRE != 0);
+    Row { spans: prefix, width, hits, pre, rule: false }
+}
+
+/// Code blocks: a box in a darker shade, as wide as its widest line.
+fn pad_code_blocks(rows: &mut [Row], bg: Color) {
+    let code_bg = Style::new().bg(darken(bg));
+    let mut i = 0;
+    while i < rows.len() {
+        if !rows[i].pre {
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        while j < rows.len() && rows[j].pre {
+            j += 1;
+        }
+        let block_w = rows[i..j].iter().map(|r| r.width).max().unwrap_or(0);
+        for row in &mut rows[i..j] {
+            row.spans.insert(0, Span::styled(" ", code_bg));
+            for hit in &mut row.hits {
+                hit.0 += 1;
+                hit.1 += 1;
+            }
+            row.spans.push(Span::styled(" ".repeat(block_w - row.width + 1), code_bg));
+            row.width = block_w + 2;
+        }
+        i = j;
     }
 }
 
@@ -213,28 +377,38 @@ fn message_rows(m: &Message, o: &Opts, bg: Color, accent: Color, max_inner: usiz
         }
         None => content.to_string(),
     };
-    let mut push = |spans: Vec<Span<'static>>, width: usize| rows.push(Row::new(spans, width));
-    let text = html::to_plain(&body);
-    for raw in text.split('\n') {
-        if raw.starts_with('>') {
-            let body = raw.trim_start_matches(['>', ' ']);
-            for l in wrap(body, max_inner.saturating_sub(2)) {
-                let w = 2 + width_of(&l);
-                push(
-                    vec![
-                        Span::styled("▎ ", Style::new().fg(accent).bg(bg)),
-                        Span::styled(l, dim.add_modifier(Modifier::ITALIC)),
-                    ],
-                    w,
-                );
+    let rich = html::to_rich(&body);
+    for raw in rich.text.split('\n') {
+        let cells = parse_rich_line(raw);
+        let plain: String = cells.iter().map(|c| c.0).collect();
+        if plain.starts_with('>') {
+            let skip = cells.iter().take_while(|c| c.0 == '>' || c.0 == ' ').count();
+            let quote_base = dim.add_modifier(Modifier::ITALIC);
+            for l in wrap_cells(&cells[skip..], max_inner.saturating_sub(2)) {
+                rows.push(styled_row(
+                    vec![Span::styled("▎ ", Style::new().fg(accent).bg(bg))],
+                    2,
+                    &l,
+                    quote_base,
+                    bg,
+                    &rich.links,
+                ));
             }
+        } else if plain == "──────────" {
+            rows.push(Row { rule: true, width: 10, ..Row::default() });
         } else {
-            for l in wrap(raw, max_inner) {
-                let w = width_of(&l);
-                push(vec![Span::styled(l, text_style)], w);
+            let is_pre = cells.first().is_some_and(|c| c.1 & style::PRE != 0);
+            // code lines leave room for the block's padding
+            let room = if is_pre { max_inner.saturating_sub(2) } else { max_inner };
+            for l in wrap_cells(&cells, room) {
+                let mut row = styled_row(Vec::new(), 0, &l, text_style, bg, &rich.links);
+                // a blank line inside a code block stays in the block
+                row.pre |= is_pre;
+                rows.push(row);
             }
         }
     }
+    pad_code_blocks(&mut rows, bg);
     if m.is_edited() {
         if let Some(last) = rows.last_mut() {
             last.spans.push(Span::styled(" (edited)", dim));
@@ -251,7 +425,7 @@ fn message_rows(m: &Message, o: &Opts, bg: Color, accent: Color, max_inner: usiz
     let reactions = m.reactions();
     if !reactions.is_empty() {
         let mut spans = Vec::new();
-        let mut chips = Vec::new();
+        let mut hits = Vec::new();
         let mut width = 0;
         for (i, r) in reactions.iter().enumerate() {
             if i > 0 {
@@ -263,7 +437,7 @@ fn message_rows(m: &Message, o: &Opts, bg: Color, accent: Color, max_inner: usiz
             let count = format!(" {} ", r.users.len());
             let x0 = width;
             width += 1 + width_of(&emoji) + width_of(&count);
-            chips.push((x0, width, r.key.clone()));
+            hits.push((x0, width, Target::React { msg: key(m), key: r.key.clone() }));
             // chips are a lighter shade of the bubble, so they sit on it
             // naturally; your own reactions a shade lighter still, in the accent
             let style = if by_me {
@@ -275,7 +449,7 @@ fn message_rows(m: &Message, o: &Opts, bg: Color, accent: Color, max_inner: usiz
             spans.push(Span::styled(emoji, style));
             spans.push(Span::styled(count, style));
         }
-        rows.push(Row { spans, width, chips });
+        rows.push(Row { spans, width, hits, ..Row::default() });
     }
     rows
 }
@@ -302,18 +476,27 @@ fn draw_bubble(
     if !o.compact {
         out.lines.push(frame(vec![Span::styled("▄".repeat(bubble_w), Style::new().fg(bg))]));
     }
-    let mut chips = Vec::new();
+    let mut inner_hits = Vec::new();
     for row in rows {
         let line = out.lines.len();
-        chips.extend(row.chips.into_iter().map(|(x0, x1, key)| Hit {
+        inner_hits.extend(row.hits.into_iter().map(|(x0, x1, target)| Hit {
             line,
             x0: lead + 1 + x0,
             x1: lead + 1 + x1,
-            target: Target::React { msg: msg.to_string(), key },
+            target,
         }));
-        let mut middle = vec![Span::styled(" ", Style::new().bg(bg))];
-        middle.extend(row.spans);
-        middle.push(Span::styled(" ".repeat(inner_w - row.width + 1), Style::new().bg(bg)));
+        let middle = if row.rule {
+            vec![
+                Span::styled(" ", Style::new().bg(bg)),
+                Span::styled("─".repeat(inner_w), Style::new().fg(DIM).bg(bg)),
+                Span::styled(" ", Style::new().bg(bg)),
+            ]
+        } else {
+            let mut middle = vec![Span::styled(" ", Style::new().bg(bg))];
+            middle.extend(row.spans);
+            middle.push(Span::styled(" ".repeat(inner_w - row.width + 1), Style::new().bg(bg)));
+            middle
+        };
         out.lines.push(frame(middle));
     }
     if !o.compact {
@@ -322,7 +505,7 @@ fn draw_bubble(
     for line in start..out.lines.len() {
         out.hits.push(Hit { line, x0: lead, x1: lead + bubble_w, target: Target::Message(msg.to_string()) });
     }
-    out.hits.extend(chips);
+    out.hits.extend(inner_hits);
 }
 
 /// What you can do with the selected message, shown under its bubble as a
@@ -440,4 +623,28 @@ pub fn render(history: &[Message], o: &Opts) -> Rendered {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(lines: &[Vec<Cell>]) -> Vec<String> {
+        lines.iter().map(|l| l.iter().map(|c| c.0).collect()).collect()
+    }
+
+    #[test]
+    fn wraps_styled_text() {
+        let cells: Vec<Cell> = "um dois três quatro".chars().map(|c| (c, style::BOLD)).collect();
+        assert_eq!(text(&wrap_cells(&cells, 8)), ["um dois", "três", "quatro"]);
+        // indentation survives, long words split
+        let code: Vec<Cell> = "    x = 1".chars().map(|c| (c, style::PRE)).collect();
+        assert_eq!(text(&wrap_cells(&code, 20)), ["    x = 1"]);
+        let long: Vec<Cell> = "abcdefghij".chars().map(|c| (c, 0)).collect();
+        assert_eq!(text(&wrap_cells(&long, 4)), ["abcd", "efgh", "ij"]);
+        assert_eq!(text(&wrap_cells(&[], 4)), [""]);
+        // styles stay on their chars
+        let line = parse_rich_line(&ttuyrmsh_core::html::to_rich("<p>a <b>b</b> c</p>").text);
+        assert_eq!(line.iter().map(|c| c.1).collect::<Vec<_>>(), [0, 0, style::BOLD, 0, 0]);
+    }
 }

@@ -8,6 +8,58 @@
 /// images become their `alt` text; mentions get an `@`.
 pub fn to_plain(html: &str) -> String {
     let mut w = Writer::default();
+    feed(&mut w, html);
+    w.finish()
+}
+
+/// Inline formatting in `to_rich` text. A mark is one char from Unicode's
+/// supplementary private use area: `MARK_BASE + code`, where `code` holds
+/// these flags plus, from bit 8 up, 1 + the index of the link (if any).
+/// A mark sets the style of what follows, up to the next mark or the end of
+/// the line: every line starts plain.
+pub mod style {
+    pub const BOLD: u32 = 1;
+    pub const ITALIC: u32 = 2;
+    pub const UNDERLINE: u32 = 4;
+    pub const STRIKE: u32 = 8;
+    pub const CODE: u32 = 16;
+    /// inside a code block
+    pub const PRE: u32 = 32;
+    pub const MENTION: u32 = 64;
+    pub const MARK_BASE: u32 = 0xF0000;
+    const LINK_SHIFT: u32 = 8;
+
+    /// The style code of a mark char.
+    pub fn of(c: char) -> Option<u32> {
+        (c as u32).checked_sub(MARK_BASE).filter(|&v| v <= 0xFFFD)
+    }
+
+    /// Index into `Rich::links` of the link a style code is in.
+    pub fn link(code: u32) -> Option<usize> {
+        (code >> LINK_SHIFT).checked_sub(1).map(|i| i as usize)
+    }
+
+    pub(super) fn with_link(flags: u32, link: Option<usize>) -> u32 {
+        flags | link.map_or(0, |i| ((i as u32 + 1).min(0xFE)) << LINK_SHIFT)
+    }
+}
+
+/// Message text with formatting: like `to_plain`, plus `style` marks.
+pub struct Rich {
+    pub text: String,
+    /// link targets, by index (see `style::link`)
+    pub links: Vec<String>,
+}
+
+/// Teams message HTML -> text with formatting marks (see `style`).
+pub fn to_rich(html: &str) -> Rich {
+    let mut w = Writer { rich: true, ..Writer::default() };
+    feed(&mut w, html);
+    let links = std::mem::take(&mut w.links);
+    Rich { text: w.finish(), links }
+}
+
+fn feed(w: &mut Writer, html: &str) {
     let mut rest = html;
     loop {
         let Some(lt) = rest.find('<') else {
@@ -22,7 +74,6 @@ pub fn to_plain(html: &str) -> String {
         w.tag(&rest[lt + 1..lt + gt]);
         rest = &rest[lt + gt + 1..];
     }
-    w.finish()
 }
 
 /// The quoted part of a reply, as Teams embeds it at the top of the message.
@@ -94,6 +145,17 @@ struct Writer {
     pre: usize,
     /// open lists; `Some(n)` = ordered, n items so far
     lists: Vec<Option<u32>>,
+
+    // ---- rich mode only ----
+    rich: bool,
+    /// open tags per style flag (bold, italic, underline, strike, code)
+    open: [u16; 5],
+    /// open spans; `true` = mention
+    spans: Vec<bool>,
+    link: Option<usize>,
+    links: Vec<String>,
+    /// style of the last mark written on the current line (None: no mark yet)
+    marked: Option<u32>,
 }
 
 impl Writer {
@@ -101,32 +163,105 @@ impl Writer {
         self.out.is_empty() || self.out.ends_with('\n') || self.out.ends_with("> ")
     }
 
+    fn style(&self) -> u32 {
+        use style::*;
+        let mut flags = 0;
+        for (i, flag) in [BOLD, ITALIC, UNDERLINE, STRIKE, CODE].into_iter().enumerate() {
+            if self.open[i] > 0 {
+                flags |= flag;
+            }
+        }
+        if self.pre > 0 {
+            flags |= PRE;
+        }
+        if self.spans.contains(&true) {
+            flags |= MENTION;
+        }
+        style::with_link(flags, self.link)
+    }
+
+    /// Rich mode: writes a mark if the style changed. Called right before
+    /// visible text only, so marks never end a line or make one non-blank.
+    fn mark(&mut self) {
+        if !self.rich {
+            return;
+        }
+        let code = self.style();
+        // a line starts plain: no mark needed for plain text
+        if self.marked.unwrap_or(0) != code {
+            self.out.push(char::from_u32(style::MARK_BASE + code).unwrap_or(' '));
+            self.marked = Some(code);
+        }
+    }
+
+    fn push_visible(&mut self, c: char) {
+        if c == '\n' {
+            self.out.push(c);
+            self.marked = None;
+        } else {
+            self.mark();
+            self.out.push(c);
+        }
+    }
+
     fn text(&mut self, raw: &str) {
         let decoded = decode_entities(raw);
         if self.pre > 0 {
-            self.out.push_str(&decoded.replace('\r', ""));
+            for c in decoded.chars().filter(|&c| c != '\r') {
+                self.push_visible(c);
+            }
             return;
         }
         for c in decoded.chars() {
             if c.is_whitespace() && c != '\u{a0}' {
                 if !self.at_line_start() && !self.out.ends_with(' ') {
-                    self.out.push(' ');
+                    self.push_visible(' ');
                 }
             } else if c == '\u{a0}' {
-                self.out.push(' ');
+                self.push_visible(' ');
             } else {
-                self.out.push(c);
+                self.push_visible(c);
             }
         }
     }
 
     fn newline(&mut self) {
-        let trimmed = self.out.trim_end_matches(' ').len();
+        let trimmed = self.out.trim_end_matches(|c| c == ' ' || style::of(c).is_some()).len();
         self.out.truncate(trimmed);
+        self.marked = None;
         match self.quotes.last() {
             Some(true) => self.out.push(' '),
             Some(false) => self.out.push_str("\n> "),
             None => self.out.push('\n'),
+        }
+    }
+
+    /// Keeps the open-tag counts of inline formatting.
+    fn track_style(&mut self, name: &str, closing: bool, tag: &str) {
+        let slot = match name {
+            "b" | "strong" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "th" => Some(0),
+            "i" | "em" => Some(1),
+            "u" | "ins" => Some(2),
+            "s" | "strike" | "del" => Some(3),
+            "code" => Some(4),
+            _ => None,
+        };
+        if let Some(i) = slot {
+            self.open[i] = if closing { self.open[i].saturating_sub(1) } else { self.open[i] + 1 };
+        }
+        match (name, closing) {
+            ("span", false) => self.spans.push(tag.contains("schema.skype.com/Mention")),
+            ("span", true) => {
+                self.spans.pop();
+            }
+            ("a", false) => {
+                self.link = attr(tag, "href").map(|href| {
+                    self.links.push(decode_entities(href));
+                    self.links.len() - 1
+                });
+            }
+            ("a", true) => self.link = None,
+            _ => {}
         }
     }
 
@@ -144,6 +279,7 @@ impl Writer {
             .take_while(|c| c.is_ascii_alphanumeric())
             .collect::<String>()
             .to_ascii_lowercase();
+        self.track_style(&name, closing, tag);
         match (name.as_str(), closing) {
             ("br", _) => self.newline(),
             ("p" | "div" | "li" | "tr" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6", true) => {
@@ -158,6 +294,8 @@ impl Writer {
             }
             ("li", false) => {
                 self.ensure_line_start();
+                let depth = self.lists.len().saturating_sub(1);
+                self.out.push_str(&"  ".repeat(depth));
                 match self.lists.last_mut() {
                     Some(Some(n)) => {
                         *n += 1;
@@ -167,6 +305,7 @@ impl Writer {
                     _ => self.out.push_str("• "),
                 }
             }
+            ("td" | "th", false) if !self.at_line_start() => self.out.push_str(" │ "),
             ("hr", _) => {
                 self.ensure_line_start();
                 self.out.push_str("──────────");
@@ -212,24 +351,33 @@ impl Writer {
                         if !self.at_line_start() && !self.out.ends_with(' ') {
                             self.out.push(' ');
                         }
+                        self.mark();
                         self.out.push(':');
                         self.out.push_str(alt);
                         self.out.push(':');
                     }
                     // Unicode emoji carry the character itself
                     Some(alt) if emoji || !alt.is_ascii() && alt.chars().count() <= 3 => {
+                        self.mark();
                         self.out.push_str(&decode_entities(alt))
                     }
-                    _ => self.out.push_str("[image]"),
+                    _ => {
+                        self.mark();
+                        self.out.push_str("[image]")
+                    }
                 }
             }
-            ("span", false) if tag.contains("schema.skype.com/Mention") => self.out.push('@'),
+            ("span", false) if tag.contains("schema.skype.com/Mention") => self.push_visible('@'),
             _ => {}
         }
     }
 
     fn finish(self) -> String {
-        let mut lines: Vec<&str> = self.out.lines().map(str::trim_end).collect();
+        let mut lines: Vec<&str> = self
+            .out
+            .lines()
+            .map(|l| l.trim_end_matches(|c: char| c.is_whitespace() || style::of(c).is_some()))
+            .collect();
         // collapse runs of blank lines
         lines.dedup_by(|a, b| (a.is_empty() && b.is_empty()) || (*a == ">" && *b == ">"));
         lines.join("\n").trim().to_string()
@@ -578,6 +726,48 @@ mod tests {
         assert_eq!(to_plain(&rest), "boa!");
         assert!(split_reply("<p>oi</p>").is_none());
         assert!(split_reply(r#"<blockquote itemtype="http://schema.skype.com/Forward"><p>x</p></blockquote>"#).is_none());
+    }
+
+    /// to_rich with marks shown as {code}
+    fn rich(html: &str) -> (String, Vec<String>) {
+        let r = to_rich(html);
+        let text = r
+            .text
+            .chars()
+            .map(|c| match style::of(c) {
+                Some(code) => format!("{{{code}}}"),
+                None => c.to_string(),
+            })
+            .collect();
+        (text, r.links)
+    }
+
+    #[test]
+    fn rich_text() {
+        use style::*;
+        let (t, links) = rich(&from_markdown(
+            "a **b *bi*** ~~s~~ `c` [l](https://x.io)\n- **item**\n```\nfn x\n\n  y\n```",
+        ));
+        let link = with_link(0, Some(0));
+        assert_eq!(
+            t,
+            format!(
+                "a {{{b}}}b {{{bi}}}bi{{0}} {{{s}}}s{{0}} {{{c}}}c{{0}} {{{link}}}l\n• {{{b}}}item\n{{{pre}}}fn x\n\n{{{pre}}}  y",
+                b = BOLD,
+                bi = BOLD | ITALIC,
+                s = STRIKE,
+                c = CODE,
+                pre = PRE | CODE,
+            )
+        );
+        assert_eq!(links, ["https://x.io"]);
+        assert_eq!(style::link(link), Some(0));
+        // plain text stays plain, and to_plain has no marks
+        assert_eq!(to_rich("<p>oi</p>").text, "oi");
+        assert_eq!(to_plain(&from_markdown("**b** [l](https://x.io)")), "b l");
+        // mentions
+        let (t, _) = rich(r#"<p><span itemtype="http://schema.skype.com/Mention" itemid="0">Ana</span> oi</p>"#);
+        assert_eq!(t, format!("{{{MENTION}}}@Ana{{0}} oi"));
     }
 
     #[test]

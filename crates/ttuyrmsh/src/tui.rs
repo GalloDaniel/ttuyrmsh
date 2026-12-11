@@ -463,6 +463,21 @@ impl App {
         });
     }
 
+    /// Opens a link from a message. Teams links go to the ttuyrmsh browser
+    /// window, which is signed in (a default browser may loop on Teams'
+    /// sign-in); anything else to the default browser.
+    fn open_link(&mut self, url: String) {
+        let lower = url.to_ascii_lowercase();
+        let teams = ["https://teams.microsoft.com/", "https://teams.cloud.microsoft/", "https://teams.live.com/"]
+            .iter()
+            .any(|p| lower.starts_with(p));
+        let opened_in_app = teams && matches!(browser::open_app(&url), Ok(true));
+        if !opened_in_app {
+            open_url(&url);
+        }
+        self.status = format!("opening {}", fit(&url, 80).trim_end());
+    }
+
     fn handle(&mut self, msg: Msg) {
         match msg {
             Msg::Input(ev) => self.on_input(ev),
@@ -1038,6 +1053,7 @@ impl App {
         let msg = match &target {
             T::Message(k) | T::Reply(k) | T::Forward(k) | T::Copy(k) => k.clone(),
             T::React { msg, .. } => msg.clone(),
+            T::Link(url) => return self.open_link(url.clone()),
         };
         self.selected_msg = Some(msg);
         self.focus = Focus::Messages;
@@ -1047,6 +1063,7 @@ impl App {
             T::Forward(_) => self.start_forward(),
             T::Copy(_) => self.copy_selected(),
             T::React { key, .. } => self.toggle_reaction(&key),
+            T::Link(_) => {}
         }
     }
 
