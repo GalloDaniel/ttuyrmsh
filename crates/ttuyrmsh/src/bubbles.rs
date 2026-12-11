@@ -76,6 +76,8 @@ const OTHER_NAME: Color = Color::Rgb(190, 190, 190);
 const DIM: Color = Color::Rgb(150, 150, 150);
 /// keys in the action bar
 const MARKER: Color = Color::Cyan;
+/// action bar buttons
+const BUTTON_BG: Color = Color::Rgb(52, 56, 66);
 
 /// (bubble background, name color) per person in group chats.
 const GROUP_PALETTE: [(Color, Color); 7] = [
@@ -323,11 +325,12 @@ fn draw_bubble(
     out.hits.extend(chips);
 }
 
-/// What you can do with the selected message, shown under its bubble;
-/// every item is clickable.
+/// What you can do with the selected message, shown under its bubble as a
+/// row of buttons; each is clickable as a whole.
 fn action_bar(out: &mut Rendered, msg: &str, mine: bool, o: &Opts) {
-    let key = Style::new().fg(MARKER).add_modifier(Modifier::BOLD);
-    let label = Style::new().fg(DIM);
+    let button = Style::new().bg(BUTTON_BG);
+    let key = button.fg(MARKER).add_modifier(Modifier::BOLD);
+    let label = button.fg(Color::Rgb(200, 200, 200));
     let mut items: Vec<(Vec<Span<'static>>, Target)> = vec![
         (vec![Span::styled("r", key), Span::styled(" reply", label)], Target::Reply(msg.into())),
         (vec![Span::styled("f", key), Span::styled(" forward", label)], Target::Forward(msg.into())),
@@ -339,7 +342,12 @@ fn action_bar(out: &mut Rendered, msg: &str, mine: bool, o: &Opts) {
             Target::React { msg: msg.into(), key: react.to_string() },
         ));
     }
-    let gap = 3;
+    // padding inside each button
+    for (spans, _) in &mut items {
+        spans.insert(0, Span::styled(" ", button));
+        spans.push(Span::styled(" ", button));
+    }
+    let gap = 1;
     let width: usize = items
         .iter()
         .map(|(spans, _)| spans.iter().map(|s| width_of(&s.content)).sum::<usize>())
