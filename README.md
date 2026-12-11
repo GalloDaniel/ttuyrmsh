@@ -4,7 +4,7 @@ A minimal, unofficial Microsoft Teams chat client for developers, in the
 terminal. One small binary instead of a 2 GB Electron app.
 
 The name is the bricks it stands on, mashed together: **tty** + **tui** +
-**rm** + **sh**.
+**rm** + **sh**. Say it "tuírmiche", roughly *too-EER-mee-shee*.
 
 **Status:** early but usable. Terminal UI with chat list, conversation view,
 sending, unread markers, desktop notifications and live updates (polling).
