@@ -688,6 +688,57 @@ impl App {
         self.cursor += 1;
     }
 
+    /// Start of the word left of the cursor: skip separators, then the
+    /// word (letters, digits, `_`).
+    fn word_left(&self) -> usize {
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        let mut i = self.cursor;
+        while i > 0 && !word(self.input[i - 1]) {
+            i -= 1;
+        }
+        while i > 0 && word(self.input[i - 1]) {
+            i -= 1;
+        }
+        i
+    }
+
+    /// End of the word right of the cursor.
+    fn word_right(&self) -> usize {
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        let n = self.input.len();
+        let mut i = self.cursor;
+        while i < n && !word(self.input[i]) {
+            i += 1;
+        }
+        while i < n && word(self.input[i]) {
+            i += 1;
+        }
+        i
+    }
+
+    fn line_start(&self) -> usize {
+        self.input[..self.cursor]
+            .iter()
+            .rposition(|&c| c == '\n')
+            .map_or(0, |i| i + 1)
+    }
+
+    fn move_cursor(&mut self, to: usize) {
+        self.cursor = to.min(self.input.len());
+        self.last_edit = Edit::None;
+    }
+
+    /// Deletes between the cursor and `to` (either side), as one undo step.
+    fn delete_to(&mut self, to: usize) {
+        let (a, b) = (to.min(self.cursor), to.max(self.cursor));
+        if a == b {
+            return;
+        }
+        self.checkpoint(Edit::None);
+        self.input.drain(a..b);
+        self.cursor = a;
+    }
+
     /// Ctrl+B / Ctrl+E: wraps the word left of the cursor in `mark`
     /// (`**bold**`, `` `code` ``), or opens an empty pair when there is none.
     fn wrap_word(&mut self, mark: &str) {
@@ -761,6 +812,18 @@ impl App {
                 self.input.drain(start..self.cursor);
                 self.cursor = start;
             }
+            // word-wise editing: Ctrl or Alt with Backspace/Delete/arrows,
+            // plus the readline Alt+B / Alt+F / Alt+D. Ctrl+Backspace arrives
+            // as Ctrl+H in many terminals.
+            KeyCode::Backspace if ctrl || alt => self.delete_to(self.word_left()),
+            KeyCode::Char('h') if ctrl => self.delete_to(self.word_left()),
+            KeyCode::Delete if ctrl || alt => self.delete_to(self.word_right()),
+            KeyCode::Char('d') if alt => self.delete_to(self.word_right()),
+            KeyCode::Left if ctrl || alt => self.move_cursor(self.word_left()),
+            KeyCode::Char('b') if alt => self.move_cursor(self.word_left()),
+            KeyCode::Right if ctrl || alt => self.move_cursor(self.word_right()),
+            KeyCode::Char('f') if alt => self.move_cursor(self.word_right()),
+            KeyCode::Char('a') if ctrl => self.move_cursor(self.line_start()),
             KeyCode::Char(c) if !ctrl => self.insert(c),
             KeyCode::Backspace if self.cursor > 0 => {
                 self.checkpoint(Edit::Deleting);
