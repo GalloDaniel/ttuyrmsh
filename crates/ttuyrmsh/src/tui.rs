@@ -10,7 +10,7 @@ use std::time::Duration;
 use anyhow::Result;
 use ttuyrmsh_core::chatsvc::{new_client_message_id, ChatClient, Conversation, ConversationKind, Message};
 use ttuyrmsh_core::reactions::QUICK;
-use ttuyrmsh_core::{browser, html};
+use ttuyrmsh_core::{browser, html, media};
 use ttuyrmsh_core::profiles::Names;
 use ttuyrmsh_core::reqwest::Client;
 use ttuyrmsh_core::session::Session;
@@ -458,6 +458,32 @@ impl App {
                     open_url(&url);
                     format!("opened {what} in your default browser")
                 }
+            };
+            let _ = tx.send(Msg::Status(status));
+        });
+    }
+
+    /// Downloads an image from a message to the private temp folder and
+    /// opens it with the desktop's image viewer.
+    fn open_image(&mut self, url: String) {
+        self.status = "downloading image…".into();
+        let (b, tx) = (self.backend.clone(), self.tx.clone());
+        tokio::spawn(async move {
+            let result = async {
+                let session = {
+                    let mut s = b.session.lock().await;
+                    s.ensure_fresh(&b.http).await?;
+                    s.clone()
+                };
+                media::fetch_image(&b.http, &session, &url).await
+            }
+            .await;
+            let status = match result {
+                Ok(path) => {
+                    open_url(&path.to_string_lossy());
+                    format!("opened {}", path.display())
+                }
+                Err(e) => format!("image: {e:#}"),
             };
             let _ = tx.send(Msg::Status(status));
         });
@@ -1054,6 +1080,7 @@ impl App {
             T::Message(k) | T::Reply(k) | T::Forward(k) | T::Copy(k) => k.clone(),
             T::React { msg, .. } => msg.clone(),
             T::Link(url) => return self.open_link(url.clone()),
+            T::Image(url) => return self.open_image(url.clone()),
         };
         self.selected_msg = Some(msg);
         self.focus = Focus::Messages;
@@ -1063,7 +1090,7 @@ impl App {
             T::Forward(_) => self.start_forward(),
             T::Copy(_) => self.copy_selected(),
             T::React { key, .. } => self.toggle_reaction(&key),
-            T::Link(_) => {}
+            T::Link(_) | T::Image(_) => {}
         }
     }
 

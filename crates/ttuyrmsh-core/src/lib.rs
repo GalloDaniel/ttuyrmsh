@@ -4,6 +4,7 @@ pub mod auth;
 pub mod browser;
 pub mod chatsvc;
 pub mod html;
+pub mod media;
 pub mod profiles;
 pub mod reactions;
 pub mod session;

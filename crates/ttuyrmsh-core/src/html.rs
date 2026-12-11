@@ -26,6 +26,8 @@ pub mod style {
     /// inside a code block
     pub const PRE: u32 = 32;
     pub const MENTION: u32 = 64;
+    /// an image placeholder; its link is the image's URL
+    pub const IMAGE: u32 = 128;
     pub const MARK_BASE: u32 = 0xF0000;
     const LINK_SHIFT: u32 = 8;
 
@@ -236,6 +238,30 @@ impl Writer {
         }
     }
 
+    /// A picture: `[image]` in plain text; in rich text a box like
+    /// "📷 image" linked to the picture. (Emoji with East Asian width W:
+    /// 2 columns in every terminal, unlike ▣ and friends.)
+    fn image(&mut self, tag: &str) {
+        let src = attr(tag, "src").map(decode_entities).filter(|s| s.starts_with("http"));
+        let (Some(src), true) = (src, self.rich) else {
+            self.mark();
+            self.out.push_str("[image]");
+            return;
+        };
+        let gif = src.to_ascii_lowercase().split('?').next().is_some_and(|p| p.ends_with(".gif"))
+            || tag.contains("giphy");
+        if !self.at_line_start() && !self.out.ends_with(' ') {
+            self.push_visible(' ');
+        }
+        self.links.push(src);
+        let code = style::with_link(style::IMAGE, Some(self.links.len() - 1));
+        self.out.push(char::from_u32(style::MARK_BASE + code).unwrap_or(' '));
+        self.marked = Some(code);
+        // no-break spaces: the box never wraps
+        let label = if gif { "🎬\u{a0}GIF" } else { "📷\u{a0}image" };
+        self.out.push_str(&format!("\u{a0}{label}\u{a0}"));
+    }
+
     /// Keeps the open-tag counts of inline formatting.
     fn track_style(&mut self, name: &str, closing: bool, tag: &str) {
         let slot = match name {
@@ -361,10 +387,7 @@ impl Writer {
                         self.mark();
                         self.out.push_str(&decode_entities(alt))
                     }
-                    _ => {
-                        self.mark();
-                        self.out.push_str("[image]")
-                    }
+                    _ => self.image(tag),
                 }
             }
             ("span", false) if tag.contains("schema.skype.com/Mention") => self.push_visible('@'),
@@ -376,11 +399,12 @@ impl Writer {
         let mut lines: Vec<&str> = self
             .out
             .lines()
-            .map(|l| l.trim_end_matches(|c: char| c.is_whitespace() || style::of(c).is_some()))
+            // not no-break spaces: they pad image boxes
+            .map(|l| l.trim_end_matches(|c: char| matches!(c, ' ' | '\t' | '\r') || style::of(c).is_some()))
             .collect();
         // collapse runs of blank lines
         lines.dedup_by(|a, b| (a.is_empty() && b.is_empty()) || (*a == ">" && *b == ">"));
-        lines.join("\n").trim().to_string()
+        lines.join("\n").trim_matches(|c: char| matches!(c, ' ' | '\n' | '\t' | '\r')).to_string()
     }
 }
 
@@ -765,6 +789,14 @@ mod tests {
         // plain text stays plain, and to_plain has no marks
         assert_eq!(to_rich("<p>oi</p>").text, "oi");
         assert_eq!(to_plain(&from_markdown("**b** [l](https://x.io)")), "b l");
+        // images: a linked box in rich text, [image] in plain text
+        let img = r#"<p>olha<img src="https://x.asyncgw.teams.microsoft.com/v1/objects/0-a/views/imgo" itemtype="http://schema.skype.com/AMSImage" width="608" height="92" alt="imagem"></p>"#;
+        let (t, links) = rich(img);
+        assert_eq!(t, format!("olha {{{}}}\u{a0}📷\u{a0}image\u{a0}", with_link(IMAGE, Some(0))));
+        assert_eq!(links, ["https://x.asyncgw.teams.microsoft.com/v1/objects/0-a/views/imgo"]);
+        assert_eq!(to_plain(img), "olha[image]");
+        let (t, _) = rich(r#"<img src="https://media2.giphy.com/m/giphy.gif" width="1" height="1">"#);
+        assert!(t.ends_with("\u{a0}🎬\u{a0}GIF\u{a0}"), "{t}");
         // mentions
         let (t, _) = rich(r#"<p><span itemtype="http://schema.skype.com/Mention" itemid="0">Ana</span> oi</p>"#);
         assert_eq!(t, format!("{{{MENTION}}}@Ana{{0}} oi"));

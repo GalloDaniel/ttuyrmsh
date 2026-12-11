@@ -68,7 +68,11 @@ code blocks (with a language: ` ```rust `), `> quote`, `- list`, `1. list`,
 Received messages keep their formatting too, as far as a terminal goes:
 bold, italic, underline, strikethrough, inline code and code blocks,
 quotes, lists (nested ones indented), rules, tables (cells split by `│`),
-mentions and links. Click a link to open it: Teams links in the ttuyrmsh
+mentions and links. Images show as a 📷 box: clicking it downloads the
+image to a private temporary folder (`$XDG_RUNTIME_DIR/ttuyrmsh/images`,
+emptied at logout) and opens it in your image viewer. Your Teams token is
+only sent to Teams' own media servers, never to other image hosts.
+Click a link to open it: Teams links in the ttuyrmsh
 browser window, which is signed in to Teams; any other link in your
 default browser.
 

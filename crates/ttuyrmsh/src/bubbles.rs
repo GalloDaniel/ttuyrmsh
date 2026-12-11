@@ -53,6 +53,8 @@ pub enum Target {
     React { msg: String, key: String },
     /// a link in a message
     Link(String),
+    /// an image in a message (its URL): download and open
+    Image(String),
 }
 
 /// A clickable range: line index into `Rendered::lines`, columns [x0, x1).
@@ -282,7 +284,10 @@ fn cell_style(code: u32, base: Style, bg: Color) -> Style {
     if code & style::MENTION != 0 {
         st = st.fg(MENTION_FG).add_modifier(Modifier::BOLD);
     }
-    if style::link(code).is_some() {
+    if code & style::IMAGE != 0 {
+        // a box like the reaction chips
+        st = Style::new().bg(lift(bg)).fg(Color::Rgb(225, 225, 225));
+    } else if style::link(code).is_some() {
         st = st.fg(LINK_FG).add_modifier(Modifier::UNDERLINED);
     }
     st
@@ -310,7 +315,12 @@ fn styled_row(
         let text: String = cells[start..end].iter().map(|c| c.0).collect();
         let w = width_of(&text);
         if let Some(url) = style::link(code).and_then(|i| links.get(i)) {
-            hits.push((width, width + w, Target::Link(url.clone())));
+            let target = if code & style::IMAGE != 0 {
+                Target::Image(url.clone())
+            } else {
+                Target::Link(url.clone())
+            };
+            hits.push((width, width + w, target));
         }
         prefix.push(Span::styled(text, cell_style(code, base, bg)));
         width += w;
