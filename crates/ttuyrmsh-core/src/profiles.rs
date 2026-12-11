@@ -1,0 +1,109 @@
+//! Display names for people, from the middle-tier `fetchShortProfile` API,
+//! cached on disk (~/.cache/ttuyrmsh/profiles.json) since names rarely change.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use anyhow::{bail, Result};
+use serde::Deserialize;
+
+use crate::session::{cache_dir, write_private, Session};
+
+#[derive(Default, Clone)]
+pub struct Names {
+    map: HashMap<String, String>,
+}
+
+fn path() -> Result<PathBuf> {
+    Ok(cache_dir()?.join("profiles.json"))
+}
+
+impl Names {
+    pub fn load() -> Self {
+        let map = path()
+            .ok()
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|d| serde_json::from_slice(&d).ok())
+            .unwrap_or_default();
+        Self { map }
+    }
+
+    pub fn save(&self) -> Result<()> {
+        write_private(&path()?, &serde_json::to_vec(&self.map)?)
+    }
+
+    pub fn get(&self, mri: &str) -> Option<&str> {
+        self.map.get(mri).map(String::as_str)
+    }
+
+    pub fn insert(&mut self, mri: String, name: String) {
+        if !name.is_empty() {
+            self.map.insert(mri, name);
+        }
+    }
+
+    /// Looks up every MRI not cached yet. Returns how many were added.
+    pub async fn resolve(
+        &mut self,
+        http: &reqwest::Client,
+        session: &Session,
+        mris: impl IntoIterator<Item = String>,
+    ) -> Result<usize> {
+        let mut missing: Vec<String> = mris
+            .into_iter()
+            .filter(|m| !self.map.contains_key(m))
+            .collect();
+        missing.sort();
+        missing.dedup();
+        let mut added = 0;
+        for chunk in missing.chunks(100) {
+            for p in fetch_short_profiles(http, session, chunk).await? {
+                if let Some(name) = p.display_name.filter(|n| !n.is_empty()) {
+                    self.map.insert(p.mri, name);
+                    added += 1;
+                }
+            }
+        }
+        if added > 0 {
+            self.save()?;
+        }
+        Ok(added)
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ShortProfile {
+    pub mri: String,
+    #[serde(rename = "displayName")]
+    pub display_name: Option<String>,
+    pub email: Option<String>,
+}
+
+pub async fn fetch_short_profiles(
+    http: &reqwest::Client,
+    session: &Session,
+    mris: &[String],
+) -> Result<Vec<ShortProfile>> {
+    let url = format!(
+        "{}/beta/users/fetchShortProfile?isMailAddress=false&enableGuest=true&includeIBBarredUsers=true&skypeTeamsInfo=true&includeBots=true",
+        session.middle_tier_url()
+    );
+    let resp = http
+        .post(url)
+        .bearer_auth(&session.access_token)
+        .header("X-Skypetoken", &session.skype_token)
+        .header("Accept", "application/json")
+        .json(mris)
+        .send()
+        .await?;
+    let status = resp.status();
+    let body = resp.text().await?;
+    if !status.is_success() {
+        bail!("fetchShortProfile: HTTP {status}: {body}");
+    }
+    #[derive(Deserialize)]
+    struct Resp {
+        value: Vec<ShortProfile>,
+    }
+    Ok(serde_json::from_str::<Resp>(&body)?.value)
+}

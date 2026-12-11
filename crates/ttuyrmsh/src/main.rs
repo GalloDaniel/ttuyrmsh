@@ -1,0 +1,354 @@
+//! ttuyrmsh CLI. For now a thin shell over ttuyrmsh-core to validate the protocol;
+//! the TUI will live alongside it.
+
+use std::io::{self, BufRead, Write};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use anyhow::{anyhow, bail, Context, Result};
+use clap::{Parser, Subcommand};
+use ttuyrmsh_core::reqwest::Client;
+use ttuyrmsh_core::chatsvc::{
+    http_client, new_client_message_id, ChatClient, ConversationKind, NOTES_ID,
+};
+use ttuyrmsh_core::session::{self, Session};
+use ttuyrmsh_core::profiles::Names;
+use ttuyrmsh_core::sync::{ChatSync, Event};
+use ttuyrmsh_core::{auth, browser, html};
+
+mod bubbles;
+mod tui;
+mod util;
+
+use util::{desktop_notify, fit, kind_tag, short_time};
+
+#[derive(Parser)]
+#[command(name = "ttuyrmsh", version, about = "Minimal Microsoft Teams chat client (unofficial)")]
+struct Cli {
+    /// No desktop notifications in the TUI
+    #[arg(long)]
+    no_notify: bool,
+
+    /// Leave the mouse to the terminal (native text selection); F2 toggles it in the TUI
+    #[arg(long, global = true)]
+    no_mouse: bool,
+    /// Without a command, ttuyrmsh opens the terminal UI
+    #[command(subcommand)]
+    cmd: Option<Cmd>,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Log in through your browser
+    Login {
+        /// Tenant id or domain; "organizations" works for most work accounts
+        #[arg(long, default_value = "organizations")]
+        tenant: String,
+        /// Paste the redirect URL by hand instead of driving a local Chrome
+        #[arg(long)]
+        manual: bool,
+    },
+    /// Forget the stored session
+    Logout,
+    /// Show who is logged in and where
+    Whoami,
+    /// List chats (1:1, group, meeting), most recent first
+    Chats {
+        /// Also show channels and system threads
+        #[arg(long)]
+        all: bool,
+        #[arg(short = 'n', long, default_value_t = 30)]
+        limit: usize,
+    },
+    /// Print the latest messages of a chat (number from `chats`, `me`, or a conversation id)
+    Read {
+        chat: String,
+        #[arg(short = 'n', long, default_value_t = 30)]
+        limit: u32,
+    },
+    /// Follow new messages live (Ctrl+C to stop)
+    Watch {
+        /// Seconds between checks
+        #[arg(long, default_value_t = 5)]
+        interval: u64,
+        /// Also replay messages from the last N minutes
+        #[arg(long, default_value_t = 0)]
+        since_minutes: u64,
+        /// Desktop notifications (notify-send) for messages from others
+        #[arg(long)]
+        notify: bool,
+    },
+    /// Join a meeting chat's meeting, or open any chat in Teams web
+    Open { chat: String },
+    /// Send a text message to a chat
+    Send {
+        chat: String,
+        #[arg(required = true, trailing_var_arg = true)]
+        text: Vec<String>,
+    },
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let cli = Cli::parse();
+    let http = http_client();
+    let Some(cmd) = cli.cmd else {
+        return tui::run(http, !cli.no_notify, !cli.no_mouse).await;
+    };
+    match cmd {
+        Cmd::Login { tenant, manual } => login(&http, &tenant, manual).await,
+        Cmd::Logout => {
+            Session::delete()?;
+            println!("session removed");
+            Ok(())
+        }
+        Cmd::Whoami => {
+            let s = load(&http).await?;
+            println!("{} ({})", s.display_name, s.me);
+            println!("chat service: {}", s.chat_service);
+            println!("region: {}", s.region.as_deref().unwrap_or("?"));
+            Ok(())
+        }
+        Cmd::Chats { all, limit } => chats(&http, all, limit).await,
+        Cmd::Read { chat, limit } => read(&http, &chat, limit).await,
+        Cmd::Watch {
+            interval,
+            since_minutes,
+            notify,
+        } => watch(&http, interval, since_minutes, notify).await,
+        Cmd::Open { chat } => open(&http, &chat).await,
+        Cmd::Send { chat, text } => send(&http, &chat, &text.join(" ")).await,
+    }
+}
+
+async fn load(http: &Client) -> Result<Session> {
+    let mut s = Session::load()?;
+    s.ensure_fresh(http).await?;
+    Ok(s)
+}
+
+
+async fn login(http: &Client, tenant: &str, manual: bool) -> Result<()> {
+    let pkce = auth::Pkce::new();
+    let url = auth::authorize_url(tenant, &pkce);
+    let redirect = if manual {
+        println!("1. Log in on the browser page that is opening (or open this URL yourself):\n\n{url}\n");
+        println!("2. You will land on a blank page that redirects away after 3 seconds.");
+        println!("   Copy its full URL (it contains `code=`) before that and paste it here:");
+        let _ = Command::new("xdg-open")
+            .arg(&url)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        print!("> ");
+        io::stdout().flush()?;
+        let mut line = String::new();
+        io::stdin().lock().read_line(&mut line)?;
+        line
+    } else {
+        println!("Log in on the browser window that is opening; it closes by itself when done.");
+        browser::capture_redirect(&url, Duration::from_secs(600)).await?
+    };
+    let code = auth::extract_code(&redirect)?;
+    let tokens = auth::redeem_code(http, tenant, &code, &pkce.verifier).await?;
+    let s = Session::from_oauth(http, tenant, tokens).await?;
+    s.save()?;
+    println!("\nLogged in as {} ({})", s.display_name, s.me);
+    Ok(())
+}
+
+fn last_list_path() -> Result<std::path::PathBuf> {
+    Ok(session::cache_dir()?.join("last_chats.json"))
+}
+
+/// "3" -> id of the 3rd chat in the last `ttuyrmsh chats` output; "me" -> your
+/// Notes chat; anything else is taken as a conversation id.
+fn resolve_chat(arg: &str) -> Result<String> {
+    if matches!(arg, "me" | "notes") {
+        return Ok(NOTES_ID.to_string());
+    }
+    if let Ok(n) = arg.parse::<usize>() {
+        let data = std::fs::read(last_list_path()?)
+            .context("no previous `ttuyrmsh chats` listing to take numbers from")?;
+        let ids: Vec<String> = serde_json::from_slice(&data)?;
+        return ids
+            .get(n.wrapping_sub(1))
+            .cloned()
+            .ok_or_else(|| anyhow!("no chat #{n} in the last listing"));
+    }
+    Ok(arg.to_string())
+}
+
+async fn chats(http: &Client, all: bool, limit: usize) -> Result<()> {
+    let s = load(http).await?;
+    let client = ChatClient::new(http.clone(), &s);
+    let convs: Vec<_> = client
+        .conversations()
+        .await?
+        .into_iter()
+        .filter(|c| {
+            all || !matches!(c.kind(), ConversationKind::System | ConversationKind::Channel)
+        })
+        .take(limit)
+        .collect();
+
+    let mut names = Names::load();
+    let wanted = convs.iter().filter_map(|c| c.other_member(&s.me));
+    if let Err(e) = names.resolve(http, &s, wanted).await {
+        eprintln!("warning: could not fetch names: {e:#}");
+    }
+
+    let ids: Vec<&str> = convs.iter().map(|c| c.id.as_str()).collect();
+    session::write_private(&last_list_path()?, &serde_json::to_vec(&ids)?)?;
+    for (i, c) in convs.iter().enumerate() {
+        let preview = c
+            .last_message
+            .as_ref()
+            .filter(|m| m.is_chat())
+            .map(|m| {
+                let text = html::preview(m.content.as_deref().unwrap_or(""));
+                let who = if m.sender_mri() == Some(s.me.as_str()) {
+                    Some("you".to_string())
+                } else if c.kind() != ConversationKind::OneOnOne {
+                    m.imdisplayname
+                        .as_deref()
+                        .and_then(|n| n.split_whitespace().next())
+                        .map(str::to_string)
+                } else {
+                    None
+                };
+                match who {
+                    Some(w) => format!("{w}: {text}"),
+                    None => text,
+                }
+            })
+            .unwrap_or_default();
+        println!(
+            "{:>3}  {}  {:<11}  {}  {}",
+            i + 1,
+            kind_tag(c.kind()),
+            short_time(c.last_activity()),
+            fit(&c.title(&s.me, &names), 30),
+            fit(&preview, 60).trim_end()
+        );
+    }
+    Ok(())
+}
+
+async fn read(http: &Client, chat: &str, limit: u32) -> Result<()> {
+    let s = load(http).await?;
+    let id = resolve_chat(chat)?;
+    let client = ChatClient::new(http.clone(), &s);
+    for m in client.messages(&id, limit).await? {
+        if !m.is_chat() {
+            continue;
+        }
+        let who = if m.sender_mri() == Some(s.me.as_str()) {
+            "me".to_string()
+        } else {
+            m.imdisplayname.clone().unwrap_or_else(|| "?".into())
+        };
+        let body = html::to_plain(m.content.as_deref().unwrap_or(""));
+        println!("[{}] {}: {}", short_time(m.time()), who, body);
+    }
+    Ok(())
+}
+
+async fn send(http: &Client, chat: &str, text: &str) -> Result<()> {
+    if text.trim().is_empty() {
+        bail!("empty message");
+    }
+    let s = load(http).await?;
+    let id = resolve_chat(chat)?;
+    let client = ChatClient::new(http.clone(), &s);
+    client
+        .send_html(&id, &html::from_markdown(text), &s.display_name, &new_client_message_id())
+        .await?;
+    println!("sent");
+    Ok(())
+}
+
+async fn watch(http: &Client, interval: u64, since_minutes: u64, notify: bool) -> Result<()> {
+    let mut s = load(http).await?;
+    let mut names = Names::load();
+    let start = chrono::Utc::now().timestamp_millis() as u64 - since_minutes * 60_000;
+    let mut sync = ChatSync::new(start);
+    let base = Duration::from_secs(interval.max(1));
+    let mut delay = base;
+    eprintln!("watching for new messages every {}s (Ctrl+C to stop)", base.as_secs());
+    loop {
+        let result = async {
+            s.ensure_fresh(http).await?;
+            let client = ChatClient::new(http.clone(), &s);
+            sync.tick(&client).await
+        }
+        .await;
+        match result {
+            Ok(events) => {
+                delay = base;
+                let wanted: Vec<String> = events
+                    .iter()
+                    .filter_map(|Event::NewMessage { conversation, .. }| {
+                        conversation.other_member(&s.me)
+                    })
+                    .collect();
+                if !wanted.is_empty() {
+                    let _ = names.resolve(http, &s, wanted).await;
+                }
+                for Event::NewMessage {
+                    conversation,
+                    message,
+                } in events
+                {
+                    let mine = message.sender_mri() == Some(s.me.as_str());
+                    let title = conversation.title(&s.me, &names);
+                    let who = if mine {
+                        "me".to_string()
+                    } else {
+                        message.imdisplayname.clone().unwrap_or_else(|| "?".into())
+                    };
+                    let body = html::to_plain(message.content.as_deref().unwrap_or(""));
+                    println!(
+                        "[{}] {} | {}: {}",
+                        short_time(message.time()),
+                        title,
+                        who,
+                        body
+                    );
+                    if notify && !mine {
+                        desktop_notify(&title, &who, &html::preview(message.content.as_deref().unwrap_or("")));
+                    }
+                }
+            }
+            Err(e) => {
+                delay = (delay * 2).min(Duration::from_secs(120));
+                eprintln!("warning: {e:#} (retrying in {}s)", delay.as_secs());
+            }
+        }
+        tokio::time::sleep(delay).await;
+    }
+}
+
+
+async fn open(http: &Client, chat: &str) -> Result<()> {
+    let s = load(http).await?;
+    let id = resolve_chat(chat)?;
+    let client = ChatClient::new(http.clone(), &s);
+    let conv = client
+        .conversations()
+        .await?
+        .into_iter()
+        .find(|c| c.id == id)
+        .ok_or_else(|| anyhow!("chat not found in your recent conversations"))?;
+    let join = if conv.kind() == ConversationKind::Meeting {
+        client.meeting_join_url(&conv.id).await?
+    } else {
+        None
+    };
+    let url = join.unwrap_or_else(|| conv.web_url());
+    println!("{url}");
+    if !browser::open_app(&url)? {
+        util::open_url(&url);
+    }
+    Ok(())
+}

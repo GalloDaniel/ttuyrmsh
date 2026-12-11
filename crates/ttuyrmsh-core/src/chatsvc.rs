@@ -1,0 +1,508 @@
+//! The Teams chat service ("chatsvc", ex-Skype messaging API):
+//! `{chatService}/v1/users/ME/conversations/...`
+
+use anyhow::{bail, Context, Result};
+use rand::Rng;
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::profiles::Names;
+use crate::session::Session;
+
+const USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+/// The "chat with yourself" (Notes) conversation.
+pub const NOTES_ID: &str = "48:notes";
+const TARGET_TYPES: &str = "Passport|Skype|Lync|Thread|PSTN|Agent";
+
+pub fn new_client_message_id() -> String {
+    rand::thread_rng().gen::<u64>().to_string()
+}
+
+pub fn http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .user_agent(USER_AGENT)
+        .build()
+        .expect("http client")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConversationKind {
+    OneOnOne,
+    Group,
+    Meeting,
+    Channel,
+    /// 48:notifications, 48:calllogs, ...
+    System,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Conversation {
+    pub id: String,
+    #[serde(rename = "threadProperties", default)]
+    pub thread_properties: Value,
+    #[serde(default)]
+    pub properties: Value,
+    #[serde(rename = "lastMessage", default)]
+    pub last_message: Option<Message>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reaction {
+    pub key: String,
+    /// MRIs of the people who reacted
+    pub users: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Message {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub messagetype: Option<String>,
+    #[serde(default)]
+    pub content: Option<String>,
+    /// URL ending in the sender MRI (".../contacts/8:orgid:<guid>")
+    #[serde(default)]
+    pub from: Option<String>,
+    #[serde(default)]
+    pub imdisplayname: Option<String>,
+    #[serde(default)]
+    pub originalarrivaltime: Option<String>,
+    #[serde(default)]
+    pub composetime: Option<String>,
+    #[serde(default)]
+    pub clientmessageid: Option<String>,
+    #[serde(default)]
+    pub properties: Value,
+}
+
+impl Message {
+    pub fn sender_mri(&self) -> Option<&str> {
+        self.from.as_deref().and_then(|f| f.rsplit('/').next())
+    }
+
+    pub fn time(&self) -> Option<&str> {
+        self.originalarrivaltime
+            .as_deref()
+            .or(self.composetime.as_deref())
+    }
+
+    /// Message ids are the server arrival time in ms, which gives a stable order
+    /// even when edits/deletes bump a message in the API's own ordering.
+    pub fn sort_key(&self) -> (u64, &str) {
+        let id = self.id.as_deref().and_then(|i| i.parse().ok()).unwrap_or(0);
+        (id, self.time().unwrap_or(""))
+    }
+
+    pub fn is_edited(&self) -> bool {
+        self.properties
+            .get("edittime")
+            .is_some_and(|v| !v.is_null() && v.as_str() != Some(""))
+    }
+
+    /// Reactions with at least one person, in the order Teams lists them.
+    pub fn reactions(&self) -> Vec<Reaction> {
+        let Some(list) = self.properties.get("emotions") else {
+            return Vec::new();
+        };
+        // usually an array, occasionally a JSON string
+        let list: Value = match list {
+            Value::String(s) => serde_json::from_str(s).unwrap_or(Value::Null),
+            v => v.clone(),
+        };
+        list.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|e| {
+                let key = e.get("key")?.as_str()?.to_string();
+                let users: Vec<String> = e
+                    .get("users")?
+                    .as_array()?
+                    .iter()
+                    .filter_map(|u| u.get("mri").and_then(Value::as_str).map(str::to_string))
+                    .collect();
+                (!users.is_empty()).then_some(Reaction { key, users })
+            })
+            .collect()
+    }
+
+    /// For forwarded messages, the original sender's MRI.
+    pub fn forwarded_from(&self) -> Option<String> {
+        let ctx = self.properties.get("originalMessageContext")?;
+        let ctx: Value = match ctx {
+            Value::String(s) => serde_json::from_str(s).ok()?,
+            v => v.clone(),
+        };
+        ctx.get("originalSender")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    }
+
+    /// Adds or removes `mri`'s `key` reaction locally (optimistic UI update).
+    pub fn toggle_reaction_local(&mut self, key: &str, mri: &str, add: bool) {
+        if !self.properties.is_object() {
+            self.properties = json!({});
+        }
+        let mut list = match self.properties.get("emotions") {
+            Some(Value::Array(a)) => a.clone(),
+            Some(Value::String(s)) => serde_json::from_str(s).unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        let pos = list.iter().position(|e| e["key"] == key);
+        let idx = match pos {
+            Some(i) => i,
+            None => {
+                list.push(json!({ "key": key, "users": [] }));
+                list.len() - 1
+            }
+        };
+        let users = list[idx]["users"].as_array().cloned().unwrap_or_default();
+        let mut users: Vec<Value> = users.into_iter().filter(|u| u["mri"] != mri).collect();
+        if add {
+            let now = chrono::Utc::now().timestamp_millis();
+            users.push(json!({ "mri": mri, "time": now, "value": now.to_string() }));
+        }
+        list[idx]["users"] = Value::Array(users);
+        self.properties["emotions"] = Value::Array(list);
+    }
+
+    pub fn is_deleted(&self) -> bool {
+        self.properties.get("deletetime").is_some()
+            || self.content.as_deref().is_some_and(|c| c.trim().is_empty())
+    }
+
+    /// Plain chat text (as opposed to thread events, typing signals, call logs...).
+    pub fn is_chat(&self) -> bool {
+        !self.is_deleted()
+            && matches!(
+            self.messagetype.as_deref(),
+            Some("Text") | Some("RichText") | Some("RichText/Html")
+        )
+    }
+}
+
+impl Conversation {
+    fn tp(&self, key: &str) -> Option<&str> {
+        self.thread_properties.get(key).and_then(Value::as_str)
+    }
+
+    pub fn kind(&self) -> ConversationKind {
+        let id = self.id.as_str();
+        let thread_type = self.tp("threadType").unwrap_or("");
+        if id == NOTES_ID {
+            ConversationKind::OneOnOne
+        } else if id.starts_with("48:") {
+            ConversationKind::System
+        } else if thread_type == "meeting" || id.starts_with("19:meeting_") {
+            ConversationKind::Meeting
+        } else if id.ends_with("@unq.gbl.spaces") || id.starts_with("8:") {
+            ConversationKind::OneOnOne
+        } else if matches!(thread_type, "space" | "topic")
+            || id.ends_with("@thread.tacv2")
+            || id.ends_with("@thread.skype")
+        {
+            ConversationKind::Channel
+        } else {
+            ConversationKind::Group
+        }
+    }
+
+    pub fn thread_type(&self) -> &str {
+        self.tp("threadType").unwrap_or("chat")
+    }
+
+    pub fn topic(&self) -> Option<&str> {
+        self.tp("topic").filter(|t| !t.is_empty())
+    }
+
+    /// For 1:1 chats, the other person's MRI ("8:orgid:<guid>").
+    /// The id is "19:<guidA>_<guidB>@unq.gbl.spaces", or the MRI itself.
+    pub fn other_member(&self, me: &str) -> Option<String> {
+        if self.id.starts_with("8:") {
+            return Some(self.id.clone());
+        }
+        let inner = self
+            .id
+            .strip_prefix("19:")?
+            .strip_suffix("@unq.gbl.spaces")?;
+        let my_guid = me.rsplit(':').next()?;
+        inner
+            .split('_')
+            .find(|g| *g != my_guid)
+            .map(|g| format!("8:orgid:{g}"))
+    }
+
+    /// Best effort human title: topic, else the other person's name for 1:1s.
+    pub fn title(&self, me: &str, names: &Names) -> String {
+        if self.id == NOTES_ID {
+            return "(you) Notes".into();
+        }
+        if let Some(t) = self.topic() {
+            return t.to_string();
+        }
+        if let Some(n) = self.other_member(me).and_then(|m| names.get(&m)) {
+            return n.to_string();
+        }
+        if let Some(m) = &self.last_message {
+            if m.sender_mri() != Some(me) {
+                if let Some(n) = m.imdisplayname.as_deref().filter(|n| !n.is_empty()) {
+                    return n.to_string();
+                }
+            }
+        }
+        match self.kind() {
+            ConversationKind::OneOnOne => "(1:1)".into(),
+            ConversationKind::Meeting => "(meeting)".into(),
+            _ => "(untitled)".into(),
+        }
+    }
+
+    /// Server arrival time (unix ms) of the last message, from its id.
+    pub fn last_message_ms(&self) -> u64 {
+        self.last_message.as_ref().map(|m| m.sort_key().0).unwrap_or(0)
+    }
+
+    /// Conversations a chat client cares about: everything but channels and
+    /// the 48:* system feeds (except Notes).
+    pub fn is_chat(&self) -> bool {
+        !matches!(self.kind(), ConversationKind::System | ConversationKind::Channel)
+    }
+
+    /// Id (ms) of the last message we have read, from the consumption horizon
+    /// ("<lastReadId>;<readAt>;<clientMessageId>").
+    pub fn read_horizon_ms(&self) -> u64 {
+        self.properties
+            .get("consumptionhorizon")
+            .and_then(Value::as_str)
+            .and_then(|h| h.split(';').next())
+            .and_then(|id| id.parse().ok())
+            .unwrap_or(0)
+    }
+
+    pub fn is_unread(&self, me: &str) -> bool {
+        match &self.last_message {
+            Some(m) => {
+                m.is_chat()
+                    && m.sender_mri() != Some(me)
+                    && m.sort_key().0 > self.read_horizon_ms()
+            }
+            None => false,
+        }
+    }
+
+    /// Link that opens this conversation in Teams web.
+    pub fn web_url(&self) -> String {
+        format!("https://teams.microsoft.com/l/chat/{}/0", encode(&self.id))
+    }
+
+    pub fn last_activity(&self) -> Option<&str> {
+        self.last_message.as_ref().and_then(Message::time)
+    }
+}
+
+pub struct ChatClient {
+    http: reqwest::Client,
+    base: String,
+    token: String,
+}
+
+impl ChatClient {
+    pub fn new(http: reqwest::Client, session: &Session) -> Self {
+        Self {
+            http,
+            base: session.chat_service.clone(),
+            token: session.skype_token.clone(),
+        }
+    }
+
+    fn req(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+        self.http
+            .request(method, format!("{}{}", self.base, path))
+            .header("Authentication", format!("skypetoken={}", self.token))
+            .header("X-Skypetoken", &self.token)
+            .header("BehaviorOverride", "redirectAs404")
+            .header("Accept", "application/json; ver=1.0;")
+            .header("Origin", "https://teams.microsoft.com")
+            .header("Referer", "https://teams.microsoft.com/")
+    }
+
+    async fn get_json(&self, path: &str) -> Result<Value> {
+        let resp = self.req(reqwest::Method::GET, path).send().await?;
+        let status = resp.status();
+        let body = resp.text().await?;
+        if !status.is_success() {
+            bail!("GET {path}: HTTP {status}: {body}");
+        }
+        serde_json::from_str(&body).with_context(|| format!("GET {path}: bad JSON"))
+    }
+
+    /// Most recently active conversations first.
+    pub async fn conversations(&self) -> Result<Vec<Conversation>> {
+        self.conversations_since(0).await
+    }
+
+    /// Conversations with activity at or after `since_ms` (unix ms), most recent first.
+    pub async fn conversations_since(&self, since_ms: u64) -> Result<Vec<Conversation>> {
+        let path = format!(
+            "/v1/users/ME/conversations?view=msnp24Equivalent&pageSize=200&startTime={since_ms}&targetType={TARGET_TYPES}"
+        );
+        let v = self.get_json(&path).await?;
+        let mut convs: Vec<Conversation> =
+            serde_json::from_value(v["conversations"].clone()).context("conversations")?;
+        convs.sort_by(|a, b| b.last_activity().cmp(&a.last_activity()));
+        Ok(convs)
+    }
+
+    /// Latest `page_size` messages, oldest first (deleted ones included; see `is_chat`).
+    pub async fn messages(&self, conv_id: &str, page_size: u32) -> Result<Vec<Message>> {
+        self.messages_since(conv_id, 1, page_size).await
+    }
+
+    /// Up to `page_size` messages at or after `since_ms`, oldest first.
+    pub async fn messages_since(
+        &self,
+        conv_id: &str,
+        since_ms: u64,
+        page_size: u32,
+    ) -> Result<Vec<Message>> {
+        let path = format!(
+            "/v1/users/ME/conversations/{}/messages?view=msnp24Equivalent|supportsMessageProperties&pageSize={page_size}&startTime={since_ms}",
+            encode(conv_id)
+        );
+        let v = self.get_json(&path).await?;
+        let mut msgs: Vec<Message> =
+            serde_json::from_value(v["messages"].clone()).context("messages")?;
+        msgs.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
+        Ok(msgs)
+    }
+
+    /// The official join link of a meeting chat (from the thread's `meeting`
+    /// property; it carries the organizer, which Teams web needs).
+    pub async fn meeting_join_url(&self, conv_id: &str) -> Result<Option<String>> {
+        let v = self
+            .get_json(&format!("/v1/threads/{}?view=msnp24Equivalent", encode(conv_id)))
+            .await?;
+        let Some(meeting) = v["properties"]["meeting"].as_str() else {
+            return Ok(None);
+        };
+        let meeting: Value = serde_json::from_str(meeting).context("meeting property")?;
+        Ok(meeting["meetingJoinUrl"].as_str().map(str::to_string))
+    }
+
+    /// Moves our read marker to `message` (others see it as a read receipt).
+    pub async fn mark_read(&self, conv_id: &str, message: &Message) -> Result<()> {
+        let id = message.sort_key().0;
+        if id == 0 {
+            return Ok(());
+        }
+        let cmid = message.clientmessageid.clone().unwrap_or_else(|| id.to_string());
+        let now = chrono::Utc::now().timestamp_millis();
+        let body = json!({ "consumptionhorizon": format!("{id};{now};{cmid}") });
+        let path = format!(
+            "/v1/users/ME/conversations/{}/properties?name=consumptionhorizon",
+            encode(conv_id)
+        );
+        let resp = self
+            .req(reqwest::Method::PUT, &path)
+            .json(&body)
+            .send()
+            .await?;
+        let status = resp.status();
+        if !status.is_success() {
+            bail!("mark read: HTTP {status}: {}", resp.text().await.unwrap_or_default());
+        }
+        Ok(())
+    }
+
+    /// Sends an HTML message. `client_message_id` (see `new_client_message_id`)
+    /// comes back on the server copy, which lets a UI match its local echo.
+    pub async fn send_html(
+        &self,
+        conv_id: &str,
+        html: &str,
+        display_name: &str,
+        client_message_id: &str,
+    ) -> Result<()> {
+        let props = json!({ "importance": "", "subject": "" });
+        self.send_with_properties(conv_id, html, display_name, client_message_id, props)
+            .await
+    }
+
+    pub async fn send_with_properties(
+        &self,
+        conv_id: &str,
+        html: &str,
+        display_name: &str,
+        client_message_id: &str,
+        properties: Value,
+    ) -> Result<()> {
+        let body = json!({
+            "content": html,
+            "messagetype": "RichText/Html",
+            "contenttype": "text",
+            "amsreferences": [],
+            "clientmessageid": client_message_id,
+            "imdisplayname": display_name,
+            "properties": properties,
+        });
+        let path = format!("/v1/users/ME/conversations/{}/messages", encode(conv_id));
+        let resp = self
+            .req(reqwest::Method::POST, &path)
+            .json(&body)
+            .send()
+            .await?;
+        let status = resp.status();
+        if !status.is_success() {
+            bail!("send: HTTP {status}: {}", resp.text().await.unwrap_or_default());
+        }
+        Ok(())
+    }
+
+    /// Forwards `message` to `target_id`.
+    ///
+    /// Teams' own forward also attaches `originalMessageContext` (original
+    /// sender, time, thread), but the send endpoint rejects that property
+    /// ("not allowed in send message request"), so Teams must use another API
+    /// we haven't mapped yet. Until then: the template id plus the original
+    /// content inside the Forward quote block, which Teams accepts.
+    pub async fn forward(
+        &self,
+        target_id: &str,
+        message: &Message,
+        display_name: &str,
+        client_message_id: &str,
+    ) -> Result<()> {
+        let props = json!({ "forwardTemplateId": "basic_forward_message_template" });
+        let content = format!(
+            r#"<blockquote itemtype="http://schema.skype.com/Forward">{}</blockquote>"#,
+            message.content.as_deref().unwrap_or("")
+        );
+        self.send_with_properties(target_id, &content, display_name, client_message_id, props)
+            .await
+    }
+
+    /// Adds (`add`) or removes our reaction `key` on a message.
+    pub async fn react(&self, conv_id: &str, message_id: &str, key: &str, add: bool) -> Result<()> {
+        let path = format!(
+            "/v1/users/ME/conversations/{}/messages/{}/properties?name=emotions",
+            encode(conv_id),
+            encode(message_id)
+        );
+        let (method, body) = if add {
+            let now = chrono::Utc::now().timestamp_millis();
+            (reqwest::Method::PUT, json!({ "emotions": { "key": key, "value": now } }))
+        } else {
+            (reqwest::Method::DELETE, json!({ "emotions": { "key": key } }))
+        };
+        let resp = self.req(method, &path).json(&body).send().await?;
+        let status = resp.status();
+        if !status.is_success() {
+            bail!("reaction: HTTP {status}: {}", resp.text().await.unwrap_or_default());
+        }
+        Ok(())
+    }
+}
+
+fn encode(s: &str) -> String {
+    url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
+}

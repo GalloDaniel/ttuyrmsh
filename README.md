@@ -1,0 +1,102 @@
+# ttuyrmsh
+
+A minimal, unofficial Microsoft Teams chat client for developers, in the
+terminal. One small binary instead of a 2 GB Electron app.
+
+The name is the bricks it stands on, mashed together: **tty** + **tui** +
+**rm** + **sh**.
+
+**Status:** early but usable. Terminal UI with chat list, conversation view,
+sending, unread markers, desktop notifications and live updates (polling).
+
+## Scope
+
+In: 1:1 chats, group chats, meeting chats, real-time updates, unread counts,
+desktop notifications, opening meetings in the browser.
+
+Out (on purpose): channels/teams, calls inside the app, file uploads, message
+editing, reactions, presence (maybe later).
+
+## Build
+
+```sh
+cargo build --release
+./target/release/ttuyrmsh --help
+```
+
+## Usage
+
+```sh
+ttuyrmsh login          # opens a Chrome window; closes itself after login
+ttuyrmsh                # terminal UI (add --no-notify to silence notifications)
+ttuyrmsh chats          # numbered list of recent chats
+ttuyrmsh read 3         # latest messages of chat #3
+ttuyrmsh send 3 hello   # send a message
+ttuyrmsh send me hello  # "me" is your Notes chat (chat with yourself)
+ttuyrmsh watch --notify # follow new messages live, with desktop notifications
+ttuyrmsh logout
+```
+
+### Terminal UI keys
+
+| Where       | Keys |
+|-------------|------|
+| chat list   | `↑↓`/`jk` move · `Enter` open · `/` filter · `o` join meeting / open in Teams web · `r` reload · `z` compact bubbles · `q` quit |
+| message box | `Enter` send · `↑` (empty box) select messages · `Alt+Enter` newline · `Esc` back to list · `Ctrl+O` join meeting / open in Teams web · `Ctrl+U`/`Ctrl+W` delete · `Ctrl+Z`/`Ctrl+Y` undo/redo · `Ctrl+B` bold · `Ctrl+E` code |
+| selected message | `↑↓` move · `Enter`/`r` reply · `f` forward (then pick the chat) · `y` copy text · `1`–`6` toggle 👍 ❤️ 😆 😮 😢 😠 · `Esc` back |
+| anywhere    | `PgUp`/`PgDn` scroll the conversation · `F2` mouse on/off · `Ctrl+C` quit |
+
+### Mouse
+
+Click a chat to open it, a message to select it, and the actions under the
+selected message (reply, forward, copy, reactions) or a reaction chip to
+toggle it. The wheel scrolls the list and the conversation. Dragging in the
+conversation selects text there only (not the chat list beside it) and
+copies it on release, without the bubbles' padding (needs `wl-copy`,
+`xclip` or `xsel`).
+
+`F2` (or `--no-mouse`) hands the mouse back to the terminal, for its own
+selection. Most terminals also do that while `Shift` is held.
+
+### Formatting
+
+Messages are sent as Markdown, the way Teams renders it: `**bold**`,
+`*italic*` or `_italic_`, `~~strike~~`, `` `code` ``, fenced ```` ``` ````
+code blocks (with a language: ` ```rust `), `> quote`, `- list`, `1. list`,
+`---` rule, `[text](https://…)` and bare links.
+
+Conversations are drawn as bubbles: yours on the right, others on the left,
+one color per person in group chats (made for dark terminal themes).
+
+Opening a chat marks it as read in Teams too (others see the read receipt).
+
+## How it works
+
+ttuyrmsh talks to the same internal APIs as the Teams web app: an Azure AD login
+as the Teams client, exchanged for a skypetoken at `authsvc`, then the chat
+service (`{region}.ng.msg.teams.microsoft.com/v1/users/ME/conversations`).
+These APIs are undocumented and can change at any time. Using them may go
+against your organization's policies or Microsoft's terms, so that is your call.
+
+`ttuyrmsh login` starts Chrome/Chromium (or `$TTUYRMSH_BROWSER`) with its own
+profile in `~/.cache/ttuyrmsh/browser-profile` and DevTools on 127.0.0.1, and
+reads the OAuth redirect from there: AAD's redirect page now bounces away
+after 3 seconds, so copy-pasting it is unreliable (`--manual` still exists).
+
+The session (including the refresh token) is stored at
+`~/.config/ttuyrmsh/session.json` with mode 0600. Treat it like a password.
+
+Standing on the shoulders of
+[purple-teams](https://github.com/EionRobb/purple-teams),
+[squads-app](https://github.com/kernoeb/squads-app) and
+[teams-for-linux](https://github.com/IsmaelMartinez/teams-for-linux).
+No code from them is copied here.
+
+## Layout
+
+- `crates/ttuyrmsh-core`: UI-agnostic library (auth, chat service, models)
+- `crates/ttuyrmsh`: the CLI (and later the TUI)
+
+## License
+
+MIT

@@ -1,0 +1,435 @@
+//! Conversation rendering as chat bubbles, Teams style: others on the left,
+//! you on the right, one bubble per message (so replies, forwards and
+//! reactions clearly belong to one), and one name/time header per run of
+//! messages from the same person less than 5 minutes apart.
+//!
+//! Bubbles are background-colored blocks. Outside compact mode a half-block
+//! row (▄ above, ▀ below) in the bubble color rounds them off and leaves a
+//! visible gap between consecutive bubbles.
+
+use std::hash::{Hash, Hasher};
+
+use ttuyrmsh_core::chatsvc::Message;
+use ttuyrmsh_core::html;
+use ttuyrmsh_core::profiles::Names;
+use ttuyrmsh_core::reactions::{emoji_for, QUICK};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use unicode_width::UnicodeWidthStr;
+
+use crate::util::{message_time, wrap};
+
+pub struct Opts<'a> {
+    pub me: &'a str,
+    pub names: &'a Names,
+    /// columns available
+    pub width: usize,
+    /// key (see `key`) of the selected message
+    pub selected: Option<&'a str>,
+    /// group chat or meeting: show names, color bubbles per person
+    pub group: bool,
+    /// no half-block padding rows
+    pub compact: bool,
+}
+
+/// Stable identity of a message in the UI: the server id, or for local
+/// echoes the client message id.
+pub fn key(m: &Message) -> String {
+    m.id.clone()
+        .or_else(|| m.clientmessageid.clone())
+        .unwrap_or_default()
+}
+
+/// Something clickable in the rendered conversation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    /// a message bubble (by `key`)
+    Message(String),
+    Reply(String),
+    Forward(String),
+    Copy(String),
+    /// toggle reaction `key` on message `msg`
+    React { msg: String, key: String },
+}
+
+/// A clickable range: line index into `Rendered::lines`, columns [x0, x1).
+#[derive(Debug, Clone)]
+pub struct Hit {
+    pub line: usize,
+    pub x0: usize,
+    pub x1: usize,
+    pub target: Target,
+}
+
+pub struct Rendered {
+    pub lines: Vec<Line<'static>>,
+    /// lines of the selected message (bubble + action bar)
+    pub selected: Option<(usize, usize)>,
+    /// innermost targets last
+    pub hits: Vec<Hit>,
+}
+
+const MINE_BG: Color = Color::Rgb(54, 54, 96);
+const MINE_NAME: Color = Color::Rgb(170, 170, 255);
+const OTHER_BG: Color = Color::Rgb(46, 46, 46);
+const OTHER_NAME: Color = Color::Rgb(190, 190, 190);
+const DIM: Color = Color::Rgb(150, 150, 150);
+/// keys in the action bar
+const MARKER: Color = Color::Cyan;
+
+/// (bubble background, name color) per person in group chats.
+const GROUP_PALETTE: [(Color, Color); 7] = [
+    (Color::Rgb(28, 60, 44), Color::Rgb(110, 205, 150)),
+    (Color::Rgb(70, 50, 24), Color::Rgb(235, 175, 90)),
+    (Color::Rgb(26, 48, 76), Color::Rgb(110, 170, 245)),
+    (Color::Rgb(68, 32, 58), Color::Rgb(235, 125, 195)),
+    (Color::Rgb(72, 34, 34), Color::Rgb(245, 125, 125)),
+    (Color::Rgb(24, 60, 64), Color::Rgb(100, 205, 215)),
+    (Color::Rgb(58, 58, 26), Color::Rgb(215, 215, 105)),
+];
+
+fn lift(c: Color) -> Color {
+    match c {
+        Color::Rgb(r, g, b) => Color::Rgb(
+            r.saturating_add(22),
+            g.saturating_add(22),
+            b.saturating_add(22),
+        ),
+        c => c,
+    }
+}
+
+fn darken(c: Color) -> Color {
+    match c {
+        Color::Rgb(r, g, b) => Color::Rgb(
+            r.saturating_sub(16),
+            g.saturating_sub(16),
+            b.saturating_sub(16),
+        ),
+        c => c,
+    }
+}
+
+/// Teams-style quote card for replies: an inset darker box with the accent
+/// bar, "Name  dd/mm/yyyy hh:mm" on top and the quoted text below.
+fn reply_rows(q: &html::ReplyQuote, bg: Color, accent: Color, max_inner: usize) -> Vec<Row> {
+    let qbg = darken(bg);
+    let when = q
+        .message_id
+        .as_deref()
+        .and_then(|id| id.parse::<i64>().ok())
+        .and_then(chrono::DateTime::from_timestamp_millis)
+        .map(|t| t.with_timezone(&chrono::Local).format("%d/%m/%Y %H:%M").to_string())
+        .unwrap_or_default();
+    let room = max_inner.saturating_sub(3).max(8);
+    let mut content: Vec<(String, Style)> = vec![(
+        format!("{}  {when}", q.author).trim().to_string(),
+        Style::new().fg(DIM).bg(qbg),
+    )];
+    let mut text: Vec<String> = q.text.lines().flat_map(|l| wrap(l, room)).collect();
+    if text.len() > 3 {
+        text.truncate(3);
+        text[2].push('…');
+    }
+    content.extend(text.into_iter().map(|l| (l, Style::new().fg(Color::Rgb(225, 225, 225)).bg(qbg))));
+    let box_w = content.iter().map(|(t, _)| width_of(t)).max().unwrap_or(0).min(room) + 3;
+    content
+        .into_iter()
+        .map(|(t, style)| {
+            let w = width_of(&t);
+            Row::new(
+                vec![
+                    Span::styled("▎", Style::new().fg(accent).bg(qbg)),
+                    Span::styled(" ", Style::new().bg(qbg)),
+                    Span::styled(t, style),
+                    Span::styled(" ".repeat(box_w.saturating_sub(w + 2)), Style::new().bg(qbg)),
+                ],
+                box_w.max(w + 2),
+            )
+        })
+        .collect()
+}
+
+fn person_colors(sender: &str, mine: bool, group: bool) -> (Color, Color) {
+    if mine {
+        (MINE_BG, MINE_NAME)
+    } else if group {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        sender.hash(&mut h);
+        GROUP_PALETTE[(h.finish() % GROUP_PALETTE.len() as u64) as usize]
+    } else {
+        (OTHER_BG, OTHER_NAME)
+    }
+}
+
+fn width_of(s: &str) -> usize {
+    UnicodeWidthStr::width(s)
+}
+
+/// A row inside a bubble: spans (without padding), their width, and
+/// clickable reaction chips in it as (x0, x1, reaction key).
+#[derive(Default)]
+struct Row {
+    spans: Vec<Span<'static>>,
+    width: usize,
+    chips: Vec<(usize, usize, String)>,
+}
+
+impl Row {
+    fn new(spans: Vec<Span<'static>>, width: usize) -> Self {
+        Row { spans, width, chips: Vec::new() }
+    }
+}
+
+/// Rows for one message inside a bubble of color `bg`.
+fn message_rows(m: &Message, o: &Opts, bg: Color, accent: Color, max_inner: usize) -> Vec<Row> {
+    let dim = Style::new().fg(DIM).bg(bg);
+    let state = m.properties.get("ttuyrmsh").and_then(|v| v.as_str());
+    let text_style = match state {
+        Some("pending") => Style::new().fg(DIM).bg(bg),
+        Some("failed") => Style::new().fg(Color::LightRed).bg(bg),
+        _ => Style::new().bg(bg),
+    };
+    let mut rows = Vec::new();
+
+    if let Some(orig) = m.forwarded_from() {
+        let who = if orig == o.me {
+            "you".to_string()
+        } else {
+            o.names.get(&orig).unwrap_or("someone").to_string()
+        };
+        let t = format!("↪ forwarded from {who}");
+        let width = width_of(&t);
+        rows.push(Row::new(vec![Span::styled(t, dim.add_modifier(Modifier::ITALIC))], width));
+    }
+    let content = m.content.as_deref().unwrap_or("");
+    let body = match html::split_reply(content) {
+        Some((quote, rest)) => {
+            rows.extend(reply_rows(&quote, bg, accent, max_inner));
+            rows.push(Row::default());
+            rest
+        }
+        None => content.to_string(),
+    };
+    let mut push = |spans: Vec<Span<'static>>, width: usize| rows.push(Row::new(spans, width));
+    let text = html::to_plain(&body);
+    for raw in text.split('\n') {
+        if raw.starts_with('>') {
+            let body = raw.trim_start_matches(['>', ' ']);
+            for l in wrap(body, max_inner.saturating_sub(2)) {
+                let w = 2 + width_of(&l);
+                push(
+                    vec![
+                        Span::styled("▎ ", Style::new().fg(accent).bg(bg)),
+                        Span::styled(l, dim.add_modifier(Modifier::ITALIC)),
+                    ],
+                    w,
+                );
+            }
+        } else {
+            for l in wrap(raw, max_inner) {
+                let w = width_of(&l);
+                push(vec![Span::styled(l, text_style)], w);
+            }
+        }
+    }
+    if m.is_edited() {
+        if let Some(last) = rows.last_mut() {
+            last.spans.push(Span::styled(" (edited)", dim));
+            last.width += 9;
+        }
+    }
+    if state == Some("failed") {
+        rows.push(Row::new(
+            vec![Span::styled("(not sent)", Style::new().fg(Color::LightRed).bg(bg))],
+            10,
+        ));
+    }
+
+    let reactions = m.reactions();
+    if !reactions.is_empty() {
+        let mut spans = Vec::new();
+        let mut chips = Vec::new();
+        let mut width = 0;
+        for (i, r) in reactions.iter().enumerate() {
+            if i > 0 {
+                spans.push(Span::styled(" ", Style::new().bg(bg)));
+                width += 1;
+            }
+            let by_me = r.users.iter().any(|u| u == o.me);
+            let emoji = emoji_for(&r.key);
+            let count = format!(" {} ", r.users.len());
+            let x0 = width;
+            width += 1 + width_of(&emoji) + width_of(&count);
+            chips.push((x0, width, r.key.clone()));
+            // chips are a lighter shade of the bubble, so they sit on it
+            // naturally; your own reactions a shade lighter still, in the accent
+            let style = if by_me {
+                Style::new().bg(lift(lift(bg))).fg(accent).add_modifier(Modifier::BOLD)
+            } else {
+                Style::new().bg(lift(bg)).fg(Color::Rgb(225, 225, 225))
+            };
+            spans.push(Span::styled(" ", style));
+            spans.push(Span::styled(emoji, style));
+            spans.push(Span::styled(count, style));
+        }
+        rows.push(Row { spans, width, chips });
+    }
+    rows
+}
+
+/// Appends one bubble: optional ▄ edge, padded rows, optional ▀ edge.
+fn draw_bubble(
+    out: &mut Rendered,
+    rows: Vec<Row>,
+    msg: &str,
+    mine: bool,
+    bg: Color,
+    o: &Opts,
+) {
+    let inner_w = rows.iter().map(|r| r.width).max().unwrap_or(1).max(1);
+    let bubble_w = inner_w + 2;
+    // others: 1 col margin on the left; mine: flush right with 1 col margin
+    let lead = if mine { o.width.saturating_sub(bubble_w + 1) } else { 1 };
+    let start = out.lines.len();
+    let frame = |middle: Vec<Span<'static>>| -> Line<'static> {
+        let mut spans = vec![Span::raw(" ".repeat(lead))];
+        spans.extend(middle);
+        Line::from(spans)
+    };
+    if !o.compact {
+        out.lines.push(frame(vec![Span::styled("▄".repeat(bubble_w), Style::new().fg(bg))]));
+    }
+    let mut chips = Vec::new();
+    for row in rows {
+        let line = out.lines.len();
+        chips.extend(row.chips.into_iter().map(|(x0, x1, key)| Hit {
+            line,
+            x0: lead + 1 + x0,
+            x1: lead + 1 + x1,
+            target: Target::React { msg: msg.to_string(), key },
+        }));
+        let mut middle = vec![Span::styled(" ", Style::new().bg(bg))];
+        middle.extend(row.spans);
+        middle.push(Span::styled(" ".repeat(inner_w - row.width + 1), Style::new().bg(bg)));
+        out.lines.push(frame(middle));
+    }
+    if !o.compact {
+        out.lines.push(frame(vec![Span::styled("▀".repeat(bubble_w), Style::new().fg(bg))]));
+    }
+    for line in start..out.lines.len() {
+        out.hits.push(Hit { line, x0: lead, x1: lead + bubble_w, target: Target::Message(msg.to_string()) });
+    }
+    out.hits.extend(chips);
+}
+
+/// What you can do with the selected message, shown under its bubble;
+/// every item is clickable.
+fn action_bar(out: &mut Rendered, msg: &str, mine: bool, o: &Opts) {
+    let key = Style::new().fg(MARKER).add_modifier(Modifier::BOLD);
+    let label = Style::new().fg(DIM);
+    let mut items: Vec<(Vec<Span<'static>>, Target)> = vec![
+        (vec![Span::styled("r", key), Span::styled(" reply", label)], Target::Reply(msg.into())),
+        (vec![Span::styled("f", key), Span::styled(" forward", label)], Target::Forward(msg.into())),
+        (vec![Span::styled("y", key), Span::styled(" copy", label)], Target::Copy(msg.into())),
+    ];
+    for (i, (react, emoji)) in QUICK.iter().enumerate() {
+        items.push((
+            vec![Span::styled((i + 1).to_string(), key), Span::styled(format!(" {emoji}"), label)],
+            Target::React { msg: msg.into(), key: react.to_string() },
+        ));
+    }
+    let gap = 3;
+    let width: usize = items
+        .iter()
+        .map(|(spans, _)| spans.iter().map(|s| width_of(&s.content)).sum::<usize>())
+        .sum::<usize>()
+        + gap * (items.len() - 1);
+    let mut x = if mine { o.width.saturating_sub(width + 1) } else { 2 };
+    let line = out.lines.len();
+    let mut spans = vec![Span::raw(" ".repeat(x))];
+    for (i, (item, target)) in items.into_iter().enumerate() {
+        if i > 0 {
+            spans.push(Span::raw(" ".repeat(gap)));
+            x += gap;
+        }
+        let w: usize = item.iter().map(|s| width_of(&s.content)).sum();
+        out.hits.push(Hit { line, x0: x, x1: x + w, target });
+        x += w;
+        spans.extend(item);
+    }
+    out.lines.push(Line::from(spans));
+}
+
+/// Renders the conversation: lines, the selected message's range and
+/// the clickable targets.
+pub fn render(history: &[Message], o: &Opts) -> Rendered {
+    let mut out = Rendered { lines: Vec::new(), selected: None, hits: Vec::new() };
+    // text columns inside a bubble: ~75% of the pane, minus 1 col padding each side
+    let max_inner = (o.width * 3 / 4)
+        .saturating_sub(2)
+        .clamp(10, o.width.saturating_sub(4).max(10));
+
+    // split into runs: same sender, less than 5 minutes apart
+    let msgs: Vec<&Message> = history.iter().filter(|m| m.is_chat()).collect();
+    let mut runs: Vec<Vec<&Message>> = Vec::new();
+    for m in msgs {
+        let same = runs.last().and_then(|r| r.last()).is_some_and(|p| {
+            p.sender_mri() == m.sender_mri()
+                && m.sort_key().0.saturating_sub(p.sort_key().0) <= 5 * 60 * 1000
+        });
+        if same {
+            runs.last_mut().unwrap().push(m);
+        } else {
+            runs.push(vec![m]);
+        }
+    }
+
+    for run in runs {
+        let first = run[0];
+        let sender = first.sender_mri().unwrap_or("");
+        let mine = sender == o.me;
+        let (bg, accent) = person_colors(sender, mine, o.group);
+        let sel_idx = o
+            .selected
+            .and_then(|k| run.iter().position(|m| key(m) == k));
+
+        // header: "Name  14:15" (groups), "14:15" (1:1 and mine)
+        if !out.lines.is_empty() {
+            out.lines.push(Line::from(""));
+        }
+        let time = message_time(first.time());
+        let dim = Style::new().fg(DIM);
+        if mine {
+            let pad = o.width.saturating_sub(width_of(&time) + 1);
+            out.lines.push(Line::from(vec![Span::raw(" ".repeat(pad)), Span::styled(time, dim)]));
+        } else if o.group {
+            let name = first
+                .imdisplayname
+                .clone()
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| "?".into());
+            out.lines.push(Line::from(vec![
+                Span::raw(" "),
+                Span::styled(name, Style::new().fg(accent).add_modifier(Modifier::BOLD)),
+                Span::styled(format!("  {time}"), dim),
+            ]));
+        } else {
+            out.lines.push(Line::from(vec![Span::raw(" "), Span::styled(time, dim)]));
+        }
+
+        for (i, m) in run.iter().enumerate() {
+            let selected = Some(i) == sel_idx;
+            let bubble_bg = if selected { lift(bg) } else { bg };
+            let rows = message_rows(m, o, bubble_bg, accent, max_inner);
+            let start = out.lines.len();
+            let k = key(m);
+            draw_bubble(&mut out, rows, &k, mine, bubble_bg, o);
+            if selected {
+                action_bar(&mut out, &k, mine, o);
+                out.selected = Some((start, out.lines.len()));
+            }
+        }
+    }
+    out
+}

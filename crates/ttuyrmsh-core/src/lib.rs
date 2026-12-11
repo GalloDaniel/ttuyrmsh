@@ -1,0 +1,13 @@
+//! ttuyrmsh-core: the UI-agnostic part of ttuyrmsh (auth, chat service, models).
+
+pub mod auth;
+pub mod browser;
+pub mod chatsvc;
+pub mod html;
+pub mod profiles;
+pub mod reactions;
+pub mod session;
+pub mod sync;
+
+/// Re-exported so front-ends use the same HTTP client type.
+pub use reqwest;
