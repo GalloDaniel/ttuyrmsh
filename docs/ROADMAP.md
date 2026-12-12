@@ -1,0 +1,127 @@
+# Roadmap
+
+ttuyrmsh exists to use as little RAM as possible, leaving room for the
+things that actually need it (AI agents, builds). Every item below is
+weighed against that. When in doubt, data lives on disk and only what is on
+screen lives in memory.
+
+## Principles
+
+- **RAM budget.** Measure resident memory (RSS) before and after each
+  feature. A change that costs RAM has to say why it is worth it.
+- **Disk is the source of truth, RAM is a window.** Conversations, messages
+  and names are cached on disk; memory holds the open conversation's
+  visible part plus a margin.
+- **Fewer requests.** On start, sync only what arrived after the saved
+  cursor. Scrolling reads from disk first and goes to the network only when
+  the disk runs out.
+- **No browser where a file will do.** Chromium weighs more than all of
+  ttuyrmsh. Use it for login and meetings; download attachments and open
+  them in the system's app instead.
+- **No decoding in-process.** Images and files are streamed to disk and
+  opened by external viewers (no sixel previews).
+
+## Decisions
+
+- **Cache retention:** no time limit, and `logout` does not delete the
+  cache. The cache is a file with work conversations in it: create it with
+  mode 0600, like `session.json`. Revisit once the project is under more
+  stress.
+- **Raw JSON on disk, compact struct in RAM.** Messages keep their original
+  JSON on disk (compressed), so using a new field later means re-parsing
+  what is stored, not downloading history again. Memory holds only typed
+  fields that are actually used.
+- **Stay on the internal chat service** (chatsvc), not Microsoft Graph, and
+  stay focused on chats.
+
+## Known issue to check first
+
+`Message::is_chat()` (`crates/ttuyrmsh-core/src/chatsvc.rs`) accepts only
+the `Text`, `RichText` and `RichText/Html` types, and `is_deleted()` treats
+an empty `content` as deleted. Messages that are only a file or only a bot
+card may therefore be hidden entirely. Not confirmed yet.
+
+## Message JSON: what we read and what we ignore
+
+Read today: `id`, `messagetype`, `content`, `from`, `imdisplayname`,
+`composetime`, `originalarrivaltime`, `clientmessageid`, and from
+`properties` only `edittime`, `deletetime`, `emotions`,
+`originalMessageContext`.
+
+Probably present and ignored (from the Teams web client and purple-teams;
+to be confirmed with `inventory`):
+
+| Field / type | What it is | Worth it? |
+|---|---|---|
+| `properties.files` | Attachments: name, type, SharePoint/OneDrive link | Yes, essential; may also explain hidden messages |
+| `properties.mentions` | Who was mentioned, including you | Yes: "you were mentioned", notification priority, groundwork for sending mentions |
+| `properties.importance` | Important / urgent | Yes, cheap: ❗ on the bubble, notify even when muted |
+| `properties.cards`, `RichText/Media_Card` | Adaptive cards from bots and webhooks | Yes for developers; text plus buttons as links covers most |
+| `Event/Call` | Call started, ended, missed | Yes: "missed call" in a 1:1 matters |
+| `ThreadActivity/*` | Joined, left, renamed, meeting recording | Yes, as a quiet line between bubbles |
+| `version` | Changes when the message is edited | Yes, for cache coherence without refetching content |
+| Policy / DLP block | Message blocked by company policy | Yes: say so instead of vanishing |
+| `properties.links` | Link previews | Maybe the title only |
+| `subject` | Message subject | Show if present |
+| Token names, `skypeguid`, `contenttype`, `s2spartnername` | Internal metadata | No |
+
+## Plan
+
+0. **Measure and inventory**
+   - `--stats` (or a debug footer) reading RSS from `/proc/self/status`;
+     record a baseline and set the RAM budget.
+   - `ttuyrmsh inventory`: walk the last N messages of recent chats and
+     count each `messagetype` and each `properties` key with its value type,
+     plus one example per shape with values replaced by their type. No
+     message text, names or links, so the output is safe to share.
+   - Review the `is_chat()` / `is_deleted()` filter with what it shows.
+1. **Sync foundations**
+   - Tests for `sync.rs` (cursor and window logic is pure).
+   - Widen `sync::Event` beyond `NewMessage`: `Edited`, `Deleted`,
+     `ReactionsChanged`, `ReadElsewhere`, later `Typing`.
+   - Compact message struct, designed from the inventory.
+2. **Disk cache (SQLite)**
+   - `~/.local/share/ttuyrmsh/cache.db`, mode 0600, small page cache, no
+     mmap.
+   - Conversations, messages (raw compressed + compact columns), names,
+     sync cursor.
+   - In memory, only the open conversation's window.
+   - `version` for coherence; always fetch the newest page when a
+     conversation opens and trust the disk for older ones. Check whether
+     chatsvc returns edits of old messages.
+3. **Received attachments and cheap wins**
+   - Show files as a chip on the bubble (`📎 report.xlsx · 2.3 MB`).
+   - Download streamed to disk with a SharePoint token
+     (`Session::token_for`), same rules as `media.rs`: the token only goes
+     to Microsoft hosts. Opening in the browser is the fallback.
+   - Whatever the inventory confirms: importance, missed calls, activity
+     lines, policy blocks, received mentions.
+4. **Edit and delete own messages**, shown both ways through the new
+   events.
+5. **Sending attachments**
+   - Images first (Teams media service, the `amsreferences` field).
+   - Then files: upload to the user's OneDrive ("Microsoft Teams Chat
+     Files"), grant access to the chat members, send the reference. Large
+     files in chunks. CLI: `ttuyrmsh send 3 --file build.log`.
+6. **Trouter push** instead of polling every 5 s (`tui.rs` `POLL`): less
+   traffic, real time, and it unlocks "typing…". `sync.rs` already expects
+   Trouter to only decide when to tick.
+7. **Sending mentions** (with autocomplete in the message box) and
+   **starting a new 1:1 chat** (people search).
+8. **Search**: local first with SQLite FTS5 over the cache (instant, no
+   network, no new token), server search for what was never downloaded.
+   **Adaptive cards** rendering.
+
+## Housekeeping
+
+- Split `tui.rs` (one large `impl App`) into chat list, conversation and
+  message box before it grows further.
+- Release profile in `Cargo.toml` (`lto`, `panic = "abort"`, `strip`).
+- README "Scope" still lists reactions as out; they are implemented.
+- `Cargo.toml` `repository` is still the `<you>` placeholder.
+
+## Out for now
+
+- Channels and teams (if ever, read-only first).
+- Calls inside the app.
+- Multiple accounts at once.
