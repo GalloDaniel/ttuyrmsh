@@ -39,6 +39,10 @@ screen lives in memory.
   original. Downloads go to the private temporary folder, as images do
   today. The one possible exception is small previews (see Experiments),
   if measuring shows they are worth keeping.
+- **Edits and deletions are kept as versions.** Every version the sync
+  sees is stored, including the content of deleted messages. The
+  conversation shows "message deleted" in place, and the history of edits
+  and the deleted content can be opened from there.
 - **Stay on the internal chat service** (chatsvc), not Microsoft Graph, and
   stay focused on chats.
 
@@ -96,6 +100,10 @@ to be confirmed with `inventory`):
    - Conversations, messages (raw compressed + compact columns), names,
      sync cursor.
    - In memory, only the open conversation's window.
+   - A versions table: when `version` changes or a message is deleted,
+     the previous raw JSON is kept instead of overwritten. Only versions
+     the sync saw exist (two edits between polls lose the middle one;
+     Trouter makes that rare; backfilled history has final versions only).
    - `version` for coherence; always fetch the newest page when a
      conversation opens and trust the disk for older ones. Check whether
      chatsvc returns edits of old messages.
@@ -130,7 +138,15 @@ to be confirmed with `inventory`):
      `ConversationKind::System`) plus `Event/Call` messages.
 4. **Edit and delete own messages**, shown both ways through the new
    events.
+   - **Edit history with a diff.** On a selected message, a key shows its
+     versions with date and time and a word-level diff between them,
+     computed on demand for that one message. Deleted messages show
+     "message deleted" and open the same history.
 5. **Sending attachments**
+   - **Toolbar above the message box**, like Teams': formatting (bold,
+     italic, code, list, quote, link), attach, and later AI help and
+     scheduled send. Clickable, each button with its shortcut; icons only
+     on narrow terminals.
    - Images first (Teams media service, the `amsreferences` field).
    - Then files: upload to the user's OneDrive ("Microsoft Teams Chat
      Files"), grant access to the chat members, send the reference. Large
@@ -141,12 +157,13 @@ to be confirmed with `inventory`):
    - Incoming call notification ("Ana is calling"), with a key that opens
      the call in the browser to answer. Starting a call opens a Teams call
      link the same way. The browser costs RAM only during the call.
-7. **Sending mentions** (with autocomplete in the message box) and
-   **starting a new 1:1 chat** (people search).
+7. **Sending mentions** (with autocomplete in the message box), **new
+   chats and group management**: start a 1:1 or group chat (people
+   search), rename a group, add and remove members, list members with
+   their role, leave a group.
 8. **Search**: local first with SQLite FTS5 over the cache filled by the
    backfill (instant, no network, no new token), server search for what
    was never downloaded. **Adaptive cards** rendering.
-
 9. **Calendar**, built from what Teams itself offers. Same RAM rule as
    history: events in SQLite, only the visible ones in memory.
    - **Map first.** Export a HAR from the Teams web calendar while
@@ -172,6 +189,9 @@ to be confirmed with `inventory`):
        same time, your response as a mark (✓ ? ✗). Infinite scroll both
        ways across days, with the "now" line and the current/next meeting
        centered.
+     - Meeting transcripts (the text Teams generates of what was said,
+       when transcription was on), readable from the event and from the
+       meeting chat. To be mapped like the rest.
      - `ttuyrmsh agenda` (and `--json`, so AI agents can ask what is next
        and get the join link).
      - Reminder notifications before each meeting.
@@ -179,6 +199,55 @@ to be confirmed with `inventory`):
      clicks work as elsewhere. On an event: `Enter` opens its meeting chat
      in the middle pane, `j` joins, `a`/`t`/`d` accept, tentative,
      decline, `n` creates a meeting.
+10. **`ttuyrmsh mcp`**: an MCP server over stdio for Claude Code and other
+    agents, with write access from the start. `claude mcp add ttuyrmsh --
+    ttuyrmsh mcp`; then a session can be asked to "tell the backend group
+    the deploy is done" or "what did Ana ask yesterday?".
+    - Tools: list and read chats, local search, send and reply, react,
+      download attachments to disk (agents read them by path), agenda and
+      join links, and drafts (see step 11).
+    - Each agent session starts its own `ttuyrmsh mcp` process: keep it
+      small, share the SQLite cache (WAL: many readers, one writer), and
+      lock `session.json` so two processes never refresh the token at
+      once.
+11. **AI help**, through Claude Code in non-interactive mode (`claude -p`):
+    the user's own login, no API key, and the process only lives while it
+    answers.
+    - **Summaries** of a chat: the last N messages or the last N
+      hours/days, from the TUI and through the MCP.
+    - **Message box help** from the toolbar: rewrite, shorten, change the
+      tone, translate.
+    - **Hand a problem to Claude.** Context is the hard part: quotes,
+      the user's own explanations in between, images and files. Plan:
+      - select a range of messages (or "from here on"), plus an optional
+        instruction from the user;
+      - ttuyrmsh writes it as a transcript (speaker, time, text, quotes
+        resolved inline) with images and files downloaded next to it, so
+        Claude reads them by path; nothing is held in RAM;
+      - two ways out: a quick draft (`claude -p`, the answer lands in the
+        message box to edit and send) or a full Claude Code session in a
+        project folder (a chat or group can be linked to a folder), which
+        sends its reply back as a draft through the MCP;
+      - with the MCP, the hand-off can shrink to a pointer (chat and
+        message range) and Claude pulls the context itself.
+    - Drafts live in the cache; the TUI shows "draft from Claude" on that
+      chat.
+    - Agents notifying the user through Teams (`ttuyrmsh send me`), e.g.
+      a Claude Code hook when a long task ends.
+12. **Our own layer** on top of Teams, local only (SQLite, not synced to
+    other devices, invisible to others):
+    - **Nicknames** for people and groups, shown in the list and bubbles,
+      found by search and filter along with the real name. Mentions
+      accept the nickname, but the message carries the real name and id.
+    - **Tags** on people and groups: filter the list (`/#client-x`), and
+      a tag works as a mention group: `@#backend` mentions everyone in it.
+    - **Saved with a due date**: reminder notification, overdue items at
+      the top of 🔖 Saved.
+    - **Scheduled send**. Teams has its own scheduled send for chats:
+      map it and prefer it, since it sends with the computer off; a local
+      queue only if the native one is not reachable. Local reminders (due
+      dates) only fire while ttuyrmsh runs.
+
 ## Experiments
 
 - **Inline image previews**, measured before deciding. Try
