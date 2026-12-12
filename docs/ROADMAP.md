@@ -157,7 +157,10 @@ to be confirmed with `inventory`):
    - Incoming call notification ("Ana is calling"), with a key that opens
      the call in the browser to answer. Starting a call opens a Teams call
      link the same way. The browser costs RAM only during the call.
-7. **Sending mentions** (with autocomplete in the message box), **new
+7. **Sending mentions** (with autocomplete in the message box), including
+   people who are not in the chat: Teams allows it as a reference ("talk
+   to @Ana"), shown with a badge and without adding them; autocomplete
+   searches the whole organization. **New
    chats and group management**: start a 1:1 or group chat (people
    search), rename a group, add and remove members, list members with
    their role, leave a group.
@@ -254,17 +257,11 @@ to be confirmed with `inventory`):
       Filters follow the people: `/#billing` finds the tagged groups and
       the 1:1 chats with tagged people; the agenda highlights meetings
       tagged or attended by tagged people. A tag also works as a mention
-      group: `@#backend` mentions the tagged people who are in the chat,
-      and says who is tagged but not a member.
-    - **Saved with a due date**: the point is knowing what is near or
-      past due, whether ttuyrmsh is open or not.
-      - In the TUI: due and overdue marks, overdue items at the top of 🔖
-        Saved, `ttuyrmsh saved --due` on the CLI.
-      - With ttuyrmsh closed: setting a due date also schedules, with
-        Teams' native scheduled send, a message to the user's own Notes
-        chat ("🔖 due today: …" with a link to the message). It arrives
-        on time, on every device, with the computer off. Changing or
-        clearing the date reschedules or cancels it.
+      group: `@#backend` mentions the tagged people who are in the chat;
+      tagged people outside the chat are left out.
+    - **Saved with a due date**: a status with the date (due soon, due
+      today, overdue) on each saved item, overdue items at the top of 🔖
+      Saved, `ttuyrmsh saved --due` on the CLI. No notifications.
     - **Scheduled send** with Teams' native scheduled send (to be
       mapped): it sends with the computer off. Shown in the toolbar.
 
