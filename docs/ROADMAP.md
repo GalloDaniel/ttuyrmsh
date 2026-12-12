@@ -90,7 +90,7 @@ to be confirmed with `inventory`):
      conversation opens and trust the disk for older ones. Check whether
      chatsvc returns edits of old messages.
    - **Background backfill** until every chat's history is complete
-     (needed for local search, step 9). Starts right after the cache so
+     (needed for local search, step 8). Starts right after the cache so
      history is complete by the time search lands.
      - Same code as scrolling past the oldest message (`older_page`);
        pages go straight to disk, never accumulate in memory.
@@ -118,7 +118,26 @@ to be confirmed with `inventory`):
      lines, policy blocks, received mentions.
    - Call history: the `48:calllogs` system conversation (hidden today as
      `ConversationKind::System`) plus `Event/Call` messages.
-4. **Calendar**, built from what Teams itself offers. Same RAM rule as
+4. **Edit and delete own messages**, shown both ways through the new
+   events.
+5. **Sending attachments**
+   - Images first (Teams media service, the `amsreferences` field).
+   - Then files: upload to the user's OneDrive ("Microsoft Teams Chat
+     Files"), grant access to the chat members, send the reference. Large
+     files in chunks. CLI: `ttuyrmsh send 3 --file build.log`.
+6. **Trouter push** instead of polling every 5 s (`tui.rs` `POLL`): less
+   traffic, real time, and it unlocks "typing…". `sync.rs` already expects
+   Trouter to only decide when to tick.
+   - Incoming call notification ("Ana is calling"), with a key that opens
+     the call in the browser to answer. Starting a call opens a Teams call
+     link the same way. The browser costs RAM only during the call.
+7. **Sending mentions** (with autocomplete in the message box) and
+   **starting a new 1:1 chat** (people search).
+8. **Search**: local first with SQLite FTS5 over the cache filled by the
+   backfill (instant, no network, no new token), server search for what
+   was never downloaded. **Adaptive cards** rendering.
+
+9. **Calendar**, built from what Teams itself offers. Same RAM rule as
    history: events in SQLite, only the visible ones in memory.
    - **Map first.** Export a HAR from the Teams web calendar while
      browsing, answering an invite and starting a new meeting. A local
@@ -150,25 +169,6 @@ to be confirmed with `inventory`):
      clicks work as elsewhere. On an event: `Enter` opens its meeting chat
      in the middle pane, `j` joins, `a`/`t`/`d` accept, tentative,
      decline, `n` creates a meeting.
-5. **Edit and delete own messages**, shown both ways through the new
-   events.
-6. **Sending attachments**
-   - Images first (Teams media service, the `amsreferences` field).
-   - Then files: upload to the user's OneDrive ("Microsoft Teams Chat
-     Files"), grant access to the chat members, send the reference. Large
-     files in chunks. CLI: `ttuyrmsh send 3 --file build.log`.
-7. **Trouter push** instead of polling every 5 s (`tui.rs` `POLL`): less
-   traffic, real time, and it unlocks "typing…". `sync.rs` already expects
-   Trouter to only decide when to tick.
-   - Incoming call notification ("Ana is calling"), with a key that opens
-     the call in the browser to answer. Starting a call opens a Teams call
-     link the same way. The browser costs RAM only during the call.
-8. **Sending mentions** (with autocomplete in the message box) and
-   **starting a new 1:1 chat** (people search).
-9. **Search**: local first with SQLite FTS5 over the cache filled by the
-   backfill (instant, no network, no new token), server search for what
-   was never downloaded. **Adaptive cards** rendering.
-
 ## Housekeeping
 
 - Split `tui.rs` (one large `impl App`) into chat list, conversation and
@@ -182,5 +182,5 @@ to be confirmed with `inventory`):
 - Channels and teams (if ever, read-only first).
 - Calls inside the app (audio/video media, Teams call signaling): the
   biggest possible project and the heaviest in RAM. Calls are noticed
-  (step 7) and answered in the browser instead.
+  (step 6) and answered in the browser instead.
 - Multiple accounts at once.
