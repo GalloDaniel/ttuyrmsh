@@ -89,6 +89,26 @@ to be confirmed with `inventory`):
    - `version` for coherence; always fetch the newest page when a
      conversation opens and trust the disk for older ones. Check whether
      chatsvc returns edits of old messages.
+   - **Background backfill** until every chat's history is complete
+     (needed for local search, step 8). Starts right after the cache so
+     history is complete by the time search lands.
+     - Same code as scrolling past the oldest message (`older_page`);
+       pages go straight to disk, never accumulate in memory.
+     - Order: most recently active chats first, newest pages first, so
+       search is useful early.
+     - Resumable: per chat, the backward link and a "complete" flag in the
+       cache; a restart picks up where it stopped. The chat list itself
+       may need paging to reach old chats.
+     - Gentle: one request at a time, a pause between pages, yield to
+       anything the user is doing, back off on 429/5xx. The official
+       client never bulk-downloads history, so the pace should look
+       unremarkable.
+     - Visible: progress in the UI (e.g. "history 63%"), and search says
+       when it is searching an incomplete history.
+     - Optional `ttuyrmsh backfill` to run it from the CLI (overnight,
+       first install).
+     - Measure disk size per thousand messages; edits and deletions of old
+       messages still need the coherence check above.
 3. **Received attachments and cheap wins**
    - Show files as a chip on the bubble (`📎 report.xlsx · 2.3 MB`).
    - Download streamed to disk with a SharePoint token
@@ -108,8 +128,8 @@ to be confirmed with `inventory`):
    Trouter to only decide when to tick.
 7. **Sending mentions** (with autocomplete in the message box) and
    **starting a new 1:1 chat** (people search).
-8. **Search**: local first with SQLite FTS5 over the cache (instant, no
-   network, no new token), server search for what was never downloaded.
+8. **Search**: local first with SQLite FTS5 over the cache filled by the
+   backfill (instant, no network, no new token), server search for what was never downloaded.
    **Adaptive cards** rendering.
 
 ## Housekeeping
