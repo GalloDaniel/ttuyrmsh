@@ -189,9 +189,6 @@ to be confirmed with `inventory`):
        same time, your response as a mark (✓ ? ✗). Infinite scroll both
        ways across days, with the "now" line and the current/next meeting
        centered.
-     - Meeting transcripts (the text Teams generates of what was said,
-       when transcription was on), readable from the event and from the
-       meeting chat. To be mapped like the rest.
      - `ttuyrmsh agenda` (and `--json`, so AI agents can ask what is next
        and get the join link).
      - Reminder notifications before each meeting.
@@ -217,21 +214,34 @@ to be confirmed with `inventory`):
       hours/days, from the TUI and through the MCP.
     - **Message box help** from the toolbar: rewrite, shorten, change the
       tone, translate.
-    - **Hand a problem to Claude.** Context is the hard part: quotes,
-      the user's own explanations in between, images and files. Plan:
-      - select a range of messages (or "from here on"), plus an optional
-        instruction from the user;
-      - ttuyrmsh writes it as a transcript (speaker, time, text, quotes
-        resolved inline) with images and files downloaded next to it, so
-        Claude reads them by path; nothing is held in RAM;
-      - two ways out: a quick draft (`claude -p`, the answer lands in the
-        message box to edit and send) or a full Claude Code session in a
-        project folder (a chat or group can be linked to a folder), which
-        sends its reply back as a draft through the MCP;
-      - with the MCP, the hand-off can shrink to a pointer (chat and
-        message range) and Claude pulls the context itself.
+    - **Talkback to Claude** (like a singer's talkback button: the voice
+      goes to the crew, not the speakers). Typical case: a question in a
+      chat that needs checking the read replica and the code before
+      answering, or deciding whether a fix is needed.
+      - The message box gets a second mode, toggled by a key and a
+        toolbar button: "→ Ana" (Teams) or "→ Claude (only you see
+        this)". The two modes must never be confused: different border
+        color and label, and Enter in Claude mode never sends to Teams.
+      - Claude's lines and the user's talkback lines appear inside the
+        conversation as private bubbles with their own style (marked
+        gutter, dimmed, not in either bubble lane), stored only in the
+        local cache, never sent. One key hides them all. The chat list
+        marks chats that have a talkback thread.
+      - A reply Claude proposes for the chat shows as a draft bubble with
+        actions: use (moves it into the Teams box to edit and send),
+        discard. Only the user sends.
+      - Behind it, one Claude Code conversation per chat, resumed each
+        turn (`claude -p --resume`), run in the project folder linked to
+        the chat, so it has the repo and whatever that project gives it
+        (read replica access included). It reads the chat through the MCP
+        (step 10); images and files go to disk and are read by path. The
+        process lives only while it answers.
+      - Permission prompts: `claude -p` cannot ask, so either the project
+        pre-allows read-only tools, or the MCP implements Claude Code's
+        permission prompt tool (`--permission-prompt-tool`) and the
+        approval shows up in the talkback lane.
     - Drafts live in the cache; the TUI shows "draft from Claude" on that
-      chat.
+      chat, also when they come from an agent session through the MCP.
     - Agents notifying the user through Teams (`ttuyrmsh send me`), e.g.
       a Claude Code hook when a long task ends.
 12. **Our own layer** on top of Teams, local only (SQLite, not synced to
@@ -239,14 +249,24 @@ to be confirmed with `inventory`):
     - **Nicknames** for people and groups, shown in the list and bubbles,
       found by search and filter along with the real name. Mentions
       accept the nickname, but the message carries the real name and id.
-    - **Tags** on people and groups: filter the list (`/#client-x`), and
-      a tag works as a mention group: `@#backend` mentions everyone in it.
-    - **Saved with a due date**: reminder notification, overdue items at
-      the top of 🔖 Saved.
-    - **Scheduled send**. Teams has its own scheduled send for chats:
-      map it and prefer it, since it sends with the computer off; a local
-      queue only if the native one is not reachable. Local reminders (due
-      dates) only fire while ttuyrmsh runs.
+    - **Tags** on people (their profile), on groups and on meetings (a
+      recurring series at once): everyone in billing gets `#billing`.
+      Filters follow the people: `/#billing` finds the tagged groups and
+      the 1:1 chats with tagged people; the agenda highlights meetings
+      tagged or attended by tagged people. A tag also works as a mention
+      group: `@#backend` mentions the tagged people who are in the chat,
+      and says who is tagged but not a member.
+    - **Saved with a due date**: the point is knowing what is near or
+      past due, whether ttuyrmsh is open or not.
+      - In the TUI: due and overdue marks, overdue items at the top of 🔖
+        Saved, `ttuyrmsh saved --due` on the CLI.
+      - With ttuyrmsh closed: setting a due date also schedules, with
+        Teams' native scheduled send, a message to the user's own Notes
+        chat ("🔖 due today: …" with a link to the message). It arrives
+        on time, on every device, with the computer off. Changing or
+        clearing the date reschedules or cancels it.
+    - **Scheduled send** with Teams' native scheduled send (to be
+      mapped): it sends with the computer off. Shown in the toolbar.
 
 ## Experiments
 
