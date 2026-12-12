@@ -18,8 +18,11 @@ screen lives in memory.
 - **No browser where a file will do.** Chromium weighs more than all of
   ttuyrmsh. Use it for login and meetings; download attachments and open
   them in the system's app instead.
-- **No decoding in-process.** Images and files are streamed to disk and
-  opened by external viewers (no sixel previews).
+- **Images follow the same window rule.** Any image processing (previews,
+  thumbnails) applies only to what is on screen plus a margin: decode,
+  draw, drop the pixel buffer. Prefer small versions over decoding
+  originals. Opening an image or file still means streaming it to disk and
+  handing it to the system's viewer.
 
 ## Decisions
 
@@ -31,6 +34,11 @@ screen lives in memory.
   JSON on disk (compressed), so using a new field later means re-parsing
   what is stored, not downloading history again. Memory holds only typed
   fields that are actually used.
+- **The cache stores links, not files.** Images and attachments stay on
+  Teams' servers; the cache keeps the message with its link to the
+  original. Downloads go to the private temporary folder, as images do
+  today. The one possible exception is small previews (see Experiments),
+  if measuring shows they are worth keeping.
 - **Stay on the internal chat service** (chatsvc), not Microsoft Graph, and
   stay focused on chats.
 
@@ -75,6 +83,8 @@ to be confirmed with `inventory`):
      plus one example per shape with values replaced by their type. No
      message text, names or links, so the output is safe to share.
    - Review the `is_chat()` / `is_deleted()` filter with what it shows.
+   - Check whether the Teams media service offers reduced versions of
+     images (thumbnails), for the preview experiment.
 1. **Sync foundations**
    - Tests for `sync.rs` (cursor and window logic is pure).
    - Widen `sync::Event` beyond `NewMessage`: `Edited`, `Deleted`,
@@ -169,6 +179,23 @@ to be confirmed with `inventory`):
      clicks work as elsewhere. On an event: `Enter` opens its meeting chat
      in the middle pane, `j` joins, `a`/`t`/`d` accept, tentative,
      decline, `n` creates a meeting.
+## Experiments
+
+- **Inline image previews**, measured before deciding. Try
+  `ratatui-image` with each protocol it picks (sixel, kitty graphics,
+  iTerm2 inline images, Unicode half-blocks) and record peak and steady
+  RSS, binary size and behaviour inside tmux. Combine what helps:
+  - previews only for messages on screen plus a margin, never the whole
+    history;
+  - a reduced version from Teams when available, instead of decoding the
+    original (a phone photo decodes to about 48 MB);
+  - the pixel buffer dropped right after drawing; small rendered previews
+    possibly kept on disk so they are not fetched or decoded again;
+  - with the kitty protocol, passing a file path so the terminal decodes
+    it (still RAM on the machine, but outside ttuyrmsh).
+  Off by default until the numbers say otherwise; the 📷 box and the
+  external viewer stay.
+
 ## Housekeeping
 
 - Split `tui.rs` (one large `impl App`) into chat list, conversation and
