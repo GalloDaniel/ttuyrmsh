@@ -323,8 +323,10 @@ to be confirmed with `inventory`):
 
 - Split `tui.rs` (one large `impl App`) into chat list, conversation and
   message box before it grows further.
-- Release profile in `Cargo.toml` (`lto`, `panic = "abort"`, `strip`).
-- README "Scope" still lists reactions as out; they are implemented.
+- ~~Release profile in `Cargo.toml`~~ done: `lto`, `codegen-units = 1`,
+  `strip` (8.9 → 5.2 MB). `panic = "abort"` left out: a panic in a
+  spawned task would take the whole TUI down.
+- ~~README "Scope" still lists reactions as out~~ done.
 - `Cargo.toml` `repository` is still the `<you>` placeholder.
 
 ## Out for now

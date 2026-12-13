@@ -12,10 +12,11 @@ sending, unread markers, desktop notifications and live updates (polling).
 ## Scope
 
 In: 1:1 chats, group chats, meeting chats, real-time updates, unread counts,
-desktop notifications, opening meetings in the browser.
+desktop notifications, opening meetings in the browser, reactions, replies,
+forwarding, saved messages, presence, received files and bot cards.
 
-Out (on purpose): channels/teams, calls inside the app, file uploads, message
-editing, reactions, presence (maybe later).
+Out (on purpose, for now): channels/teams, calls inside the app, file
+uploads, editing messages. See `docs/ROADMAP.md` for what comes next.
 
 ## Build
 
