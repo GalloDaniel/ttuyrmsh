@@ -435,7 +435,12 @@ fn message_rows(m: &Message, o: &Opts, bg: Color, accent: Color, max_inner: usiz
         }
     }
     pad_code_blocks(&mut rows, bg);
-    for f in m.files() {
+    let files = m.files();
+    if !files.is_empty() && !rows.is_empty() {
+        // a blank line between the text and the attachments
+        rows.push(Row::default());
+    }
+    for f in files {
         // "📎 name" as a chip; a click opens it (signed-in browser window)
         let label = format!(" 📎 {} ", crate::util::fit(&f.name, max_inner.saturating_sub(5)).trim_end());
         let w = width_of(&label);
@@ -462,36 +467,6 @@ fn message_rows(m: &Message, o: &Opts, bg: Color, accent: Color, max_inner: usiz
         ));
     }
 
-    let reactions = m.reactions();
-    if !reactions.is_empty() {
-        let mut spans = Vec::new();
-        let mut hits = Vec::new();
-        let mut width = 0;
-        for (i, r) in reactions.iter().enumerate() {
-            if i > 0 {
-                spans.push(Span::styled(" ", Style::new().bg(bg)));
-                width += 1;
-            }
-            let by_me = r.users.iter().any(|u| u == o.me);
-            let emoji = emoji_for(&r.key);
-            let count = format!(" {} ", r.users.len());
-            let x0 = width;
-            width += 1 + width_of(&emoji) + width_of(&count);
-            hits.push((x0, width, Target::React { msg: key(m), key: r.key.clone() }));
-            // chips are a lighter shade of the bubble, so they sit on it
-            // naturally; your own reactions a shade lighter still, in the accent
-            let style = if by_me {
-                Style::new().bg(lift(lift(bg))).fg(accent).add_modifier(Modifier::BOLD)
-            } else {
-                Style::new().bg(lift(bg)).fg(Color::Rgb(225, 225, 225))
-            };
-            spans.push(Span::styled(" ", style));
-            let style_e = if emoji.starts_with('❤') { style.fg(HEART_FG) } else { style };
-            spans.push(Span::styled(emoji, style_e));
-            spans.push(Span::styled(count, style));
-        }
-        rows.push(Row { spans, width, hits, ..Row::default() });
-    }
     rows
 }
 
@@ -503,7 +478,7 @@ fn draw_bubble(
     mine: bool,
     bg: Color,
     o: &Opts,
-) {
+) -> usize {
     let inner_w = rows.iter().map(|r| r.width).max().unwrap_or(1).max(1);
     let bubble_w = inner_w + 2;
     // others: 1 col margin on the left; mine: flush right with 1 col margin
@@ -547,38 +522,61 @@ fn draw_bubble(
         out.hits.push(Hit { line, x0: lead, x1: lead + bubble_w, target: Target::Message(msg.to_string()) });
     }
     out.hits.extend(inner_hits);
+    lead
 }
 
-/// What you can do with the selected message, shown under its bubble as a
-/// row of buttons; each is clickable as a whole.
-fn action_bar(out: &mut Rendered, msg: &str, mine: bool, o: &Opts) {
-    let (button, key, label) = (BUTTON, BUTTON_KEY, BUTTON_LABEL);
-    let mut items: Vec<(Vec<Span<'static>>, Target)> = vec![
-        (vec![Span::styled("r", key), Span::styled(" reply", label)], Target::Reply(msg.into())),
-        (vec![Span::styled("f", key), Span::styled(" forward", label)], Target::Forward(msg.into())),
-        (vec![Span::styled("y", key), Span::styled(" copy", label)], Target::Copy(msg.into())),
-        (
-            vec![
-                Span::styled("s", key),
-                Span::styled(if o.saved.contains(msg) { " unsave" } else { " save" }, label),
-            ],
-            Target::Save(msg.into()),
-        ),
-    ];
-    for (i, (react, emoji)) in QUICK.iter().enumerate() {
-        items.push((
-            vec![
-                Span::styled((i + 1).to_string(), key),
-                Span::styled(" ", label),
-                Span::styled(emoji.to_string(), if emoji.starts_with('❤') { label.fg(HEART_FG) } else { label }),
-            ],
-            Target::React { msg: msg.into(), key: react.to_string() },
-        ));
+/// The line under a bubble, from the bubble's left edge. Not selected:
+/// the message's reactions as chips in the bubble's color (yours
+/// highlighted). Selected: the same chips, then the actions (reply,
+/// forward, copy, save) and the six quick reactions. Each item is
+/// clickable as a whole.
+fn under_bubble(out: &mut Rendered, m: &Message, left: usize, selected: bool, bg: Color, accent: Color, o: &Opts) {
+    let msg = key(m);
+    let reactions = m.reactions();
+    let (button, key_st, label) = (BUTTON, BUTTON_KEY, BUTTON_LABEL);
+    let heart = |emoji: &str, st: Style| if emoji.starts_with('❤') { st.fg(HEART_FG) } else { st };
+    let chip = |emoji: String, n: usize, by_me: bool| -> Vec<Span<'static>> {
+        let st = if by_me {
+            Style::new().bg(lift(lift(bg))).fg(accent).add_modifier(Modifier::BOLD)
+        } else {
+            Style::new().bg(bg).fg(Color::Rgb(225, 225, 225))
+        };
+        let e = Span::styled(emoji.clone(), heart(&emoji, st));
+        vec![Span::styled(" ", st), e, Span::styled(format!(" {n} "), st)]
+    };
+    // the reactions first, in the same place selected or not
+    let mut items: Vec<(Vec<Span<'static>>, Target)> = reactions
+        .iter()
+        .map(|r| {
+            let by_me = r.users.iter().any(|u| u == o.me);
+            (chip(emoji_for(&r.key), r.users.len(), by_me), Target::React { msg: msg.clone(), key: r.key.clone() })
+        })
+        .collect();
+    if selected {
+        let mut push = |spans: Vec<Span<'static>>, target: Target| {
+            let mut v = vec![Span::styled(" ", button)];
+            v.extend(spans);
+            v.push(Span::styled(" ", button));
+            items.push((v, target));
+        };
+        push(vec![Span::styled("r", key_st), Span::styled(" reply", label)], Target::Reply(msg.clone()));
+        push(vec![Span::styled("f", key_st), Span::styled(" forward", label)], Target::Forward(msg.clone()));
+        push(vec![Span::styled("y", key_st), Span::styled(" copy", label)], Target::Copy(msg.clone()));
+        let save = if o.saved.contains(&msg) { " unsave" } else { " save" };
+        push(vec![Span::styled("s", key_st), Span::styled(save, label)], Target::Save(msg.clone()));
+        for (i, (react, emoji)) in QUICK.iter().enumerate() {
+            push(
+                vec![
+                    Span::styled((i + 1).to_string(), key_st),
+                    Span::styled(" ", label),
+                    Span::styled(emoji.to_string(), heart(emoji, label)),
+                ],
+                Target::React { msg: msg.clone(), key: react.to_string() },
+            );
+        }
     }
-    // padding inside each button
-    for (spans, _) in &mut items {
-        spans.insert(0, Span::styled(" ", button));
-        spans.push(Span::styled(" ", button));
+    if items.is_empty() {
+        return;
     }
     let gap = 1;
     let width: usize = items
@@ -586,7 +584,8 @@ fn action_bar(out: &mut Rendered, msg: &str, mine: bool, o: &Opts) {
         .map(|(spans, _)| spans.iter().map(|s| width_of(&s.content)).sum::<usize>())
         .sum::<usize>()
         + gap * (items.len() - 1);
-    let mut x = if mine { o.width.saturating_sub(width + 1) } else { 2 };
+    // from the bubble's left edge; pulled left when it would not fit
+    let mut x = left.min(o.width.saturating_sub(width + 1)).max(1);
     let line = out.lines.len();
     let mut spans = vec![Span::raw(" ".repeat(x))];
     for (i, (item, target)) in items.into_iter().enumerate() {
@@ -678,9 +677,9 @@ pub fn render(history: &[Message], o: &Opts) -> Rendered {
             let rows = message_rows(m, o, bubble_bg, accent, max_inner);
             let start = out.lines.len();
             let k = key(m);
-            draw_bubble(&mut out, rows, &k, mine, bubble_bg, o);
+            let left = draw_bubble(&mut out, rows, &k, mine, bubble_bg, o);
+            under_bubble(&mut out, m, left, selected, bubble_bg, accent, o);
             if selected {
-                action_bar(&mut out, &k, mine, o);
                 out.selected = Some((start, out.lines.len()));
             }
         }
