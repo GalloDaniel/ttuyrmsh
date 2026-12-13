@@ -34,7 +34,9 @@ impl Picker {
 }
 
 /// Teams' quick six first, then every emoji in Unicode's order. Left out:
-/// what terminals draw at other widths (flags, keycaps, joined sequences).
+/// what terminals draw at other widths (flags, keycaps, joined sequences,
+/// symbols that are text unless followed by U+FE0F) and emoji newer than
+/// Unicode 15, which fonts (Windows' too) still draw as a box.
 pub fn catalog() -> &'static [Entry] {
     static CATALOG: OnceLock<Vec<Entry>> = OnceLock::new();
     CATALOG.get_or_init(|| {
@@ -49,6 +51,8 @@ pub fn catalog() -> &'static [Entry] {
             e.group() != emojis::Group::Flags
                 && !s.contains('\u{200d}')
                 && !s.contains('\u{20e3}')
+                && !s.contains('\u{fe0f}')
+                && e.unicode_version() <= emojis::UnicodeVersion::new(15, 0)
                 && UnicodeWidthStr::width(s) == 2
         };
         quick
@@ -84,5 +88,6 @@ mod tests {
         p.query = "face  heart".into();
         assert!(p.matches().len() > 2);
         assert!(catalog().iter().all(|e| UnicodeWidthStr::width(e.emoji) == 2));
+        assert!(!catalog().iter().any(|e| ["☺️", "🫫"].contains(&e.emoji)));
     }
 }

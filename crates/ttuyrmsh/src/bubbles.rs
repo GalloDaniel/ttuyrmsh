@@ -765,9 +765,12 @@ type PanelRow = (Vec<Span<'static>>, Vec<(usize, usize, Target)>);
 
 /// The picker or the history of the selected message, as a box of rows
 /// starting at the bubble's left edge, padded to one width.
+const PANEL_MIN: usize = 40;
+
 fn panels(out: &mut Rendered, m: &Message, left: usize, o: &Opts) {
     let k = key(m);
-    let width = o.width.saturating_sub(left + 1).clamp(12, 64).min(o.width.saturating_sub(2));
+    // at least PANEL_MIN wide, moved left when the message is short
+    let width = o.width.saturating_sub(left + 1).clamp(PANEL_MIN, 64).min(o.width.saturating_sub(2));
     let left = left.min(o.width.saturating_sub(width + 1)).max(1);
     let inner = width.saturating_sub(2);
     let rows = match (o.picker, o.history) {
@@ -836,8 +839,9 @@ fn picker_rows(m: &Message, p: &crate::picker::Picker, inner: usize) -> (Vec<Pan
     }
     let page = format!("{}/{}", first / PAGE + 1, total_rows.div_ceil(PAGE));
     let name = found[sel].name;
-    let hint = " · ←↑↓→ Enter · Esc";
-    let room = inner.saturating_sub(width_of(&page) + width_of(hint) + 1);
+    // the keys only when the name still has room beside them
+    let hint = if inner >= 20 + width_of(&page) + 10 { " · ←↑↓→ Enter · Esc " } else { " " };
+    let room = inner.saturating_sub(width_of(&page) + width_of(hint));
     let name = crate::util::fit(name, room).trim_end().to_string();
     let pad = inner.saturating_sub(width_of(&name) + width_of(hint) + width_of(&page));
     rows.push((
