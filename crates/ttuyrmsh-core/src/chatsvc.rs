@@ -442,6 +442,33 @@ impl ChatClient {
         Ok(convs)
     }
 
+    /// One page of the whole chat list, into the cache: the first page
+    /// (`link` None) or the one a previous page linked to. Returns how
+    /// many conversations came and the link to the next (older) page.
+    pub async fn conversations_page(&self, link: Option<&str>) -> Result<(usize, Option<String>)> {
+        let path = match link {
+            None => format!("/v1/users/ME/conversations?view=msnp24Equivalent&pageSize=200&startTime=0&targetType={TARGET_TYPES}"),
+            Some(l) => match l.strip_prefix(&self.base).filter(|p| p.starts_with("/v1/")) {
+                Some(p) => p.to_string(),
+                None => bail!("unexpected chat list link"),
+            },
+        };
+        let mut v = self.get_json(&path).await?;
+        let raws = match v["conversations"].take() {
+            Value::Array(a) => a,
+            _ => Vec::new(),
+        };
+        if let Some(c) = &self.cache {
+            c.put_conversations(&raws)?;
+        }
+        // an empty page is the end, whatever the link says
+        let next = v["_metadata"]["backwardLink"]
+            .as_str()
+            .filter(|l| !l.is_empty() && !raws.is_empty())
+            .map(str::to_string);
+        Ok((raws.len(), next))
+    }
+
     /// Latest `page_size` messages, oldest first (deleted ones included; see `is_chat`).
     pub async fn messages(&self, conv_id: &str, page_size: u32) -> Result<Vec<Message>> {
         self.messages_since(conv_id, 1, page_size).await

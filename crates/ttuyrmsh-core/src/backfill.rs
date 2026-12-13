@@ -14,8 +14,10 @@ use crate::chatsvc::ChatClient;
 
 /// Messages per request: the service's largest page, for fewer requests.
 pub const PAGE: u32 = 200;
-/// How many of the most recent cached conversations to complete.
-const CHATS: u32 = 500;
+/// Upper bound on the chats to complete (all of them, in practice).
+const CHATS: u32 = 100_000;
+/// cache meta: link to the next page of the chat list, "" once all came
+const LIST_LINK: &str = "backfill_list_link";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Progress {
@@ -65,6 +67,16 @@ fn plan(cache: &Cache) -> Result<(Progress, Option<(String, Option<String>)>)> {
 /// One request for the next incomplete chat; the progress after it.
 /// `client` must write to `cache` (`ChatClient::with_cache`).
 pub async fn step(client: &ChatClient, cache: &Cache) -> Result<Progress> {
+    // the whole chat list first (a few pages): the app only loads the
+    // 200 most recent chats
+    match cache.meta(LIST_LINK)? {
+        Some(l) if l.is_empty() => {}
+        link => {
+            let (_, next) = client.conversations_page(link.as_deref()).await?;
+            cache.set_meta(LIST_LINK, next.as_deref().unwrap_or(""))?;
+            return progress(cache);
+        }
+    }
     let (now, next) = plan(cache)?;
     match next {
         None => return Ok(now),
