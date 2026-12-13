@@ -105,6 +105,8 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Count the people of your recent 1:1 chats by presence (no names)
+    Presence,
     /// Send a text message to a chat (prints the new message's id)
     Send {
         chat: String,
@@ -155,6 +157,7 @@ async fn main() -> Result<()> {
         Cmd::Edit { chat, message, text } => edit(&http, &chat, &message, &text.join(" ")).await,
         Cmd::Delete { chat, message } => delete(&http, &chat, &message).await,
         Cmd::Backfill => backfill(&http).await,
+        Cmd::Presence => presence(&http).await,
         Cmd::Inventory { chats, limit, json } => inventory::run(&http, chats, limit, json).await,
     }
 }
@@ -267,6 +270,34 @@ fn resolve_chat(arg: &str) -> Result<String> {
             .ok_or_else(|| anyhow!("no chat #{n} in the last listing"));
     }
     Ok(arg.to_string())
+}
+
+async fn presence(http: &Client) -> Result<()> {
+    let mut s = load(http).await?;
+    let client = client_for(http, &s);
+    let mut mris: Vec<String> = client
+        .conversations()
+        .await?
+        .iter()
+        .filter(|c| c.kind() == ConversationKind::OneOnOne)
+        .filter_map(|c| c.other_member(&s.me))
+        .collect();
+    mris.sort();
+    mris.dedup();
+    let mut counts = std::collections::BTreeMap::new();
+    for batch in mris.chunks(100) {
+        let found = ttuyrmsh_core::teams::presence(http, &mut s, batch).await?;
+        for p in found.values() {
+            let what = if p.out_of_office { format!("{} (out of office)", p.availability) } else { p.availability.clone() };
+            *counts.entry(what).or_insert(0) += 1;
+        }
+        *counts.entry("(no answer)".to_string()).or_insert(0) += batch.len() - found.len();
+    }
+    println!("{} people", mris.len());
+    for (what, n) in counts {
+        println!("{n:5}  {what}");
+    }
+    Ok(())
 }
 
 async fn chats(http: &Client, all: bool, limit: usize) -> Result<()> {

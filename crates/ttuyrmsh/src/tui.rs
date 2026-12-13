@@ -91,6 +91,8 @@ enum Msg {
     Backfill(Option<ttuyrmsh_core::backfill::Progress>),
     Folders(Result<Vec<Folder>>),
     Info(String, Result<ConvInfo>),
+    /// presence of the people of 1:1 chats, by MRI
+    Presences(HashMap<String, Presence>),
     Saved(Result<(Vec<SavedRef>, HashMap<String, Message>)>),
     Synced(Result<Vec<Event>>),
     Sent {
@@ -203,6 +205,9 @@ struct App {
     folders_seen: HashSet<String>,
     info: HashMap<String, ConvInfo>,
     info_loading: HashSet<String>,
+    /// presence of the other person of each 1:1 chat, by MRI
+    presences: HashMap<String, Presence>,
+    presences_loading: bool,
     saved: Vec<SavedRef>,
     /// ids of saved messages
     saved_ids: HashSet<String>,
@@ -425,6 +430,8 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         folders_seen: HashSet::new(),
         info: HashMap::new(),
         info_loading: HashSet::new(),
+        presences: HashMap::new(),
+        presences_loading: false,
         saved: Vec::new(),
         saved_ids: HashSet::new(),
         saved_msgs: HashMap::new(),
@@ -490,6 +497,47 @@ impl App {
             .await;
             let _ = tx.send(Msg::Folders(folders));
         });
+    }
+
+    /// Presence of everyone with a 1:1 chat in the list, for the color of
+    /// its @. Asked in batches; a failed batch keeps the colors it had.
+    fn load_presences(&mut self) {
+        if self.presences_loading {
+            return;
+        }
+        let mut mris: Vec<String> = self
+            .convs
+            .iter()
+            .filter(|c| c.kind() == ConversationKind::OneOnOne && c.id != ttuyrmsh_core::chatsvc::NOTES_ID)
+            .filter_map(|c| c.other_member(&self.me))
+            .collect();
+        mris.sort();
+        mris.dedup();
+        if mris.is_empty() {
+            return;
+        }
+        self.presences_loading = true;
+        let (b, tx) = (self.backend.clone(), self.tx.clone());
+        tokio::spawn(async move {
+            let mut found = HashMap::new();
+            for batch in mris.chunks(100) {
+                let mut s = b.session.lock().await;
+                if let Ok(p) = teams::presence(&b.http, &mut s, batch).await {
+                    found.extend(p);
+                }
+            }
+            let _ = tx.send(Msg::Presences(found));
+        });
+    }
+
+    /// The chat's kind icon: for 1:1 chats colored by the person's presence.
+    fn icon_color(&self, c: &Conversation) -> Color {
+        (c.kind() == ConversationKind::OneOnOne)
+            .then(|| c.other_member(&self.me))
+            .flatten()
+            .and_then(|m| self.presences.get(&m))
+            .and_then(presence_color)
+            .unwrap_or(Color::DarkGray)
     }
 
     /// Header data: members and meeting details; for 1:1 chats the other
@@ -1264,8 +1312,15 @@ impl App {
                     let mut people = info.thread.members.clone();
                     people.extend(info.thread.meeting.as_ref().and_then(|m| m.organizer.clone()));
                     self.resolve_mris(people);
+                    if let (Some(p), Some(other)) = (&info.presence, self.conv(&id).and_then(|c| c.other_member(&self.me))) {
+                        self.presences.insert(other, p.clone());
+                    }
                     self.info.insert(id, info);
                 }
+            }
+            Msg::Presences(found) => {
+                self.presences_loading = false;
+                self.presences.extend(found);
             }
             Msg::ReloadSaved => self.load_saved(),
             Msg::Saved(res) => {
@@ -1293,6 +1348,9 @@ impl App {
                 // edits, deletions and reactions come as sync events: the
                 // open conversation needs no reloads
                 self.ticks += 1;
+                if self.ticks % 12 == 1 {
+                    self.load_presences();
+                }
                 match self.open.clone() {
                     Some(id) if id == SAVED_ID => {
                         if self.ticks % 6 == 0 {
@@ -2195,7 +2253,7 @@ impl App {
                     } else {
                         Span::styled(if unread { "● " } else { "  " }, Style::new().fg(Color::Cyan))
                     },
-                    Span::styled(format!("{} ", kind_icon(c.kind())), Style::new().fg(Color::DarkGray)),
+                    Span::styled(format!("{} ", kind_icon(c.kind())), Style::new().fg(self.icon_color(c))),
                     Span::styled(fit(&self.title(c), name_w), style),
                     Span::styled(format!(" {time:>5}"), Style::new().fg(Color::DarkGray)),
                 ]))
@@ -2717,18 +2775,23 @@ fn width_of(s: &str) -> usize {
     unicode_width::UnicodeWidthStr::width(s)
 }
 
+/// Teams' presence colors; out of office is pink whatever else it says.
+/// `None`: offline or unknown.
+fn presence_color(p: &Presence) -> Option<Color> {
+    if p.out_of_office {
+        return Some(Color::Rgb(220, 110, 200));
+    }
+    match p.availability.as_str() {
+        "Available" | "AvailableIdle" => Some(Color::Rgb(90, 190, 90)),
+        "Busy" | "BusyIdle" | "DoNotDisturb" => Some(Color::Rgb(220, 80, 80)),
+        "Away" | "BeRightBack" => Some(Color::Rgb(230, 180, 60)),
+        _ => None,
+    }
+}
+
 /// (color, label) for a presence, Teams' words.
 fn presence_label(p: &Presence) -> (Color, String) {
-    let green = Color::Rgb(90, 190, 90);
-    let red = Color::Rgb(220, 80, 80);
-    let yellow = Color::Rgb(230, 180, 60);
-    let gray = Color::Rgb(130, 130, 130);
-    let color = match p.availability.as_str() {
-        "Available" | "AvailableIdle" => green,
-        "Busy" | "BusyIdle" | "DoNotDisturb" => red,
-        "Away" | "BeRightBack" => yellow,
-        _ => gray,
-    };
+    let color = presence_color(p).unwrap_or(Color::Rgb(130, 130, 130));
     let label = match (p.availability.as_str(), p.activity.as_str()) {
         (_, "InACall" | "InAConferenceCall") => "In a call",
         (_, "InAMeeting") => "In a meeting",
