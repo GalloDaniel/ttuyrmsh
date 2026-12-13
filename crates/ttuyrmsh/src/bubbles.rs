@@ -57,6 +57,8 @@ pub enum Target {
     /// edit / delete one of your own messages
     Edit(String),
     Delete(String),
+    /// earlier versions of an edited or deleted message
+    History(String),
     /// toggle reaction `key` on message `msg`
     React { msg: String, key: String },
     /// a link in a message
@@ -388,6 +390,10 @@ fn message_rows(m: &Message, o: &Opts, bg: Color, accent: Color, max_inner: usiz
         _ => Style::new().bg(bg),
     };
     let mut rows = Vec::new();
+    if m.is_removed() {
+        let t = "🗑 message deleted";
+        return vec![Row::new(vec![Span::styled(t, dim.add_modifier(Modifier::ITALIC))], width_of(t))];
+    }
 
     if let Some(imp) = m.importance() {
         let (t, fg) = match imp {
@@ -687,6 +693,10 @@ fn under_bubble(out: &mut Rendered, m: &Message, left: usize, selected: bool, bg
             v.push(Span::styled(" ", button));
             items.push((v, target));
         };
+        if m.is_removed() {
+            push(vec![Span::styled("h", key_st), Span::styled(" history", label)], Target::History(msg.clone()));
+            return finish_under(out, items, left, o);
+        }
         push(vec![Span::styled("r", key_st), Span::styled(" reply", label)], Target::Reply(msg.clone()));
         push(vec![Span::styled("f", key_st), Span::styled(" forward", label)], Target::Forward(msg.clone()));
         push(vec![Span::styled("y", key_st), Span::styled(" copy", label)], Target::Copy(msg.clone()));
@@ -695,6 +705,9 @@ fn under_bubble(out: &mut Rendered, m: &Message, left: usize, selected: bool, bg
         if is_own(m, o.me) {
             push(vec![Span::styled("e", key_st), Span::styled(" edit", label)], Target::Edit(msg.clone()));
             push(vec![Span::styled("d", key_st), Span::styled(" delete", label)], Target::Delete(msg.clone()));
+        }
+        if m.is_edited() {
+            push(vec![Span::styled("h", key_st), Span::styled(" history", label)], Target::History(msg.clone()));
         }
         for (i, (react, emoji)) in QUICK.iter().enumerate() {
             push(
@@ -707,6 +720,11 @@ fn under_bubble(out: &mut Rendered, m: &Message, left: usize, selected: bool, bg
             );
         }
     }
+    finish_under(out, items, left, o);
+}
+
+/// Lays out the items under a bubble: one line, wrapped when needed.
+fn finish_under(out: &mut Rendered, items: Vec<(Vec<Span<'static>>, Target)>, left: usize, o: &Opts) {
     if items.is_empty() {
         return;
     }
@@ -763,7 +781,7 @@ pub fn render(history: &[Message], o: &Opts) -> Rendered {
             events.push((runs.len(), m, a));
             continue;
         }
-        if !m.is_chat() {
+        if !m.is_chat() && !m.is_removed() {
             continue;
         }
         let same = events.last().is_none_or(|e| e.0 < runs.len())

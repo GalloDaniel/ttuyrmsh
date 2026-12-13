@@ -17,6 +17,7 @@ use ttuyrmsh_core::sync::{ChatSync, Event};
 use ttuyrmsh_core::{auth, browser, html};
 
 mod bubbles;
+mod diff;
 mod inventory;
 mod tui;
 mod util;

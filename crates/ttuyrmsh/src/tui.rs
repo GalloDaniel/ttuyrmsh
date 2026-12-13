@@ -16,6 +16,7 @@ use ttuyrmsh_core::teams::{self, Folder, FolderKind, FolderSort, Presence};
 use ttuyrmsh_core::reactions::QUICK;
 use ttuyrmsh_core::cache::Cache;
 use ttuyrmsh_core::{browser, html, media};
+use crate::diff;
 use ttuyrmsh_core::profiles::Names;
 use ttuyrmsh_core::reqwest::Client;
 use ttuyrmsh_core::session::Session;
@@ -108,6 +109,14 @@ enum Msg {
 
 type Tx = mpsc::UnboundedSender<Msg>;
 
+/// The versions of one message, as the history window shows them.
+struct HistoryView {
+    /// (label such as "edited 12/03/2026 14:05", changes from the version
+    /// before; the first one is all `Same`)
+    entries: Vec<(String, Vec<(diff::Kind, String)>)>,
+    scroll: usize,
+}
+
 /// What the conversation header shows.
 struct ConvInfo {
     thread: ThreadInfo,
@@ -176,6 +185,8 @@ struct App {
     reply_to: Option<Message>,
     /// one of your messages being edited in the input box
     editing: Option<Message>,
+    /// a message's earlier versions, over the conversation
+    history_view: Option<HistoryView>,
     /// key of the message `d` was pressed on once: a second `d` deletes it
     delete_armed: Option<String>,
     /// (source conversation id, message) waiting for a target chat
@@ -391,6 +402,7 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         selected_msg: None,
         reply_to: None,
         editing: None,
+        history_view: None,
         delete_armed: None,
         forwarding: None,
         ticks: 0,
@@ -810,6 +822,61 @@ impl App {
                 let _ = tx.send(Msg::ChangeFailed { conv, old: Box::new(m), error: format!("not deleted: {e:#}") });
             }
         });
+    }
+
+    /// `h` on an edited or deleted message: what it said before, version
+    /// by version, from the disk cache (only the versions the sync saw).
+    fn open_history(&mut self) {
+        let (Some(conv), Some(m)) = (self.open.clone(), self.selected_message()) else { return };
+        if !m.is_edited() && !m.is_removed() {
+            self.status = "this message was never edited".into();
+            return;
+        }
+        let earlier = match (&self.backend.cache, m.id.as_deref().and_then(|id| id.parse::<u64>().ok())) {
+            (Some(cache), Some(id)) => cache.versions(&conv, id).unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        self.history_view = Some(HistoryView { entries: history_entries(&earlier, &m), scroll: 0 });
+    }
+
+    fn key_history(&mut self, k: KeyEvent) {
+        let Some(v) = self.history_view.as_mut() else { return };
+        match k.code {
+            KeyCode::Up | KeyCode::Char('k') => v.scroll = v.scroll.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => v.scroll += 1,
+            KeyCode::Home | KeyCode::Char('g') => v.scroll = 0,
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('h') | KeyCode::Enter => self.history_view = None,
+            _ => {}
+        }
+    }
+
+    fn draw_history(&mut self, f: &mut Frame, area: Rect) {
+        let Some(v) = self.history_view.as_mut() else { return };
+        let w = (area.width * 9 / 10).max(20).min(area.width);
+        let h = area.height.saturating_sub(2).max(5).min(area.height);
+        let r = Rect { x: area.x + (area.width - w) / 2, y: area.y + (area.height - h) / 2, width: w, height: h };
+        let inner = (w as usize).saturating_sub(4).max(8);
+        let mut lines: Vec<Line> = Vec::new();
+        for (i, (label, changes)) in v.entries.iter().enumerate() {
+            if i > 0 {
+                lines.push(Line::from(""));
+            }
+            lines.push(Line::styled(label.clone(), Style::new().fg(Color::Rgb(150, 150, 150)).add_modifier(Modifier::BOLD)));
+            lines.extend(diff_lines(changes, inner));
+        }
+        let visible = h.saturating_sub(2) as usize;
+        v.scroll = v.scroll.min(lines.len().saturating_sub(visible));
+        let shown: Vec<Line> = lines.into_iter().skip(v.scroll).take(visible).collect();
+        f.render_widget(ratatui::widgets::Clear, r);
+        f.render_widget(
+            Paragraph::new(shown).block(
+                Block::bordered()
+                    .title(" history · removed / added · ↑↓ scroll · Esc closes ")
+                    .border_style(Style::new().fg(Color::Cyan))
+                    .padding(ratatui::widgets::Padding::horizontal(1)),
+            ),
+            r,
+        );
     }
 
     // ---------- state ----------
@@ -1381,6 +1448,9 @@ impl App {
             }
             _ => {}
         }
+        if self.history_view.is_some() {
+            return self.key_history(k);
+        }
         match self.focus {
             Focus::List => self.key_list(k),
             Focus::Filter => self.key_filter(k),
@@ -1645,7 +1715,7 @@ impl App {
         self.open
             .as_ref()
             .and_then(|id| self.history.get(id))
-            .map(|h| h.iter().filter(|m| m.is_chat()).map(bubbles::key).collect())
+            .map(|h| h.iter().filter(|m| m.is_chat() || m.is_removed()).map(bubbles::key).collect())
             .unwrap_or_default()
     }
 
@@ -1695,6 +1765,12 @@ impl App {
         if k.code != KeyCode::Char('d') && self.delete_armed.take().is_some() {
             self.status.clear();
         }
+        // a deleted message: only its history
+        let acts = matches!(k.code, KeyCode::Enter | KeyCode::Char('r' | 'f' | 'y' | 's' | 'e' | 'd' | '1'..='6'));
+        if acts && self.selected_message().is_some_and(|m| m.is_removed()) {
+            self.status = "this message was deleted · h shows what it said".into();
+            return;
+        }
         match k.code {
             KeyCode::Up | KeyCode::Char('k') => self.move_message_selection(-1),
             KeyCode::Down | KeyCode::Char('j') => self.move_message_selection(1),
@@ -1713,6 +1789,7 @@ impl App {
             KeyCode::Char('y') => self.copy_selected(),
             KeyCode::Char('s') => self.toggle_save(),
             KeyCode::Char('e') => self.edit_selected(),
+            KeyCode::Char('h') => self.open_history(),
             KeyCode::Char('d') => self.delete_selected(),
             KeyCode::Char('z') => self.compact = !self.compact,
             KeyCode::Char('o') => self.open_in_browser(),
@@ -1835,7 +1912,7 @@ impl App {
         };
         use bubbles::Target as T;
         let msg = match &target {
-            T::Message(k) | T::Reply(k) | T::Forward(k) | T::Copy(k) | T::Save(k) | T::Edit(k) | T::Delete(k) => k.clone(),
+            T::Message(k) | T::Reply(k) | T::Forward(k) | T::Copy(k) | T::Save(k) | T::Edit(k) | T::Delete(k) | T::History(k) => k.clone(),
             T::React { msg, .. } => msg.clone(),
             T::Link(url) => return self.open_link(url.clone()),
             T::Image(url) => return self.open_image(url.clone()),
@@ -1850,6 +1927,7 @@ impl App {
             T::Save(_) => self.toggle_save(),
             T::Edit(_) => self.edit_selected(),
             T::Delete(_) => self.delete_selected(),
+            T::History(_) => self.open_history(),
             T::React { key, .. } => self.toggle_reaction(&key),
             T::Link(_) | T::Image(_) => {}
         }
@@ -1960,6 +2038,7 @@ impl App {
         self.hits.clear();
         self.draw_list(f, left);
         self.draw_chat(f, right);
+        self.draw_history(f, right);
         self.draw_status(f, status);
         self.draw_text_selection(f.buffer_mut());
         paint_emoji_trailing_cells(f.buffer_mut());
@@ -2740,6 +2819,111 @@ fn paint_emoji_trailing_cells(buf: &mut ratatui::buffer::Buffer) {
 
 /// Adds `new` into `existing`, replacing local echoes (same clientmessageid)
 /// and duplicates (same id), and keeps the result ordered.
+/// The history window's entries: the first text kept, then each change of
+/// text (reactions also make versions: those are skipped), and the deletion.
+fn history_entries(earlier: &[Message], current: &Message) -> Vec<(String, Vec<(diff::Kind, String)>)> {
+    let when = |ms: Option<&str>| -> String {
+        ms.and_then(|s| s.parse::<i64>().ok())
+            .and_then(chrono::DateTime::from_timestamp_millis)
+            .map(|t| t.with_timezone(&chrono::Local).format("%d/%m/%Y %H:%M").to_string())
+            .unwrap_or_default()
+    };
+    let text = |m: &Message| -> String {
+        let card = m.card_html();
+        let html = card.as_deref().or(m.content.as_deref()).unwrap_or("");
+        let body = html::split_reply(html).map_or_else(|| html.to_string(), |(_, rest)| rest);
+        html::to_plain(&body).trim().to_string()
+    };
+    let prop = |m: &Message, k: &str| m.properties.get(k).and_then(|v| v.as_str()).map(str::to_string);
+    let mut out: Vec<(String, Vec<(diff::Kind, String)>)> = Vec::new();
+    let mut last: Option<String> = None;
+    for m in earlier.iter().chain(std::iter::once(current)) {
+        if m.is_removed() {
+            continue;
+        }
+        let t = text(m);
+        match &last {
+            None => {
+                let sent = m.time().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok());
+                let label = sent
+                    .map(|t| format!("sent {}", t.with_timezone(&chrono::Local).format("%d/%m/%Y %H:%M")))
+                    .unwrap_or_else(|| "first version kept".into());
+                out.push((label, vec![(diff::Kind::Same, t.clone())]));
+            }
+            Some(prev) if *prev != t => {
+                let at = prop(m, "edittime").or_else(|| m.version.clone());
+                out.push((format!("edited {}", when(at.as_deref())).trim_end().to_string(), diff::words(prev, &t)));
+            }
+            Some(_) => continue,
+        }
+        last = Some(t);
+    }
+    if current.is_removed() {
+        let label = format!("deleted {}", when(prop(current, "deletetime").as_deref())).trim_end().to_string();
+        if out.is_empty() {
+            out.push((label, vec![(diff::Kind::Same, "(what it said was never seen here)".into())]));
+        } else {
+            out.push((label, Vec::new()));
+        }
+    } else if out.len() < 2 {
+        out.push(("edited before this client saw it: no earlier text kept".into(), Vec::new()));
+    }
+    out
+}
+
+/// Diff runs as wrapped lines: removed text red and struck out, added green.
+fn diff_lines(changes: &[(diff::Kind, String)], width: usize) -> Vec<Line<'static>> {
+    let style = |k: diff::Kind| match k {
+        diff::Kind::Same => Style::new(),
+        diff::Kind::Removed => Style::new().fg(Color::LightRed).add_modifier(Modifier::CROSSED_OUT),
+        diff::Kind::Added => Style::new().fg(Color::LightGreen).add_modifier(Modifier::BOLD),
+    };
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut cur: Vec<Span<'static>> = Vec::new();
+    let mut col = 0usize;
+    for (kind, text) in changes {
+        for (n, part) in text.split('\n').enumerate() {
+            if n > 0 {
+                lines.push(Line::from(std::mem::take(&mut cur)));
+                col = 0;
+            }
+            for word in part.split_inclusive(' ') {
+                let mut word = word.to_string();
+                let mut w = width_of(&word);
+                if col > 0 && col + w > width {
+                    lines.push(Line::from(std::mem::take(&mut cur)));
+                    col = 0;
+                    if *kind == diff::Kind::Same {
+                        word = word.trim_start().to_string();
+                        w = width_of(&word);
+                    }
+                }
+                // a word wider than the window: cut it
+                while w > width {
+                    let mut used = 0;
+                    let cut = word
+                        .char_indices()
+                        .find(|(_, c)| {
+                            used += UnicodeWidthChar::width(*c).unwrap_or(0);
+                            used > width
+                        })
+                        .map_or(word.len(), |(i, _)| i);
+                    let rest = word.split_off(cut);
+                    lines.push(Line::from(Span::styled(word, style(*kind))));
+                    word = rest;
+                    w = width_of(&word);
+                }
+                col += w;
+                cur.push(Span::styled(word, style(*kind)));
+            }
+        }
+    }
+    if !cur.is_empty() {
+        lines.push(Line::from(cur));
+    }
+    lines
+}
+
 fn merge(existing: &mut Vec<Message>, new: Vec<Message>) {
     for m in new {
         let pos = existing.iter().position(|e| {
@@ -2787,4 +2971,53 @@ fn layout_input(input: &[char], cursor: usize, width: usize) -> (Vec<String>, (u
         cursor_pos = (row, col);
     }
     (lines, cursor_pos)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn version(content: &str, props: serde_json::Value) -> Message {
+        serde_json::from_value(json!({
+            "id": "1700000000000",
+            "messagetype": "RichText/Html",
+            "content": content,
+            "originalarrivaltime": "2026-12-01T12:00:00Z",
+            "properties": props,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn history_skips_reaction_only_versions() {
+        let earlier = [
+            version("<p>oi gente</p>", json!({})),
+            // a reaction: same text, another version
+            version("<p>oi gente</p>", json!({ "emotions": [] })),
+            version("<p>olá gente</p>", json!({ "edittime": "1700000100000" })),
+        ];
+        let current = version("", json!({ "edittime": "1700000100000", "deletetime": "1700000200000" }));
+        let e = history_entries(&earlier, &current);
+        let labels: Vec<&str> = e.iter().map(|(l, _)| l.split(' ').next().unwrap()).collect();
+        assert_eq!(labels, ["sent", "edited", "deleted"]);
+        assert_eq!(e[1].1, diff::words("oi gente", "olá gente"));
+    }
+
+    #[test]
+    fn history_without_earlier_text() {
+        let current = version("<p>agora</p>", json!({ "edittime": "1700000100000" }));
+        let e = history_entries(&[], &current);
+        assert_eq!(e.len(), 2);
+        assert!(e[1].0.contains("no earlier text kept"));
+    }
+
+    #[test]
+    fn diff_lines_fit() {
+        let changes = diff::words("um texto bem comprido que vai quebrar", "um texto muito comprido que vai quebrar em várias linhas");
+        let lines = diff_lines(&changes, 12);
+        assert!(lines.len() > 3);
+        assert!(lines.iter().all(|l| l.width() <= 12), "{lines:?}");
+        let long = diff_lines(&[(diff::Kind::Added, "x".repeat(30))], 12);
+        assert_eq!(long.len(), 3);
+    }
 }

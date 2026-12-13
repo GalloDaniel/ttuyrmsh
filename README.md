@@ -44,7 +44,7 @@ ttuyrmsh logout
 |-------------|------|
 | chat list   | `↑↓`/`jk` move · `Enter` open · `/` filter · `o` join meeting / open in Teams web · `r` reload · `z` compact bubbles · `q` quit |
 | message box | `Enter` send · `↑` (empty box) select messages · `Alt+Enter` newline · `Esc` back to list · `Ctrl+O` join meeting / open in Teams web · `Ctrl`/`Alt`+`←→` move by word · `Ctrl`/`Alt`+`Backspace`/`Delete` delete a word · `Ctrl+U`/`Ctrl+W` delete to start / previous word · `Ctrl+A` line start · `Ctrl+Z`/`Ctrl+Y` undo/redo · `Ctrl+B` bold · `Ctrl+E` code |
-| selected message | `↑↓` move · `Enter`/`r` reply · `f` forward (then pick the chat) · `y` copy text · `s` save / un-save · `e` edit / `d` delete (yours; `d` twice) · `1`–`6` toggle 👍 ❤️ 😆 😮 😢 😠 · `Esc` back |
+| selected message | `↑↓` move · `Enter`/`r` reply · `f` forward (then pick the chat) · `y` copy text · `s` save / un-save · `e` edit / `d` delete (yours; `d` twice) · `h` history of an edited or deleted message · `1`–`6` toggle 👍 ❤️ 😆 😮 😢 😠 · `Esc` back |
 | anywhere    | `PgUp`/`PgDn` scroll the conversation · `F2` mouse on/off · `Ctrl+C` quit |
 
 ### Mouse

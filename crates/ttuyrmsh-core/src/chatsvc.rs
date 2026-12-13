@@ -185,6 +185,16 @@ impl Message {
                 && self.files().is_empty())
     }
 
+    /// A chat message someone deleted: shown as "message deleted" in its
+    /// place (what it said may still be in the cache's versions).
+    pub fn is_removed(&self) -> bool {
+        self.properties.get("deletetime").is_some_and(|v| !v.is_null() && v.as_str() != Some(""))
+            && matches!(
+                self.messagetype.as_deref(),
+                Some("Text") | Some("RichText") | Some("RichText/Html") | Some("RichText/Media_Card")
+            )
+    }
+
     /// Plain chat text (as opposed to thread events, typing signals, call logs...).
     pub fn is_chat(&self) -> bool {
         !self.is_deleted()

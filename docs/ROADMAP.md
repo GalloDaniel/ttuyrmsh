@@ -195,7 +195,9 @@ to be confirmed with `inventory`):
    - **Edit history with a diff.** On a selected message, a key shows its
      versions with date and time and a word-level diff between them,
      computed on demand for that one message. Deleted messages show
-     "message deleted" and open the same history.
+     "message deleted" and open the same history. Done: `h` (or the
+     button) opens a window over the chat; versions that only changed
+     reactions are skipped; text the sync never saw says so.
 5. **Sending attachments**
    - **Toolbar above the message box**, like Teams': formatting (bold,
      italic, code, list, quote, link, insert table), attach, and later AI
