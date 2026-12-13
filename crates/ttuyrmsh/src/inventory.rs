@@ -19,7 +19,7 @@ use ttuyrmsh_core::reqwest::Client;
 #[derive(Default, Serialize)]
 struct TypeStats {
     count: u64,
-    /// `Message::is_chat()`: drawn in the conversation
+    /// drawn in the conversation: a bubble (`is_chat`) or an event line
     shown: u64,
     /// hidden because `deletetime` is set
     deleted: u64,
@@ -88,7 +88,7 @@ impl Inventory {
         let st = self.message_types.entry(ty).or_default();
         st.count += 1;
         if let Some(m) = &parsed {
-            if m.is_chat() {
+            if m.is_chat() || m.activity().is_some() {
                 st.shown += 1;
             }
         }

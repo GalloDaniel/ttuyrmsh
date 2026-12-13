@@ -9,6 +9,7 @@
 
 use std::hash::{Hash, Hasher};
 
+use ttuyrmsh_core::activity::Activity;
 use ttuyrmsh_core::chatsvc::Message;
 use ttuyrmsh_core::html;
 use ttuyrmsh_core::profiles::Names;
@@ -390,7 +391,8 @@ fn message_rows(m: &Message, o: &Opts, bg: Color, accent: Color, max_inner: usiz
         let width = width_of(&t);
         rows.push(Row::new(vec![Span::styled(t, dim.add_modifier(Modifier::ITALIC))], width));
     }
-    let content = m.content.as_deref().unwrap_or("");
+    let card = m.card_html();
+    let content = card.as_deref().or(m.content.as_deref()).unwrap_or("");
     let body = match html::split_reply(content) {
         Some((quote, rest)) => {
             rows.extend(reply_rows(&quote, bg, accent, max_inner));
@@ -400,7 +402,9 @@ fn message_rows(m: &Message, o: &Opts, bg: Color, accent: Color, max_inner: usiz
         None => content.to_string(),
     };
     let rich = html::to_rich(&body);
-    for raw in rich.text.split('\n') {
+    // a message that is only a file has no text: no empty line above the chip
+    let lines: Vec<&str> = if rich.text.trim().is_empty() { Vec::new() } else { rich.text.split('\n').collect() };
+    for raw in lines {
         let cells = parse_rich_line(raw);
         let plain: String = cells.iter().map(|c| c.0).collect();
         if plain.starts_with('>') {
@@ -431,6 +435,20 @@ fn message_rows(m: &Message, o: &Opts, bg: Color, accent: Color, max_inner: usiz
         }
     }
     pad_code_blocks(&mut rows, bg);
+    for f in m.files() {
+        // "📎 name" as a chip; a click opens it (signed-in browser window)
+        let label = format!(" 📎 {} ", crate::util::fit(&f.name, max_inner.saturating_sub(5)).trim_end());
+        let w = width_of(&label);
+        let style = Style::new().bg(lift(bg)).fg(LINK_FG);
+        let mut row = Row::new(vec![Span::styled(label, style)], w);
+        if let Some(url) = f.url {
+            row.hits.push((0, w, Target::Link(url)));
+        }
+        rows.push(row);
+    }
+    if rows.is_empty() {
+        rows.push(Row::default());
+    }
     if m.is_edited() {
         if let Some(last) = rows.last_mut() {
             last.spans.push(Span::styled(" (edited)", dim));
@@ -593,22 +611,35 @@ pub fn render(history: &[Message], o: &Opts) -> Rendered {
         .saturating_sub(2)
         .clamp(10, o.width.saturating_sub(4).max(10));
 
-    // split into runs: same sender, less than 5 minutes apart
-    let msgs: Vec<&Message> = history.iter().filter(|m| m.is_chat()).collect();
+    // split into runs: same sender, less than 5 minutes apart; a thread or
+    // call event ends a run and stands alone as a quiet line
     let mut runs: Vec<Vec<&Message>> = Vec::new();
-    for m in msgs {
-        let same = runs.last().and_then(|r| r.last()).is_some_and(|p| {
-            p.sender_mri() == m.sender_mri()
-                && m.sort_key().0.saturating_sub(p.sort_key().0) <= 5 * 60 * 1000
-        });
+    let mut events: Vec<(usize, &Message, Activity)> = Vec::new();
+    for m in history {
+        if let Some(a) = m.activity() {
+            events.push((runs.len(), m, a));
+            continue;
+        }
+        if !m.is_chat() {
+            continue;
+        }
+        let same = events.last().is_none_or(|e| e.0 < runs.len())
+            && runs.last().and_then(|r| r.last()).is_some_and(|p| {
+                p.sender_mri() == m.sender_mri()
+                    && m.sort_key().0.saturating_sub(p.sort_key().0) <= 5 * 60 * 1000
+            });
         if same {
             runs.last_mut().unwrap().push(m);
         } else {
             runs.push(vec![m]);
         }
     }
+    let mut events = events.into_iter().peekable();
 
-    for run in runs {
+    for (r, run) in runs.into_iter().enumerate() {
+        while let Some((_, m, a)) = events.next_if(|e| e.0 <= r) {
+            activity_line(&mut out, m, &a, o);
+        }
         let first = run[0];
         let sender = first.sender_mri().unwrap_or("");
         let mine = sender == o.me;
@@ -654,7 +685,94 @@ pub fn render(history: &[Message], o: &Opts) -> Rendered {
             }
         }
     }
+    for (_, m, a) in events {
+        activity_line(&mut out, m, &a, o);
+    }
     out
+}
+
+/// A thread or call event: one dim, centered line, clickable when it has
+/// a link (recordings).
+fn activity_line(out: &mut Rendered, m: &Message, a: &Activity, o: &Opts) {
+    let (text, url) = activity_text(a, o);
+    if text.is_empty() {
+        return;
+    }
+    let text = format!("{text} · {}", message_time(m.time()));
+    let text = crate::util::fit(&text, o.width.saturating_sub(4)).trim_end().to_string();
+    let w = width_of(&text);
+    let pad = o.width.saturating_sub(w) / 2;
+    if !out.lines.is_empty() {
+        out.lines.push(Line::from(""));
+    }
+    let style = if url.is_some() { Style::new().fg(LINK_FG) } else { Style::new().fg(DIM) };
+    if let Some(url) = url {
+        out.hits.push(Hit { line: out.lines.len(), x0: pad, x1: pad + w, target: Target::Link(url) });
+    }
+    out.lines.push(Line::from(vec![
+        Span::raw(" ".repeat(pad)),
+        Span::styled(text, style.add_modifier(Modifier::ITALIC)),
+    ]));
+}
+
+fn activity_text(a: &Activity, o: &Opts) -> (String, Option<String>) {
+    let name = |mri: &str| -> String {
+        if mri == o.me {
+            "you".into()
+        } else {
+            o.names.get(mri).unwrap_or("someone").to_string()
+        }
+    };
+    let list = |v: Vec<String>| -> String {
+        match v.len() {
+            0 => "someone".into(),
+            1 => v[0].clone(),
+            n => format!("{} and {}", v[..n - 1].join(", "), v[n - 1]),
+        }
+    };
+    let names = |mris: &[String]| list(mris.iter().map(|m| name(m)).collect());
+    let guests = |who: &[(String, String)]| {
+        list(who.iter().map(|(id, n)| if n.is_empty() { name(id) } else { n.clone() }).collect())
+    };
+    let text = match a {
+        Activity::Added { by, who } => format!("{} added {}", name(by), names(who)),
+        Activity::Removed { by, who } if who.len() == 1 && &who[0] == by => format!("{} left", name(by)),
+        Activity::Removed { by, who } => format!("{} removed {}", name(by), names(who)),
+        Activity::Joined { who } => format!("{} joined", guests(who)),
+        Activity::Left { who } => format!("{} left", guests(who)),
+        Activity::Topic { by, topic } => format!("{} renamed the chat to “{topic}”", name(by)),
+        Activity::Picture { by } => format!("{} changed the picture", name(by)),
+        Activity::Pinned { by, pinned } => {
+            format!("{} {} a message", name(by), if *pinned { "pinned" } else { "unpinned" })
+        }
+        Activity::App { by, name: app } => format!("{} added the app {app}", name(by)),
+        Activity::MeetingSettings { by } => format!("{} changed the meeting settings", name(by)),
+        Activity::CallStarted { by } => format!("📞 {} started a call", name(by)),
+        Activity::CallMissed { by } => format!("📞 missed call from {}", name(by)),
+        Activity::CallEnded { secs, people } => {
+            let mut t = "📞 call ended".to_string();
+            if let Some(s) = secs.filter(|s| *s > 0) {
+                t.push_str(&match (s / 3600, s % 3600 / 60, s % 60) {
+                    (0, 0, s) => format!(" · {s}s"),
+                    (0, m, _) => format!(" · {m} min"),
+                    (h, m, _) => format!(" · {h}h {m:02}min"),
+                });
+            }
+            if let Some(n) = people.filter(|n| *n > 1) {
+                t.push_str(&format!(" · {n} people"));
+            }
+            t
+        }
+        Activity::Recording { title, url } => {
+            let t = match title {
+                Some(t) => format!("🎥 recording: {t}"),
+                None => "🎥 recording available".into(),
+            };
+            return (t, url.clone());
+        }
+        Activity::Transcript => "📝 transcript available".into(),
+    };
+    (text, None)
 }
 
 #[cfg(test)]

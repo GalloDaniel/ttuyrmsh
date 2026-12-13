@@ -1,5 +1,6 @@
 //! ttuyrmsh-core: the UI-agnostic part of ttuyrmsh (auth, chat service, models).
 
+pub mod activity;
 pub mod auth;
 pub mod browser;
 pub mod chatsvc;

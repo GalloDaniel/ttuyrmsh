@@ -56,6 +56,8 @@ inventory` (30 chats, 5327 messages, 2026-12-13): 10 messages had empty
 content and no `deletetime`, all 10 with files, and were hidden. Also
 hidden by the type filter: `RichText/Media_Card` (bot cards),
 `Event/Call`, call recordings and transcripts, and `ThreadActivity/*`.
+**Fixed:** file-only messages and bot cards are bubbles now, and the
+events are quiet lines between them (`crates/ttuyrmsh-core/src/activity.rs`).
 
 ## Message JSON: what we read and what we ignore
 
@@ -85,12 +87,17 @@ to be confirmed with `inventory`):
 
 0. **Measure and inventory**
    - `--stats` (or a debug footer) reading RSS from `/proc/self/status`;
-     record a baseline and set the RAM budget.
+     record a baseline and set the RAM budget. **Baseline (2026-12-13):
+     15.5 MB RSS** in normal TUI use, 18 MB at the highest seen (WSL,
+     release build). **RAM budget: 20 MB**; a feature that pushes past it
+     has to make its case.
+     Done: `--stats` shows RSS and its peak in the status line.
    - `ttuyrmsh inventory`: walk the last N messages of recent chats and
      count each `messagetype` and each `properties` key with its value type,
      plus one example per shape with values replaced by their type. No
      message text, names or links, so the output is safe to share.
    - Review the `is_chat()` / `is_deleted()` filter with what it shows.
+     Done: see "Known issue" above.
    - Check whether the Teams media service offers reduced versions of
      images (thumbnails), for the preview experiment.
 1. **Sync foundations**
@@ -133,11 +140,15 @@ to be confirmed with `inventory`):
        messages still need the coherence check above.
 3. **Received attachments and cheap wins**
    - Show files as a chip on the bubble (`📎 report.xlsx · 2.3 MB`).
+     Done without the size (the message does not carry it): a click opens
+     the share link in the signed-in browser window.
    - Download streamed to disk with a SharePoint token
      (`Session::token_for`), same rules as `media.rs`: the token only goes
      to Microsoft hosts. Opening in the browser is the fallback.
    - Whatever the inventory confirms: importance, missed calls, activity
-     lines, policy blocks, received mentions.
+     lines, policy blocks, received mentions. Done: activity lines (members,
+     topic, picture, pins, apps), calls started/ended/missed, recordings
+     (clickable) and transcripts; bot cards as text with their links.
    - Call history: the `48:calllogs` system conversation (hidden today as
      `ConversationKind::System`) plus `Event/Call` messages.
    - **Tables drawn as tables.** Today each row is a line with cells split

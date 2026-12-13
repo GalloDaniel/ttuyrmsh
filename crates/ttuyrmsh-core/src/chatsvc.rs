@@ -166,9 +166,13 @@ impl Message {
         self.properties["emotions"] = Value::Array(list);
     }
 
+    /// Deleted: `deletetime` set, or nothing left to show (no text, no
+    /// files; a message that is only a file has empty content).
     pub fn is_deleted(&self) -> bool {
         self.properties.get("deletetime").is_some()
-            || self.content.as_deref().is_some_and(|c| c.trim().is_empty())
+            || (self.content.as_deref().is_none_or(|c| c.trim().is_empty())
+                && !self.is_card()
+                && self.files().is_empty())
     }
 
     /// Plain chat text (as opposed to thread events, typing signals, call logs...).
@@ -176,7 +180,7 @@ impl Message {
         !self.is_deleted()
             && matches!(
             self.messagetype.as_deref(),
-            Some("Text") | Some("RichText") | Some("RichText/Html")
+            Some("Text") | Some("RichText") | Some("RichText/Html") | Some("RichText/Media_Card")
         )
     }
 }

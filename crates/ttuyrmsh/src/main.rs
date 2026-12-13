@@ -224,7 +224,7 @@ async fn chats(http: &Client, all: bool, limit: usize) -> Result<()> {
             .as_ref()
             .filter(|m| m.is_chat())
             .map(|m| {
-                let text = html::preview(m.content.as_deref().unwrap_or(""));
+                let text = m.preview();
                 let who = if m.sender_mri() == Some(s.me.as_str()) {
                     Some("you".to_string())
                 } else if c.kind() != ConversationKind::OneOnOne {
@@ -266,7 +266,16 @@ async fn read(http: &Client, chat: &str, limit: u32) -> Result<()> {
         } else {
             m.imdisplayname.clone().unwrap_or_else(|| "?".into())
         };
-        let body = html::to_plain(m.content.as_deref().unwrap_or(""));
+        let mut body = match m.card_html() {
+            Some(card) => html::to_plain(&card),
+            None => html::to_plain(m.content.as_deref().unwrap_or("")),
+        };
+        for f in m.files() {
+            if !body.is_empty() {
+                body.push('\n');
+            }
+            body.push_str(&format!("📎 {}", f.name));
+        }
         println!("[{}] {}: {}", short_time(m.time()), who, body);
     }
     Ok(())
@@ -334,7 +343,7 @@ async fn watch(http: &Client, interval: u64, since_minutes: u64, notify: bool) -
                         body
                     );
                     if notify && !mine {
-                        desktop_notify(&title, &who, &html::preview(message.content.as_deref().unwrap_or("")));
+                        desktop_notify(&title, &who, &message.preview());
                     }
                 }
             }

@@ -824,14 +824,16 @@ impl App {
         });
     }
 
-    /// Opens a link from a message. Teams links go to the ttuyrmsh browser
-    /// window, which is signed in (a default browser may loop on Teams'
+    /// Opens a link from a message. Teams and SharePoint/OneDrive links go
+    /// to the ttuyrmsh browser window, which is signed in (a default browser may loop on Teams'
     /// sign-in); anything else to the default browser.
     fn open_link(&mut self, url: String) {
         let lower = url.to_ascii_lowercase();
-        let teams = ["https://teams.microsoft.com/", "https://teams.cloud.microsoft/", "https://teams.live.com/"]
-            .iter()
-            .any(|p| lower.starts_with(p));
+        let host = url::Url::parse(&lower).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
+        let teams = lower.starts_with("https://")
+            && (["teams.microsoft.com", "teams.cloud.microsoft", "teams.live.com"].contains(&host.as_str())
+                // files: SharePoint and OneDrive need the signed-in window too
+                || host.ends_with(".sharepoint.com"));
         let opened_in_app = teams && matches!(browser::open_app(&url), Ok(true));
         if !opened_in_app {
             open_url(&url);
@@ -865,8 +867,10 @@ impl App {
                 }
                 match res {
                     Ok(page) => {
-                        let forwarded: Vec<String> =
+                        let mut forwarded: Vec<String> =
                             page.messages.iter().filter_map(Message::forwarded_from).collect();
+                        // people named by thread and call events
+                        forwarded.extend(page.messages.iter().filter_map(Message::activity).flat_map(|a| a.people()));
                         merge(self.history.entry(id.clone()).or_default(), page.messages);
                         // a refresh of the latest page must not forget how far
                         // back we already are
@@ -997,7 +1001,7 @@ impl App {
                 if self.notify {
                     let title = self.title(&conversation);
                     let who = message.imdisplayname.clone().unwrap_or_default();
-                    desktop_notify(&title, &who, &html::preview(message.content.as_deref().unwrap_or("")));
+                    desktop_notify(&title, &who, &message.preview());
                 }
             }
         }
@@ -1909,7 +1913,7 @@ impl App {
         let input_title = match &self.reply_to {
             Some(m) => {
                 let name = self.sender_name(m);
-                let quoted = html::preview(m.content.as_deref().unwrap_or(""));
+                let quoted = m.preview();
                 let room = input_width.saturating_sub(name.chars().count() + 30).max(10);
                 format!(" ↩ replying to {name}: {} · Esc cancels ", fit(&quoted, room).trim_end())
             }
@@ -1993,7 +1997,7 @@ impl App {
                 Span::styled(format!("{when} "), base.fg(Color::Rgb(150, 150, 150))),
             ]));
             let text = m
-                .map(|m| html::preview(m.content.as_deref().unwrap_or("")))
+                .map(|m| m.preview())
                 .unwrap_or_else(|| "(couldn't load this message)".into());
             let mut wrapped = crate::util::wrap(&text, width.saturating_sub(3));
             if wrapped.len() > 2 {
