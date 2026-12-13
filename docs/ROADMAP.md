@@ -121,7 +121,12 @@ to be confirmed with `inventory`):
      message, plus the link below it): a latest page that does not reach
      the cached messages, or a full sync page, starts a new chain.
      Binary 5.2 → 7.4 MB; TUI RSS about 16 MB opening and scrolling a
-     247-message chat from disk. Backfill not started.
+     247-message chat from disk. Backfill running (on by default,
+     `--no-backfill`, `ttuyrmsh backfill`). Disk: about 1.2 MB per 1000
+     messages (rowid tables; `WITHOUT ROWID` had tripled it). Possible
+     later: integer conversation keys, a shared compression dictionary.
+     The chat list is not paged yet: the backfill covers the conversations
+     the service lists (about 200) plus any the cache saw before.
    - `~/.local/share/ttuyrmsh/cache.db`, mode 0600, small page cache, no
      mmap.
    - Conversations, messages (raw compressed + compact columns), names,

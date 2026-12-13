@@ -14,7 +14,7 @@ use ttuyrmsh_core::chatsvc::{
 use ttuyrmsh_core::profiles::{fetch_short_profiles, ShortProfile};
 use ttuyrmsh_core::teams::{self, Folder, FolderKind, FolderSort, Presence};
 use ttuyrmsh_core::reactions::QUICK;
-use ttuyrmsh_core::cache::{Cache, Chain};
+use ttuyrmsh_core::cache::Cache;
 use ttuyrmsh_core::{browser, html, media};
 use ttuyrmsh_core::profiles::Names;
 use ttuyrmsh_core::reqwest::Client;
@@ -39,6 +39,12 @@ use crate::bubbles;
 use crate::util::{compact_time, copy_to_clipboard, desktop_notify, fit, kind_icon, message_time, open_url};
 
 const POLL: Duration = Duration::from_secs(5);
+/// backfill: between pages, after an error, and once everything is in
+const BACKFILL_PAUSE: Duration = Duration::from_secs(3);
+const BACKFILL_BACKOFF: Duration = Duration::from_secs(30);
+const BACKFILL_RECHECK: Duration = Duration::from_secs(10 * 60);
+/// the backfill waits until there was no input for this long (ms)
+const BACKFILL_IDLE_MS: u64 = 5000;
 /// cache key of the TUI's sync cursor
 const SYNC_CURSOR: &str = "tui_sync_cursor";
 /// how far back a start catches up on what arrived while closed
@@ -56,6 +62,8 @@ struct Backend {
     wake: Notify,
     /// the disk cache; `None` when it could not be opened (we run without)
     cache: Option<Arc<Cache>>,
+    /// last key or mouse event (ms): the backfill waits while you type
+    last_input_ms: std::sync::atomic::AtomicU64,
 }
 
 impl Backend {
@@ -78,6 +86,8 @@ enum Msg {
     /// the latest page did not reach what the cache had: drop what is shown
     /// below this id (it sits past a hole)
     HistoryGap(String, u64),
+    /// where the history backfill stands (`None`: last step failed)
+    Backfill(Option<ttuyrmsh_core::backfill::Progress>),
     Folders(Result<Vec<Folder>>),
     Info(String, Result<ConvInfo>),
     Saved(Result<(Vec<SavedRef>, HashMap<String, Message>)>),
@@ -206,6 +216,8 @@ struct App {
     mouse: bool,
     /// RSS in the status line (--stats)
     stats: bool,
+    /// history backfill progress, while it is not complete
+    backfill: Option<ttuyrmsh_core::backfill::Progress>,
     /// when this run started (ms): older new messages came from catch-up
     started_ms: u64,
     /// screen areas of the last frame
@@ -249,7 +261,7 @@ fn set_mouse(on: bool) {
     let _ = out.flush();
 }
 
-pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool) -> Result<()> {
+pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill: bool) -> Result<()> {
     let mut session = Session::load()?;
     session.ensure_fresh(&http).await?;
     let me = session.me.clone();
@@ -259,6 +271,7 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool) -> Result
         session: Mutex::new(session),
         wake: Notify::new(),
         cache: crate::open_cache(),
+        last_input_ms: std::sync::atomic::AtomicU64::new(0),
     });
     let (tx, mut rx) = mpsc::unbounded_channel();
 
@@ -270,6 +283,44 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool) -> Result
                 if tx.send(Msg::Input(ev)).is_err() {
                     break;
                 }
+            }
+        });
+    }
+
+    // History backfill, for local search: one page every few seconds,
+    // only while you are not typing, backing off when the service objects.
+    if let (true, Some(cache)) = (backfill, backend.cache.clone()) {
+        let backend = backend.clone();
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            use std::sync::atomic::Ordering;
+            use ttuyrmsh_core::backfill;
+            let now_ms = || chrono::Utc::now().timestamp_millis() as u64;
+            let _ = tx.send(Msg::Backfill(backfill::progress(&cache).ok()));
+            let mut backoff = BACKFILL_BACKOFF;
+            loop {
+                if now_ms().saturating_sub(backend.last_input_ms.load(Ordering::Relaxed)) < BACKFILL_IDLE_MS {
+                    tokio::time::sleep(BACKFILL_PAUSE).await;
+                    continue;
+                }
+                let res = async { backfill::step(&backend.client().await?, &cache).await }.await;
+                let delay = match &res {
+                    Ok(p) if p.complete() => BACKFILL_RECHECK,
+                    Ok(_) => {
+                        backoff = BACKFILL_BACKOFF;
+                        BACKFILL_PAUSE
+                    }
+                    Err(e) if backfill::is_throttle(e) => {
+                        let d = backoff;
+                        backoff = (backoff * 2).min(BACKFILL_RECHECK);
+                        d
+                    }
+                    Err(_) => BACKFILL_BACKOFF,
+                };
+                if tx.send(Msg::Backfill(res.ok())).is_err() {
+                    break;
+                }
+                tokio::time::sleep(delay).await;
             }
         });
     }
@@ -339,6 +390,7 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool) -> Result
         quit: false,
         mouse,
         stats,
+        backfill: None,
         started_ms: chrono::Utc::now().timestamp_millis() as u64,
         list_area: Rect::default(),
         chat_area: Rect::default(),
@@ -515,14 +567,7 @@ impl App {
         }
         let (b, tx, id) = (self.backend.clone(), self.tx.clone(), id.to_string());
         tokio::spawn(async move {
-            let res = async { b.client().await?.older_page(&link).await }.await;
-            // the chain grows down when this page continues it
-            if let (Some(cache), Ok(page)) = (&b.cache, &res) {
-                if cache.chain(&id).ok().flatten().is_some_and(|c| c.link.as_deref() == Some(link.as_str())) {
-                    let floor = page.messages.first().map_or(0, |m| m.sort_key().0);
-                    let _ = cache.set_chain(&id, &Chain { floor, link: page.older.clone() });
-                }
-            }
+            let res = async { b.client().await?.older_page_tracked(&id, &link).await }.await;
             let _ = tx.send(Msg::History(id, res, true));
         });
     }
@@ -575,22 +620,13 @@ impl App {
         }
         let (b, tx, id) = (self.backend.clone(), self.tx.clone(), id.to_string());
         tokio::spawn(async move {
-            let before = b.cache.as_ref().and_then(|c| c.newest_id(&id).ok().flatten());
-            let res = async { b.client().await?.latest_page(&id, HISTORY_PAGE).await }.await;
-            if let (Some(cache), Ok(page)) = (&b.cache, &res) {
-                // does the cache run without a hole into this page?
-                let oldest = page.messages.first().map(|m| m.sort_key().0);
-                let touches = match (before, oldest) {
-                    (Some(newest), Some(oldest)) => oldest <= newest,
-                    _ => true,
-                };
-                let chain = cache.chain(&id).ok().flatten();
-                if chain.is_none() || !touches {
-                    let floor = oldest.unwrap_or(0);
-                    let _ = cache.set_chain(&id, &Chain { floor, link: page.older.clone() });
+            let res = async { b.client().await?.latest_page_tracked(&id, HISTORY_PAGE).await }.await;
+            let res = res.map(|(page, restarted)| {
+                if let Some(floor) = restarted {
                     let _ = tx.send(Msg::HistoryGap(id.clone(), floor));
                 }
-            }
+                page
+            });
             let _ = tx.send(Msg::History(id, res, false));
         });
     }
@@ -987,6 +1023,11 @@ impl App {
                 self.resolve_names();
             }
             Msg::Convs(Err(e)) => self.status = format!("could not load chats: {e:#}"),
+            Msg::Backfill(p) => {
+                if p.is_some() {
+                    self.backfill = p;
+                }
+            }
             Msg::HistoryGap(id, floor) => {
                 if let Some(h) = self.history.get_mut(&id) {
                     // local echoes (no server id yet) stay
@@ -1182,6 +1223,9 @@ impl App {
     // ---------- keys ----------
 
     fn on_input(&mut self, ev: CtEvent) {
+        self.backend
+            .last_input_ms
+            .store(chrono::Utc::now().timestamp_millis() as u64, std::sync::atomic::Ordering::Relaxed);
         match ev {
             CtEvent::Key(k) if k.kind == KeyEventKind::Press => self.on_key(k),
             CtEvent::Mouse(m) => self.on_mouse(m),
@@ -2412,13 +2456,22 @@ impl App {
             (hints.to_string(), Style::new().fg(Color::DarkGray))
         };
         f.render_widget(Paragraph::new(format!(" {text}")).style(style), area);
+        // right side: history backfill progress, then memory (--stats)
+        let mut right = area.right();
         if self.stats {
             if let Some((rss, peak)) = crate::util::rss_kib() {
                 let s = format!(" RSS {} · peak {} ", crate::util::mib(rss), crate::util::mib(peak));
-                let w = (width_of(&s) as u16).min(area.width);
-                let r = Rect::new(area.right() - w, area.y, w, 1);
+                let w = (width_of(&s) as u16).min(right - area.x);
+                right -= w;
+                let r = Rect::new(right, area.y, w, 1);
                 f.render_widget(Paragraph::new(s).style(Style::new().fg(Color::Black).bg(Color::Rgb(150, 150, 150))), r);
             }
+        }
+        if let Some(p) = self.backfill.filter(|p| !p.complete()) {
+            let s = format!(" history {}% ", p.percent());
+            let w = (width_of(&s) as u16).min(right - area.x);
+            right -= w;
+            f.render_widget(Paragraph::new(s).style(Style::new().fg(Color::DarkGray)), Rect::new(right, area.y, w, 1));
         }
     }
 }

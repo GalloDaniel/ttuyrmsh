@@ -2,6 +2,7 @@
 
 pub mod activity;
 pub mod auth;
+pub mod backfill;
 pub mod browser;
 pub mod cache;
 pub mod chatsvc;

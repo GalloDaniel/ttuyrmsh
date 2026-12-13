@@ -54,9 +54,11 @@ CREATE TABLE IF NOT EXISTS messages (
     version INTEGER NOT NULL,
     sender  TEXT,
     type    TEXT,
-    raw     BLOB NOT NULL,
-    PRIMARY KEY (conv, id)
-) WITHOUT ROWID;
+    raw     BLOB NOT NULL
+);
+-- rowid tables: WITHOUT ROWID keeps the blobs in the key's b-tree, which
+-- tripled the file size
+CREATE UNIQUE INDEX IF NOT EXISTS messages_key ON messages (conv, id);
 CREATE TABLE IF NOT EXISTS chains (
     conv  TEXT PRIMARY KEY,
     floor INTEGER NOT NULL,
@@ -66,10 +68,14 @@ CREATE TABLE IF NOT EXISTS message_versions (
     conv    TEXT NOT NULL,
     id      INTEGER NOT NULL,
     version INTEGER NOT NULL,
-    raw     BLOB NOT NULL,
-    PRIMARY KEY (conv, id, version)
-) WITHOUT ROWID;
+    raw     BLOB NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS message_versions_key ON message_versions (conv, id, version);
 ";
+
+/// Bumped when the tables change. The cache is a copy: an older layout is
+/// dropped and filled again.
+const SCHEMA_VERSION: i32 = 2;
 
 /// Where the cache lives: `$XDG_DATA_HOME/ttuyrmsh/cache.db`.
 pub fn default_path() -> Result<PathBuf> {
@@ -143,7 +149,16 @@ impl Cache {
              PRAGMA mmap_size = 0;
              PRAGMA busy_timeout = 2000;",
         )?;
-        conn.execute_batch(SCHEMA)?;
+        let version: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version != SCHEMA_VERSION {
+            conn.execute_batch(
+                "DROP TABLE IF EXISTS meta; DROP TABLE IF EXISTS conversations;
+                 DROP TABLE IF EXISTS chains; DROP TABLE IF EXISTS messages;
+                 DROP TABLE IF EXISTS message_versions;",
+            )?;
+            conn.execute_batch(SCHEMA)?;
+            conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}; VACUUM;"))?;
+        }
         Ok(Self { conn: Mutex::new(conn) })
     }
 
@@ -164,7 +179,8 @@ impl Cache {
                 "INSERT OR IGNORE INTO message_versions (conv, id, version, raw) VALUES (?1, ?2, ?3, ?4)",
             )?;
             let mut put = tx.prepare_cached(
-                "INSERT OR REPLACE INTO messages (conv, id, version, sender, type, raw) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO messages (conv, id, version, sender, type, raw) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT (conv, id) DO UPDATE SET version = ?3, sender = ?4, type = ?5, raw = ?6",
             )?;
             for raw in raws {
                 let (Some(conv), Some(id)) = (raw["conversationid"].as_str(), ms(&raw["id"])) else {

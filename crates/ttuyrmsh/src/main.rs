@@ -37,6 +37,10 @@ struct Cli {
     /// Show memory use (RSS and its peak) in the TUI's status line
     #[arg(long)]
     stats: bool,
+
+    /// Don't download chat history in the background (for local search)
+    #[arg(long)]
+    no_backfill: bool,
     /// Without a command, ttuyrmsh opens the terminal UI
     #[command(subcommand)]
     cmd: Option<Cmd>,
@@ -85,6 +89,8 @@ enum Cmd {
     },
     /// Join a meeting chat's meeting, or open any chat in Teams web
     Open { chat: String },
+    /// Download every chat's history into the cache, at the TUI's gentle pace (resumable; Ctrl+C to stop)
+    Backfill,
     /// Count message types and fields in recent chats (no text, names or links: safe to share)
     Inventory {
         /// How many recent chats to look at
@@ -110,7 +116,7 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     let http = http_client();
     let Some(cmd) = cli.cmd else {
-        return tui::run(http, !cli.no_notify, !cli.no_mouse, cli.stats).await;
+        return tui::run(http, !cli.no_notify, !cli.no_mouse, cli.stats, !cli.no_backfill).await;
     };
     match cmd {
         Cmd::Login { tenant, manual } => login(&http, &tenant, manual).await,
@@ -135,6 +141,7 @@ async fn main() -> Result<()> {
         } => watch(&http, interval, since_minutes, notify).await,
         Cmd::Open { chat } => open(&http, &chat).await,
         Cmd::Send { chat, text } => send(&http, &chat, &text.join(" ")).await,
+        Cmd::Backfill => backfill(&http).await,
         Cmd::Inventory { chats, limit, json } => inventory::run(&http, chats, limit, json).await,
     }
 }
@@ -157,6 +164,37 @@ fn client_for(http: &Client, s: &Session) -> ChatClient {
     match open_cache() {
         Some(c) => client.with_cache(c),
         None => client,
+    }
+}
+
+/// `ttuyrmsh backfill`: the TUI's background backfill, in the foreground.
+async fn backfill(http: &Client) -> Result<()> {
+    use ttuyrmsh_core::backfill;
+    let cache = open_cache().ok_or_else(|| anyhow!("no disk cache to fill"))?;
+    let mut s = load(http).await?;
+    // the chat list first: the backfill works from the cached one
+    client_for(http, &s).conversations().await?;
+    let mut backoff = Duration::from_secs(30);
+    loop {
+        s.ensure_fresh(http).await?;
+        let client = ChatClient::new(http.clone(), &s).with_cache(cache.clone());
+        match backfill::step(&client, &cache).await {
+            Ok(p) => {
+                eprint!("\rhistory {}% ({}/{} chats complete)", p.percent(), p.done, p.total);
+                if p.complete() {
+                    eprintln!();
+                    return Ok(());
+                }
+                backoff = Duration::from_secs(30);
+                tokio::time::sleep(Duration::from_secs(3)).await;
+            }
+            Err(e) if backfill::is_throttle(&e) => {
+                eprintln!("\nthe service asks to slow down; waiting {}s", backoff.as_secs());
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(Duration::from_secs(600));
+            }
+            Err(e) => return Err(e),
+        }
     }
 }
 

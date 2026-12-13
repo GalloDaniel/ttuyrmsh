@@ -457,6 +457,42 @@ impl ChatClient {
         Ok(v["messages"].as_array().cloned().unwrap_or_default())
     }
 
+    /// The latest page, keeping the cache's chain for `conv_id` honest
+    /// (see `cache::Chain`). Also returns the new floor when the chain
+    /// started over at this page: anything shown below it sits past a hole.
+    pub async fn latest_page_tracked(&self, conv_id: &str, page_size: u32) -> Result<(Page, Option<u64>)> {
+        let before = self.cache.as_ref().and_then(|c| c.newest_id(conv_id).ok().flatten());
+        let page = self.latest_page(conv_id, page_size).await?;
+        let mut restarted = None;
+        if let Some(cache) = &self.cache {
+            let oldest = page.messages.first().map(|m| m.sort_key().0);
+            // does the cache run into this page without a hole?
+            let touches = match (before, oldest) {
+                (Some(newest), Some(oldest)) => oldest <= newest,
+                _ => true,
+            };
+            if !touches || cache.chain(conv_id).ok().flatten().is_none() {
+                let floor = oldest.unwrap_or(0);
+                let _ = cache.set_chain(conv_id, &crate::cache::Chain { floor, link: page.older.clone() });
+                restarted = Some(floor);
+            }
+        }
+        Ok((page, restarted))
+    }
+
+    /// The page behind `link`; when it continues the cache's chain for
+    /// `conv_id`, the chain grows down to it.
+    pub async fn older_page_tracked(&self, conv_id: &str, link: &str) -> Result<Page> {
+        let page = self.older_page(link).await?;
+        if let Some(cache) = &self.cache {
+            if cache.chain(conv_id).ok().flatten().is_some_and(|c| c.link.as_deref() == Some(link)) {
+                let floor = page.messages.first().map_or(0, |m| m.sort_key().0);
+                let _ = cache.set_chain(conv_id, &crate::cache::Chain { floor, link: page.older.clone() });
+            }
+        }
+        Ok(page)
+    }
+
     /// The page behind a `Page::older` link.
     pub async fn older_page(&self, link: &str) -> Result<Page> {
         // the link is absolute; follow it only on our own chat service
