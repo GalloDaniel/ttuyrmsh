@@ -31,7 +31,7 @@ pub struct Opts<'a> {
     pub group: bool,
     /// no half-block padding rows
     pub compact: bool,
-    /// ids of saved messages (marked 🔖)
+    /// ids of saved messages (their save button reads "unsave")
     pub saved: &'a std::collections::HashSet<String>,
 }
 
@@ -87,6 +87,14 @@ const DIM: Color = Color::Rgb(150, 150, 150);
 const MARKER: Color = Color::Cyan;
 /// action bar buttons
 const BUTTON_BG: Color = Color::Rgb(52, 56, 66);
+/// a button (action bar, header): gray box, the key in the accent, the label
+pub const BUTTON: Style = Style::new().bg(BUTTON_BG);
+pub const BUTTON_KEY: Style = BUTTON.fg(MARKER).add_modifier(Modifier::BOLD);
+pub const BUTTON_LABEL: Style = BUTTON.fg(Color::Rgb(200, 200, 200));
+/// the saved-message star
+pub const SAVED_FG: Color = Color::Rgb(235, 130, 190);
+/// ❤ where the terminal draws it as text (see tui::strip_vs16)
+const HEART_FG: Color = Color::Rgb(235, 70, 80);
 const LINK_FG: Color = Color::Rgb(135, 175, 255);
 const CODE_FG: Color = Color::Rgb(240, 180, 140);
 const MENTION_FG: Color = Color::Rgb(180, 160, 255);
@@ -429,12 +437,6 @@ fn message_rows(m: &Message, o: &Opts, bg: Color, accent: Color, max_inner: usiz
             last.width += 9;
         }
     }
-    if m.id.as_ref().is_some_and(|id| o.saved.contains(id)) {
-        if let Some(last) = rows.last_mut() {
-            last.spans.push(Span::styled(" 🔖", Style::new().bg(bg)));
-            last.width += 3;
-        }
-    }
     if state == Some("failed") {
         rows.push(Row::new(
             vec![Span::styled("(not sent)", Style::new().fg(Color::LightRed).bg(bg))],
@@ -466,7 +468,8 @@ fn message_rows(m: &Message, o: &Opts, bg: Color, accent: Color, max_inner: usiz
                 Style::new().bg(lift(bg)).fg(Color::Rgb(225, 225, 225))
             };
             spans.push(Span::styled(" ", style));
-            spans.push(Span::styled(emoji, style));
+            let style_e = if emoji.starts_with('❤') { style.fg(HEART_FG) } else { style };
+            spans.push(Span::styled(emoji, style_e));
             spans.push(Span::styled(count, style));
         }
         rows.push(Row { spans, width, hits, ..Row::default() });
@@ -531,9 +534,7 @@ fn draw_bubble(
 /// What you can do with the selected message, shown under its bubble as a
 /// row of buttons; each is clickable as a whole.
 fn action_bar(out: &mut Rendered, msg: &str, mine: bool, o: &Opts) {
-    let button = Style::new().bg(BUTTON_BG);
-    let key = button.fg(MARKER).add_modifier(Modifier::BOLD);
-    let label = button.fg(Color::Rgb(200, 200, 200));
+    let (button, key, label) = (BUTTON, BUTTON_KEY, BUTTON_LABEL);
     let mut items: Vec<(Vec<Span<'static>>, Target)> = vec![
         (vec![Span::styled("r", key), Span::styled(" reply", label)], Target::Reply(msg.into())),
         (vec![Span::styled("f", key), Span::styled(" forward", label)], Target::Forward(msg.into())),
@@ -541,14 +542,18 @@ fn action_bar(out: &mut Rendered, msg: &str, mine: bool, o: &Opts) {
         (
             vec![
                 Span::styled("s", key),
-                Span::styled(if o.saved.contains(msg) { " 🔖 saved" } else { " save" }, label),
+                Span::styled(if o.saved.contains(msg) { " unsave" } else { " save" }, label),
             ],
             Target::Save(msg.into()),
         ),
     ];
     for (i, (react, emoji)) in QUICK.iter().enumerate() {
         items.push((
-            vec![Span::styled((i + 1).to_string(), key), Span::styled(format!(" {emoji}"), label)],
+            vec![
+                Span::styled((i + 1).to_string(), key),
+                Span::styled(" ", label),
+                Span::styled(emoji.to_string(), if emoji.starts_with('❤') { label.fg(HEART_FG) } else { label }),
+            ],
             Target::React { msg: msg.into(), key: react.to_string() },
         ));
     }

@@ -76,6 +76,8 @@ enum Msg {
     Names(Names),
     Status(String),
     ReloadSaved,
+    /// saving / un-saving this message id failed: drop the local change
+    SaveFailed(String),
 }
 
 type Tx = mpsc::UnboundedSender<Msg>;
@@ -172,6 +174,11 @@ struct App {
     saved_sel: usize,
     /// screen rows of the saved cards: (y0, y1, index)
     saved_hits: Vec<(u16, u16, usize)>,
+    /// saves / un-saves the server's list may not show yet: message id ->
+    /// (saved?, its card when saved, when). They win over a stale reload.
+    saved_pending: HashMap<String, (bool, Option<SavedRef>, std::time::Instant)>,
+    /// a reload was asked for while one was running: run another after it
+    saved_reload: bool,
     /// link to the page before the oldest loaded one; `None` inside = start reached
     older: HashMap<String, Option<String>>,
     loading_older: HashSet<String>,
@@ -317,6 +324,8 @@ pub async fn run(http: Client, notify: bool, mouse: bool) -> Result<()> {
         saved_loading: false,
         saved_sel: 0,
         saved_hits: Vec::new(),
+        saved_pending: HashMap::new(),
+        saved_reload: false,
         older: HashMap::new(),
         loading_older: HashSet::new(),
         drawn: (String::new(), 0),
@@ -408,6 +417,8 @@ impl App {
     /// Saved messages: the list, then each message (the ones not known yet).
     fn load_saved(&mut self) {
         if self.saved_loading {
+            // that load may have started before the last save: fetch again after it
+            self.saved_reload = true;
             return;
         }
         self.saved_loading = true;
@@ -896,13 +907,20 @@ impl App {
                 match res {
                     Ok((refs, msgs)) => {
                         self.saved_ids = refs.iter().map(|r| r.message_id.clone()).collect();
-                        self.saved_msgs.extend(msgs);
-                        self.saved_msgs.retain(|id, _| self.saved_ids.contains(id));
                         self.saved = refs;
-                        self.saved_sel = self.saved_sel.min(self.saved.len().saturating_sub(1));
+                        self.saved_msgs.extend(msgs);
+                        self.apply_saved_pending();
+                        self.saved_msgs.retain(|id, _| self.saved_ids.contains(id));
                     }
                     Err(e) => self.status = format!("could not load saved messages: {e:#}"),
                 }
+                if std::mem::take(&mut self.saved_reload) {
+                    self.load_saved();
+                }
+            }
+            Msg::SaveFailed(id) => {
+                self.saved_pending.remove(&id);
+                self.load_saved();
             }
             Msg::Synced(Ok(events)) => {
                 self.on_events(events);
@@ -1698,8 +1716,8 @@ impl App {
                         let count = if self.saved.is_empty() { String::new() } else { self.saved.len().to_string() };
                         return ListItem::new(Line::from(vec![
                             Span::raw("  "),
-                            Span::styled("🔖 Saved", Style::new().fg(Color::Rgb(235, 130, 190))),
-                            Span::styled(format!("{count:>w$}", w = inner.saturating_sub(10)), dim),
+                            Span::styled("★ Saved", Style::new().fg(bubbles::SAVED_FG)),
+                            Span::styled(format!("{count:>w$}", w = inner.saturating_sub(9)), dim),
                         ]));
                     }
                     ListRow::Header(n) => {
@@ -1919,7 +1937,7 @@ impl App {
         let block = Block::bordered()
             .title(Line::from(vec![
                 Span::raw(" "),
-                Span::styled("🔖 Saved", Style::new().fg(Color::Rgb(235, 130, 190)).add_modifier(Modifier::BOLD)),
+                Span::styled("★ Saved", Style::new().fg(bubbles::SAVED_FG).add_modifier(Modifier::BOLD)),
                 Span::raw(" "),
             ]))
             .border_style(self.border(focused));
@@ -1934,7 +1952,7 @@ impl App {
             let text = if self.saved_loading {
                 "  loading…"
             } else {
-                "  Nothing saved. Select a message in a chat and press s (or click 🔖 save)."
+                "  Nothing saved. Select a message in a chat and press s (or click ★ save)."
             };
             f.render_widget(Paragraph::new(text).style(dim), inner);
             return;
@@ -2035,10 +2053,29 @@ impl App {
 
     fn unsave_card(&mut self, n: usize) {
         let Some(r) = self.saved.get(n).cloned() else { return };
-        self.saved.remove(n);
-        self.saved_ids.remove(&r.message_id);
-        self.saved_sel = self.saved_sel.min(self.saved.len().saturating_sub(1));
+        self.saved_pending.insert(r.message_id.clone(), (false, None, std::time::Instant::now()));
+        self.apply_saved_pending();
         self.set_saved_remote(r.conversation, r.message_id, false);
+    }
+
+    /// Lays the saves and un-saves the server doesn't show yet over the
+    /// list, so the star, the cards and the count follow at once. Entries
+    /// leave once the server agrees, or after a minute.
+    fn apply_saved_pending(&mut self) {
+        let ids = &self.saved_ids;
+        self.saved_pending.retain(|id, (save, _, at)| ids.contains(id) != *save && at.elapsed() < Duration::from_secs(60));
+        for (id, (save, card, _)) in &self.saved_pending {
+            if *save {
+                self.saved_ids.insert(id.clone());
+                if let Some(card) = card.clone().filter(|_| !self.saved.iter().any(|r| &r.message_id == id)) {
+                    self.saved.insert(0, card);
+                }
+            } else {
+                self.saved_ids.remove(id);
+                self.saved.retain(|r| &r.message_id != id);
+            }
+        }
+        self.saved_sel = self.saved_sel.min(self.saved.len().saturating_sub(1));
     }
 
     /// The selected chat message: save it, or un-save it.
@@ -2049,13 +2086,18 @@ impl App {
             return;
         };
         let save = !self.saved_ids.contains(&id);
+        let card = save.then(|| SavedRef {
+            conversation: conv.clone(),
+            message_id: id.clone(),
+            topic: self.convs.iter().find(|c| c.id == conv).and_then(|c| c.topic()).map(str::to_string),
+            saved_ms: chrono::Utc::now().timestamp_millis().max(0) as u64,
+        });
         if save {
-            self.saved_ids.insert(id.clone());
-        } else {
-            self.saved_ids.remove(&id);
-            self.saved.retain(|r| r.message_id != id);
+            self.saved_msgs.insert(id.clone(), m.clone());
         }
-        self.status = if save { "saved 🔖".into() } else { "removed from saved".into() };
+        self.saved_pending.insert(id.clone(), (save, card, std::time::Instant::now()));
+        self.apply_saved_pending();
+        self.status = if save { "saved ★".into() } else { "removed from saved".into() };
         self.set_saved_remote(conv, id, save);
     }
 
@@ -2065,8 +2107,12 @@ impl App {
             let res = async { b.client().await?.set_saved(&conv, &id, save).await }.await;
             if let Err(e) = res {
                 let _ = tx.send(Msg::Status(format!("save failed: {e:#}")));
+                let _ = tx.send(Msg::SaveFailed(id));
+                return;
             }
-            // the saved list changed on the server: fetch it again
+            // the saved list changed on the server: fetch it again, once it
+            // had a moment to show the change
+            tokio::time::sleep(Duration::from_millis(1500)).await;
             let _ = tx.send(Msg::ReloadSaved);
         });
     }
@@ -2119,7 +2165,7 @@ impl App {
             ConversationKind::Meeting => {
                 let m = info.and_then(|i| i.thread.meeting.as_ref());
                 let subject = m.and_then(|m| m.subject.clone()).unwrap_or_else(|| title.to_string());
-                let button = " ▶ Join (o) ";
+                let button = " o join ";
                 let room = width.saturating_sub(width_of(button) + 6);
                 let subject = fit(&subject, room).trim_end().to_string();
                 let used = 4 + width_of(&subject);
@@ -2129,7 +2175,9 @@ impl App {
                     Span::styled(" 📅 ", dim),
                     Span::styled(subject, bold),
                     Span::raw(" ".repeat(gap)),
-                    Span::styled(button, Style::new().bg(Color::Rgb(70, 70, 140)).fg(Color::White).add_modifier(Modifier::BOLD)),
+                    Span::styled(" ", bubbles::BUTTON),
+                    Span::styled("o", bubbles::BUTTON_KEY),
+                    Span::styled(" join ", bubbles::BUTTON_LABEL),
                 ];
                 let mut parts: Vec<String> = Vec::new();
                 if let Some(m) = m {
@@ -2242,12 +2290,56 @@ fn narrow_vs16() -> bool {
     })
 }
 
+/// Windows Terminal (behind WSL's ConPTY) measures emoji written with
+/// U+FE0F as two columns, like ratatui, yet still leaves holes after them
+/// and loses the next emoji on the row. Without the U+FE0F the same
+/// characters are one column everywhere: draw them that way there.
+/// Override: TTUYRMSH_STRIP_VS16=0/1.
+fn strip_vs16() -> bool {
+    static STRIP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *STRIP.get_or_init(|| match std::env::var("TTUYRMSH_STRIP_VS16").as_deref() {
+        Ok("1") => true,
+        Ok("0") => false,
+        _ => !narrow_vs16() && std::env::var_os("WT_SESSION").is_some(),
+    })
+}
+
+/// Drops U+FE0F from the cells that have it, when that makes them one
+/// column wide, and paints the column they no longer cover.
+fn strip_emoji_vs16(buf: &mut ratatui::buffer::Buffer) {
+    use unicode_width::UnicodeWidthStr;
+    let area = buf.area;
+    for y in area.top()..area.bottom() {
+        let mut x = area.left();
+        while x < area.right() {
+            let cell = &buf[(x, y)];
+            let width = cell.symbol().width().max(1) as u16;
+            if width > 1 && cell.symbol().contains('\u{fe0f}') {
+                let bare: String = cell.symbol().chars().filter(|&c| c != '\u{fe0f}').collect();
+                if bare.width() == 1 {
+                    let (fg, bg) = (cell.fg, cell.bg);
+                    buf[(x, y)].set_symbol(&bare);
+                    for k in 1..width {
+                        if x + k < area.right() {
+                            buf[(x + k, y)].set_symbol(" ").set_fg(fg).set_bg(bg);
+                        }
+                    }
+                }
+            }
+            x += width;
+        }
+    }
+}
+
 /// On narrow-VS16 terminals the emoji glyph overflows into the next column,
 /// which ratatui reserved but never paints (it only resends it when its
 /// character changes), leaving a hole in bubbles and chips. Tell ratatui the
 /// emoji is 1 column wide and give the next column the emoji's colors: it is
 /// then sent as an ordinary cell, with the background.
 fn paint_emoji_trailing_cells(buf: &mut ratatui::buffer::Buffer) {
+    if strip_vs16() {
+        return strip_emoji_vs16(buf);
+    }
     if !narrow_vs16() {
         return;
     }
