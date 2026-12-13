@@ -136,6 +136,16 @@ to be confirmed with `inventory`):
      lines, policy blocks, received mentions.
    - Call history: the `48:calllogs` system conversation (hidden today as
      `ConversationKind::System`) plus `Event/Call` messages.
+   - **Tables drawn as tables.** Today each row is a line with cells split
+     by `│`, so columns do not line up. Compute column widths, draw
+     borders, fit the bubble width (wrap or cut cells that do not fit).
+   - **GitHub Flavored Markdown as the rule for sending.** Same syntax as
+     GitHub: tables, strikethrough, fenced code with a language, autolinks,
+     nested lists, headings, task lists. What Teams cannot show degrades
+     plainly (a task list becomes a list with ☐/☑). Consider replacing the
+     hand-written `html::from_markdown` with `pulldown-cmark` (GFM
+     extensions built in) and use GFM spec examples as tests. Sending
+     tables comes with it.
 4. **Edit and delete own messages**, shown both ways through the new
    events.
    - **Edit history with a diff.** On a selected message, a key shows its
@@ -144,9 +154,13 @@ to be confirmed with `inventory`):
      "message deleted" and open the same history.
 5. **Sending attachments**
    - **Toolbar above the message box**, like Teams': formatting (bold,
-     italic, code, list, quote, link), attach, and later AI help and
-     scheduled send. Clickable, each button with its shortcut; icons only
-     on narrow terminals.
+     italic, code, list, quote, link, insert table), attach, and later AI
+     help and scheduled send. Clickable, each button with its shortcut;
+     icons only on narrow terminals.
+   - **Message box tabs**: Write · Preview, later · Claude (the talkback,
+     step 11). Preview shows the message exactly as its bubble will look,
+     reusing the same Markdown → HTML → bubble path used for sending and
+     receiving. Switching tabs never sends anything.
    - Images first (Teams media service, the `amsreferences` field).
    - Then files: upload to the user's OneDrive ("Microsoft Teams Chat
      Files"), grant access to the chat members, send the reference. Large
@@ -221,8 +235,8 @@ to be confirmed with `inventory`):
       goes to the crew, not the speakers). Typical case: a question in a
       chat that needs checking the read replica and the code before
       answering, or deciding whether a fix is needed.
-      - The message box gets a second mode, toggled by a key and a
-        toolbar button: "→ Ana" (Teams) or "→ Claude (only you see
+      - The talkback is a tab of the message box (step 5), next to Write
+        and Preview: "→ Ana" (Teams) or "→ Claude (only you see
         this)". The two modes must never be confused: different border
         color and label, and Enter in Claude mode never sends to Teams.
       - Claude's lines and the user's talkback lines appear inside the
