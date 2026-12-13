@@ -14,7 +14,7 @@ use ttuyrmsh_core::chatsvc::{
 use ttuyrmsh_core::profiles::{fetch_short_profiles, ShortProfile};
 use ttuyrmsh_core::teams::{self, Folder, FolderKind, FolderSort, Presence};
 use ttuyrmsh_core::reactions::QUICK;
-use ttuyrmsh_core::cache::Cache;
+use ttuyrmsh_core::cache::{Cache, Chain};
 use ttuyrmsh_core::{browser, html, media};
 use ttuyrmsh_core::profiles::Names;
 use ttuyrmsh_core::reqwest::Client;
@@ -75,6 +75,9 @@ enum Msg {
     Convs(Result<Vec<Conversation>>),
     /// a page of history; `true` for an older page (scrolling up)
     History(String, Result<Page>, bool),
+    /// the latest page did not reach what the cache had: drop what is shown
+    /// below this id (it sits past a hole)
+    HistoryGap(String, u64),
     Folders(Result<Vec<Folder>>),
     Info(String, Result<ConvInfo>),
     Saved(Result<(Vec<SavedRef>, HashMap<String, Message>)>),
@@ -488,6 +491,24 @@ impl App {
 
     /// The page before the oldest loaded one (scrolling up).
     fn load_older(&mut self, id: &str) {
+        // the disk first, down to where it has no holes
+        if let (Some(cache), Some(oldest)) = (self.backend.cache.clone(), self.oldest_loaded(id)) {
+            if let Some(chain) = cache.chain(id).ok().flatten().filter(|c| oldest > c.floor) {
+                let page: Vec<Message> = cache
+                    .messages_before(id, Some(oldest), HISTORY_PAGE)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|m| m.sort_key().0 >= chain.floor)
+                    .collect();
+                if !page.is_empty() {
+                    self.remember_people(&page);
+                    merge(self.history.entry(id.to_string()).or_default(), page);
+                    self.older.insert(id.to_string(), chain.link);
+                    self.try_jump();
+                    return;
+                }
+            }
+        }
         let Some(Some(link)) = self.older.get(id).cloned() else { return };
         if !self.loading_older.insert(id.to_string()) {
             return;
@@ -495,6 +516,13 @@ impl App {
         let (b, tx, id) = (self.backend.clone(), self.tx.clone(), id.to_string());
         tokio::spawn(async move {
             let res = async { b.client().await?.older_page(&link).await }.await;
+            // the chain grows down when this page continues it
+            if let (Some(cache), Ok(page)) = (&b.cache, &res) {
+                if cache.chain(&id).ok().flatten().is_some_and(|c| c.link.as_deref() == Some(link.as_str())) {
+                    let floor = page.messages.first().map_or(0, |m| m.sort_key().0);
+                    let _ = cache.set_chain(&id, &Chain { floor, link: page.older.clone() });
+                }
+            }
             let _ = tx.send(Msg::History(id, res, true));
         });
     }
@@ -527,7 +555,7 @@ impl App {
             return;
         }
         match self.older.get(&conv) {
-            Some(Some(_)) if tries < 40 => {
+            _ if self.has_older(&conv) && tries < 40 => {
                 if !self.loading_older.contains(&conv) {
                     self.jump_to = Some((conv.clone(), mid, tries + 1));
                     self.load_older(&conv);
@@ -547,7 +575,22 @@ impl App {
         }
         let (b, tx, id) = (self.backend.clone(), self.tx.clone(), id.to_string());
         tokio::spawn(async move {
+            let before = b.cache.as_ref().and_then(|c| c.newest_id(&id).ok().flatten());
             let res = async { b.client().await?.latest_page(&id, HISTORY_PAGE).await }.await;
+            if let (Some(cache), Ok(page)) = (&b.cache, &res) {
+                // does the cache run without a hole into this page?
+                let oldest = page.messages.first().map(|m| m.sort_key().0);
+                let touches = match (before, oldest) {
+                    (Some(newest), Some(oldest)) => oldest <= newest,
+                    _ => true,
+                };
+                let chain = cache.chain(&id).ok().flatten();
+                if chain.is_none() || !touches {
+                    let floor = oldest.unwrap_or(0);
+                    let _ = cache.set_chain(&id, &Chain { floor, link: page.older.clone() });
+                    let _ = tx.send(Msg::HistoryGap(id.clone(), floor));
+                }
+            }
             let _ = tx.send(Msg::History(id, res, false));
         });
     }
@@ -800,9 +843,58 @@ impl App {
                 self.mark_read(&id, &m);
             }
         }
+        if let Some(cache) = self.backend.cache.clone() {
+            // memory holds the open conversation only; the rest is on disk
+            self.history.retain(|k, _| *k == id);
+            self.older.retain(|k, _| *k == id);
+            if !self.history.contains_key(&id) {
+                if let Some(chain) = cache.chain(&id).ok().flatten() {
+                    let disk: Vec<Message> = cache
+                        .messages_before(&id, None, HISTORY_PAGE)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|m| m.sort_key().0 >= chain.floor)
+                        .collect();
+                    if !disk.is_empty() {
+                        self.remember_people(&disk);
+                        self.history.insert(id.clone(), disk);
+                        self.older.insert(id.clone(), chain.link);
+                    }
+                }
+                // the newest page from the service either way
+                self.load_history(&id);
+                return;
+            }
+        }
         if !self.history.contains_key(&id) {
             self.load_history(&id);
         }
+    }
+
+    /// Names to look up for forwarded messages and thread/call events.
+    fn remember_people(&mut self, msgs: &[Message]) {
+        let mut people: Vec<String> = msgs.iter().filter_map(Message::forwarded_from).collect();
+        people.extend(msgs.iter().filter_map(Message::activity).flat_map(|a| a.people()));
+        if !people.is_empty() {
+            self.resolve_mris(people);
+        }
+    }
+
+    /// Oldest message id shown for `id`.
+    fn oldest_loaded(&self, id: &str) -> Option<u64> {
+        self.history.get(id)?.iter().filter_map(|m| m.id.as_deref()?.parse::<u64>().ok()).min()
+    }
+
+    /// Whether there is history above what is shown: on disk, or at the service.
+    fn has_older(&self, id: &str) -> bool {
+        let on_disk = self
+            .backend
+            .cache
+            .as_ref()
+            .and_then(|c| c.chain(id).ok().flatten())
+            .zip(self.oldest_loaded(id))
+            .is_some_and(|(chain, oldest)| oldest > chain.floor);
+        on_disk || matches!(self.older.get(id), Some(Some(_)))
     }
 
     /// Meetings: fetch the official join link, then open it. Other chats:
@@ -895,11 +987,22 @@ impl App {
                 self.resolve_names();
             }
             Msg::Convs(Err(e)) => self.status = format!("could not load chats: {e:#}"),
+            Msg::HistoryGap(id, floor) => {
+                if let Some(h) = self.history.get_mut(&id) {
+                    // local echoes (no server id yet) stay
+                    h.retain(|m| m.id.as_deref().and_then(|i| i.parse::<u64>().ok()).is_none_or(|i| i >= floor));
+                }
+                self.older.remove(&id);
+            }
             Msg::History(id, res, older) => {
                 if older {
                     self.loading_older.remove(&id);
                 } else {
                     self.loading.remove(&id);
+                }
+                // a conversation closed meanwhile: its page is on disk already
+                if self.backend.cache.is_some() && self.open.as_deref() != Some(id.as_str()) {
+                    return;
                 }
                 match res {
                     Ok(page) => {

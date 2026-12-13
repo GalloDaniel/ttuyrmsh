@@ -588,6 +588,13 @@ impl ChatClient {
         );
         let mut v = self.get_json(&path).await?;
         let mut msgs = self.take_messages(&mut v)?;
+        // a full page: there may be more since `since_ms` than we got, so
+        // the cache can no longer vouch for this conversation having no holes
+        if msgs.len() >= page_size as usize {
+            if let Some(c) = &self.cache {
+                let _ = c.break_chain(conv_id);
+            }
+        }
         msgs.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
         Ok(msgs)
     }

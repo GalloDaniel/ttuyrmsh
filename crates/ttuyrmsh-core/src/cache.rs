@@ -27,6 +27,17 @@ pub struct Cache {
     conn: Mutex<Connection>,
 }
 
+/// How much of a conversation the cache holds without holes: every message
+/// from `floor` to the newest one stored. Below it, `link` is the service's
+/// link to the page before; `None` once the start of the conversation was
+/// reached. Messages stored below `floor` sit past a hole: not shown until
+/// paging from the service reaches them again.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Chain {
+    pub floor: u64,
+    pub link: Option<String>,
+}
+
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
@@ -46,6 +57,11 @@ CREATE TABLE IF NOT EXISTS messages (
     raw     BLOB NOT NULL,
     PRIMARY KEY (conv, id)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS chains (
+    conv  TEXT PRIMARY KEY,
+    floor INTEGER NOT NULL,
+    link  TEXT
+);
 CREATE TABLE IF NOT EXISTS message_versions (
     conv    TEXT NOT NULL,
     id      INTEGER NOT NULL,
@@ -238,6 +254,37 @@ impl Cache {
         Ok(out)
     }
 
+    /// Id of the newest stored message of `conv`.
+    pub fn newest_id(&self, conv: &str) -> Result<Option<u64>> {
+        let id: Option<i64> =
+            self.conn().query_row("SELECT max(id) FROM messages WHERE conv = ?1", [conv], |r| r.get(0))?;
+        Ok(id.map(|i| i as u64))
+    }
+
+    pub fn chain(&self, conv: &str) -> Result<Option<Chain>> {
+        Ok(self
+            .conn()
+            .query_row("SELECT floor, link FROM chains WHERE conv = ?1", [conv], |r| {
+                Ok(Chain { floor: r.get::<_, i64>(0)? as u64, link: r.get(1)? })
+            })
+            .optional()?)
+    }
+
+    pub fn set_chain(&self, conv: &str, chain: &Chain) -> Result<()> {
+        self.conn().execute(
+            "INSERT OR REPLACE INTO chains (conv, floor, link) VALUES (?1, ?2, ?3)",
+            params![conv, chain.floor as i64, chain.link],
+        )?;
+        Ok(())
+    }
+
+    /// Forget that `conv` is complete down to some point (a hole may have
+    /// opened above it); the next latest page starts a new chain.
+    pub fn break_chain(&self, conv: &str) -> Result<()> {
+        self.conn().execute("DELETE FROM chains WHERE conv = ?1", [conv])?;
+        Ok(())
+    }
+
     pub fn meta(&self, key: &str) -> Result<Option<String>> {
         Ok(self
             .conn()
@@ -323,6 +370,20 @@ mod tests {
         let m = &c.messages_before("a", None, 1).unwrap()[0];
         assert_eq!(m.properties["somethingNew"]["kept"], true);
         assert!(packed_len(&r) < r.to_string().len());
+    }
+
+    #[test]
+    fn chains() {
+        let c = Cache::in_memory().unwrap();
+        assert_eq!(c.chain("a").unwrap(), None);
+        assert_eq!(c.newest_id("a").unwrap(), None);
+        c.put_messages(&[raw("a", 7, 7, "x"), raw("a", 9, 9, "y")]).unwrap();
+        assert_eq!(c.newest_id("a").unwrap(), Some(9));
+        let ch = Chain { floor: 7, link: Some("https://x/older".into()) };
+        c.set_chain("a", &ch).unwrap();
+        assert_eq!(c.chain("a").unwrap(), Some(ch));
+        c.break_chain("a").unwrap();
+        assert_eq!(c.chain("a").unwrap(), None);
     }
 
     #[test]

@@ -114,6 +114,14 @@ to be confirmed with `inventory`):
      conversation went from every 3 ticks to every 12, as a safety net.
    - Compact message struct, designed from the inventory.
 2. **Disk cache (SQLite)**
+   - Status (2026-12-13): write-through, chat list and conversations from
+     disk first, paging from disk then the service, closed conversations
+     out of RAM, sync cursor kept between runs. Holes are tracked per
+     conversation as a "chain" (complete from `floor` to the newest
+     message, plus the link below it): a latest page that does not reach
+     the cached messages, or a full sync page, starts a new chain.
+     Binary 5.2 → 7.4 MB; TUI RSS about 16 MB opening and scrolling a
+     247-message chat from disk. Backfill not started.
    - `~/.local/share/ttuyrmsh/cache.db`, mode 0600, small page cache, no
      mmap.
    - Conversations, messages (raw compressed + compact columns), names,
