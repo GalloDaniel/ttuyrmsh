@@ -26,7 +26,7 @@ use ratatui::crossterm::event::{
 };
 use ratatui::crossterm::execute;
 use ratatui::buffer::CellDiffOption;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph};
@@ -2006,7 +2006,13 @@ impl App {
             Some(h) => bubbles::render(h, &opts),
             None => bubbles::Rendered {
                 lines: if self.loading.contains(&id) {
-                    vec![Line::styled("loading…", Style::new().fg(Color::DarkGray))]
+                    // in the middle of the pane: lines sit at the bottom, so
+                    // blank ones below push it up to half the height
+                    let text = "loading…";
+                    let pad = width.saturating_sub(width_of(text)) / 2;
+                    let mut l = vec![Line::styled(format!("{}{text}", " ".repeat(pad)), Style::new().fg(Color::DarkGray))];
+                    l.extend(std::iter::repeat_n(Line::from(""), height.saturating_sub(1) / 2));
+                    l
                 } else {
                     Vec::new()
                 },
@@ -2124,12 +2130,13 @@ impl App {
         let width = inner.width as usize;
         let dim = Style::new().fg(Color::Rgb(150, 150, 150));
         if self.saved.is_empty() {
-            let text = if self.saved_loading {
-                "  loading…"
+            if self.saved_loading {
+                let middle = Rect::new(inner.x, inner.y + inner.height / 2, inner.width, 1.min(inner.height));
+                f.render_widget(Paragraph::new("loading…").style(dim).alignment(Alignment::Center), middle);
             } else {
-                "  Nothing saved. Select a message in a chat and press s (or click ★ save)."
-            };
-            f.render_widget(Paragraph::new(text).style(dim), inner);
+                let text = "  Nothing saved. Select a message in a chat and press s (or click ★ save).";
+                f.render_widget(Paragraph::new(text).style(dim), inner);
+            }
             return;
         }
         const CARD: usize = 4;

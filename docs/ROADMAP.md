@@ -335,7 +335,8 @@ to be confirmed with `inventory`):
   `strip` (8.9 → 5.2 MB). `panic = "abort"` left out: a panic in a
   spawned task would take the whole TUI down.
 - ~~README "Scope" still lists reactions as out~~ done.
-- `Cargo.toml` `repository` is still the `<you>` placeholder.
+- ~~`Cargo.toml` `repository` placeholder~~: removed, `authors` set; add
+  `repository` once the project has a public URL.
 
 ## Out for now
 

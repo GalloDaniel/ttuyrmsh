@@ -2,6 +2,7 @@
 name = "ttuyrmsh"
 description = "Minimal Microsoft Teams chat client (unofficial)"
 version.workspace = true
+authors.workspace = true
 edition.workspace = true
 license.workspace = true
 
