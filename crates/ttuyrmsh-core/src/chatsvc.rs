@@ -668,13 +668,48 @@ impl ChatClient {
 
     /// Sends an HTML message. `client_message_id` (see `new_client_message_id`)
     /// comes back on the server copy, which lets a UI match its local echo.
+    /// Replaces the text of one of your messages (Teams shows "edited").
+    pub async fn edit(&self, conv_id: &str, message_id: &str, html: &str, display_name: &str) -> Result<()> {
+        let body = json!({
+            "content": html,
+            "messagetype": "RichText/Html",
+            "contenttype": "text",
+            "amsreferences": [],
+            "imdisplayname": display_name,
+            "properties": { "importance": "", "subject": "" },
+        });
+        let path = format!("/v1/users/ME/conversations/{}/messages/{}", encode(conv_id), encode(message_id));
+        let resp = self.req(reqwest::Method::PUT, &path).json(&body).send().await?;
+        let status = resp.status();
+        if !status.is_success() {
+            bail!("edit: HTTP {status}: {}", resp.text().await.unwrap_or_default());
+        }
+        Ok(())
+    }
+
+    /// Deletes one of your messages (Teams shows "This message has been
+    /// deleted"; the cache keeps what it said).
+    pub async fn delete(&self, conv_id: &str, message_id: &str) -> Result<()> {
+        let path = format!(
+            "/v1/users/ME/conversations/{}/messages/{}?behavior=softDelete",
+            encode(conv_id),
+            encode(message_id)
+        );
+        let resp = self.req(reqwest::Method::DELETE, &path).send().await?;
+        let status = resp.status();
+        if !status.is_success() {
+            bail!("delete: HTTP {status}: {}", resp.text().await.unwrap_or_default());
+        }
+        Ok(())
+    }
+
     pub async fn send_html(
         &self,
         conv_id: &str,
         html: &str,
         display_name: &str,
         client_message_id: &str,
-    ) -> Result<()> {
+    ) -> Result<Option<String>> {
         let props = json!({ "importance": "", "subject": "" });
         self.send_with_properties(conv_id, html, display_name, client_message_id, props)
             .await
@@ -687,7 +722,7 @@ impl ChatClient {
         display_name: &str,
         client_message_id: &str,
         properties: Value,
-    ) -> Result<()> {
+    ) -> Result<Option<String>> {
         let body = json!({
             "content": html,
             "messagetype": "RichText/Html",
@@ -707,7 +742,9 @@ impl ChatClient {
         if !status.is_success() {
             bail!("send: HTTP {status}: {}", resp.text().await.unwrap_or_default());
         }
-        Ok(())
+        // the new message's id is its arrival time
+        let v: Value = resp.json().await.unwrap_or_default();
+        Ok(v.get("OriginalArrivalTime").and_then(Value::as_u64).map(|t| t.to_string()))
     }
 
     /// Forwards `message` to `target_id`.
@@ -723,7 +760,7 @@ impl ChatClient {
         message: &Message,
         display_name: &str,
         client_message_id: &str,
-    ) -> Result<()> {
+    ) -> Result<Option<String>> {
         let props = json!({ "forwardTemplateId": "basic_forward_message_template" });
         let content = format!(
             r#"<blockquote itemtype="http://schema.skype.com/Forward">{}</blockquote>"#,

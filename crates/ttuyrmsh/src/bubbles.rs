@@ -54,6 +54,9 @@ pub enum Target {
     Copy(String),
     /// save / un-save (Teams' bookmark)
     Save(String),
+    /// edit / delete one of your own messages
+    Edit(String),
+    Delete(String),
     /// toggle reaction `key` on message `msg`
     React { msg: String, key: String },
     /// a link in a message
@@ -689,6 +692,10 @@ fn under_bubble(out: &mut Rendered, m: &Message, left: usize, selected: bool, bg
         push(vec![Span::styled("y", key_st), Span::styled(" copy", label)], Target::Copy(msg.clone()));
         let save = if o.saved.contains(&msg) { " unsave" } else { " save" };
         push(vec![Span::styled("s", key_st), Span::styled(save, label)], Target::Save(msg.clone()));
+        if is_own(m, o.me) {
+            push(vec![Span::styled("e", key_st), Span::styled(" edit", label)], Target::Edit(msg.clone()));
+            push(vec![Span::styled("d", key_st), Span::styled(" delete", label)], Target::Delete(msg.clone()));
+        }
         for (i, (react, emoji)) in QUICK.iter().enumerate() {
             push(
                 vec![
@@ -727,6 +734,15 @@ fn under_bubble(out: &mut Rendered, m: &Message, left: usize, selected: bool, bg
         spans.extend(item);
     }
     out.lines.push(Line::from(spans));
+}
+
+/// One of your messages that is on the server and can still change.
+pub fn is_own(m: &Message, me: &str) -> bool {
+    m.sender_mri() == Some(me)
+        && m.is_chat()
+        && !m.is_deleted()
+        && m.properties.get("ttuyrmsh").is_none()
+        && m.id.as_deref().is_some_and(|id| id.parse::<u64>().is_ok())
 }
 
 /// Renders the conversation: lines, the selected message's range and
@@ -952,6 +968,26 @@ mod tests {
         eprintln!("rendered {total} messages");
         let worst: Vec<String> = wide.into_iter().take(6).map(|(_, s)| s).collect();
         assert!(worst.is_empty(), "lines wider than the pane, widest first:\n{}", worst.join("\n"));
+    }
+
+    #[test]
+    fn own_messages() {
+        let msg = |from: &str, id: &str, props: serde_json::Value| -> Message {
+            serde_json::from_value(serde_json::json!({
+                "id": id,
+                "messagetype": "RichText/Html",
+                "content": "<p>oi</p>",
+                "from": format!("https://x/v1/users/ME/contacts/{from}"),
+                "properties": props,
+            }))
+            .unwrap()
+        };
+        let me = "8:orgid:me";
+        assert!(is_own(&msg(me, "1700000000000", serde_json::json!({})), me));
+        assert!(!is_own(&msg("8:orgid:other", "1700000000000", serde_json::json!({})), me));
+        // not on the server yet, or gone
+        assert!(!is_own(&msg(me, "1700000000000", serde_json::json!({ "ttuyrmsh": "pending" })), me));
+        assert!(!is_own(&msg(me, "1700000000000", serde_json::json!({ "deletetime": "1" })), me));
     }
 
     #[test]

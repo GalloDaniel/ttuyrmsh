@@ -102,6 +102,8 @@ enum Msg {
     ReloadSaved,
     /// saving / un-saving this message id failed: drop the local change
     SaveFailed(String),
+    /// editing or deleting failed: the message as it was, and why
+    ChangeFailed { conv: String, old: Box<Message>, error: String },
 }
 
 type Tx = mpsc::UnboundedSender<Msg>;
@@ -172,6 +174,10 @@ struct App {
     /// key (see `msg_key`) of the selected message in Focus::Messages
     selected_msg: Option<String>,
     reply_to: Option<Message>,
+    /// one of your messages being edited in the input box
+    editing: Option<Message>,
+    /// key of the message `d` was pressed on once: a second `d` deletes it
+    delete_armed: Option<String>,
     /// (source conversation id, message) waiting for a target chat
     forwarding: Option<(String, Message)>,
     ticks: u64,
@@ -384,6 +390,8 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         last_edit: Edit::None,
         selected_msg: None,
         reply_to: None,
+        editing: None,
+        delete_armed: None,
         forwarding: None,
         ticks: 0,
         compact: false,
@@ -679,6 +687,9 @@ impl App {
         if text.is_empty() {
             return;
         }
+        if let Some(old) = self.editing.take() {
+            return self.send_edit(conv, old, &text);
+        }
         let html = match self.reply_to.take() {
             Some(m) => {
                 let name = self.sender_name(&m);
@@ -707,18 +718,97 @@ impl App {
             properties: json!({ "ttuyrmsh": "pending" }),
         };
         merge(self.history.entry(conv.clone()).or_default(), vec![echo]);
+        self.clear_input();
+
+        let (b, tx, name) = (self.backend.clone(), self.tx.clone(), self.display_name.clone());
+        tokio::spawn(async move {
+            let result = async { b.client().await?.send_html(&conv, &html, &name, &cmid).await.map(drop) }.await;
+            b.wake.notify_one();
+            let _ = tx.send(Msg::Sent { conv, cmid, result });
+        });
+    }
+
+    /// The edited text replaces the message's (a reply keeps its quote);
+    /// shown at once, put back if the server says no.
+    fn send_edit(&mut self, conv: String, old: Message, text: &str) {
+        let original = old.content.clone().unwrap_or_default();
+        let body = html::from_markdown(text);
+        let html = match html::reply_block(&original) {
+            Some(quote) => format!("{quote}{body}"),
+            None => body,
+        };
+        let Some(id) = old.id.clone() else { return };
+        let mut new = old.clone();
+        new.content = Some(html.clone());
+        if let Some(p) = new.properties.as_object_mut() {
+            p.insert("edittime".into(), json!(chrono::Utc::now().timestamp_millis().to_string()));
+        }
+        merge(self.history.entry(conv.clone()).or_default(), vec![new]);
+        self.clear_input();
+        let (b, tx, name) = (self.backend.clone(), self.tx.clone(), self.display_name.clone());
+        tokio::spawn(async move {
+            let res = async { b.client().await?.edit(&conv, &id, &html, &name).await }.await;
+            b.wake.notify_one();
+            if let Err(e) = res {
+                let _ = tx.send(Msg::ChangeFailed { conv, old: Box::new(old), error: format!("not edited: {e:#}") });
+            }
+        });
+    }
+
+    fn clear_input(&mut self) {
         self.input.clear();
         self.cursor = 0;
         self.scroll = 0;
         self.undo.clear();
         self.redo.clear();
         self.last_edit = Edit::None;
+    }
 
-        let (b, tx, name) = (self.backend.clone(), self.tx.clone(), self.display_name.clone());
+    /// `e` on one of your messages: its text in the input box, to change.
+    fn edit_selected(&mut self) {
+        let Some(m) = self.selected_message().filter(|m| bubbles::is_own(m, &self.me)) else {
+            self.status = "only your own messages can be edited".into();
+            return;
+        };
+        let content = m.content.as_deref().unwrap_or("");
+        let body = html::split_reply(content).map_or_else(|| content.to_string(), |(_, rest)| rest);
+        self.clear_input();
+        self.input = html::to_plain(&body).chars().collect();
+        self.cursor = self.input.len();
+        self.reply_to = None;
+        self.editing = Some(m);
+        self.selected_msg = None;
+        self.focus = Focus::Input;
+    }
+
+    /// `d` on one of your messages asks; `d` again deletes it.
+    fn delete_selected(&mut self) {
+        let (Some(conv), Some(m)) = (self.open.clone(), self.selected_message()) else { return };
+        if !bubbles::is_own(&m, &self.me) {
+            self.status = "only your own messages can be deleted".into();
+            return;
+        }
+        let key = bubbles::key(&m);
+        if self.delete_armed.as_ref() != Some(&key) {
+            self.delete_armed = Some(key);
+            self.status = "delete this message? d again to delete, any other key to keep it".into();
+            return;
+        }
+        self.delete_armed = None;
+        self.status = "deleted".into();
+        let Some(id) = m.id.clone() else { return };
+        let mut gone = m.clone();
+        if let Some(p) = gone.properties.as_object_mut() {
+            p.insert("deletetime".into(), json!(chrono::Utc::now().timestamp_millis().to_string()));
+        }
+        merge(self.history.entry(conv.clone()).or_default(), vec![gone]);
+        let (b, tx) = (self.backend.clone(), self.tx.clone());
         tokio::spawn(async move {
-            let result = async { b.client().await?.send_html(&conv, &html, &name, &cmid).await }.await;
+            let res = async { b.client().await?.delete(&conv, &id).await }.await;
             b.wake.notify_one();
-            let _ = tx.send(Msg::Sent { conv, cmid, result });
+            if let Err(e) = res {
+                let _ = tx.send(Msg::ChangeFailed { conv, old: Box::new(m), error: format!("not deleted: {e:#}") });
+            }
         });
     }
 
@@ -864,6 +954,9 @@ impl App {
         self.focus = Focus::Messages;
         self.selected_msg = None;
         self.reply_to = None;
+        if self.editing.take().is_some() {
+            self.clear_input();
+        }
         self.load_saved();
     }
 
@@ -873,6 +966,11 @@ impl App {
         self.scroll = 0;
         self.focus = Focus::Input;
         self.selected_msg = None;
+        self.delete_armed = None;
+        // an edit belongs to its chat: another chat drops it
+        if self.editing.take().is_some() {
+            self.clear_input();
+        }
         let stale = self.info.get(&id).is_none_or(|i| i.fetched.elapsed().as_secs() > 60);
         if stale {
             self.load_info(&id);
@@ -1151,6 +1249,12 @@ impl App {
                 }
             }
             Msg::Status(text) => self.status = text,
+            Msg::ChangeFailed { conv, old, error } => {
+                self.status = error;
+                if let Some(h) = self.history.get_mut(&conv) {
+                    merge(h, vec![*old]);
+                }
+            }
             Msg::Names(n) => {
                 self.names = n;
                 self.names_pending = false;
@@ -1455,6 +1559,10 @@ impl App {
         let alt = k.modifiers.contains(KeyModifiers::ALT);
         let shift = k.modifiers.contains(KeyModifiers::SHIFT);
         match k.code {
+            KeyCode::Esc if self.editing.is_some() => {
+                self.editing = None;
+                self.clear_input();
+            }
             KeyCode::Esc if self.reply_to.is_some() => self.reply_to = None,
             KeyCode::Esc | KeyCode::Tab | KeyCode::BackTab => self.focus = Focus::List,
             KeyCode::Up if self.input.is_empty() => self.select_last_message(),
@@ -1583,6 +1691,10 @@ impl App {
         if self.open.as_deref() == Some(SAVED_ID) {
             return self.key_saved(k);
         }
+        // a pending delete is kept only for the very next `d`
+        if k.code != KeyCode::Char('d') && self.delete_armed.take().is_some() {
+            self.status.clear();
+        }
         match k.code {
             KeyCode::Up | KeyCode::Char('k') => self.move_message_selection(-1),
             KeyCode::Down | KeyCode::Char('j') => self.move_message_selection(1),
@@ -1600,6 +1712,8 @@ impl App {
             KeyCode::Char('f') => self.start_forward(),
             KeyCode::Char('y') => self.copy_selected(),
             KeyCode::Char('s') => self.toggle_save(),
+            KeyCode::Char('e') => self.edit_selected(),
+            KeyCode::Char('d') => self.delete_selected(),
             KeyCode::Char('z') => self.compact = !self.compact,
             KeyCode::Char('o') => self.open_in_browser(),
             KeyCode::Char(c @ '1'..='6') => {
@@ -1721,7 +1835,7 @@ impl App {
         };
         use bubbles::Target as T;
         let msg = match &target {
-            T::Message(k) | T::Reply(k) | T::Forward(k) | T::Copy(k) | T::Save(k) => k.clone(),
+            T::Message(k) | T::Reply(k) | T::Forward(k) | T::Copy(k) | T::Save(k) | T::Edit(k) | T::Delete(k) => k.clone(),
             T::React { msg, .. } => msg.clone(),
             T::Link(url) => return self.open_link(url.clone()),
             T::Image(url) => return self.open_image(url.clone()),
@@ -1734,6 +1848,8 @@ impl App {
             T::Forward(_) => self.start_forward(),
             T::Copy(_) => self.copy_selected(),
             T::Save(_) => self.toggle_save(),
+            T::Edit(_) => self.edit_selected(),
+            T::Delete(_) => self.delete_selected(),
             T::React { key, .. } => self.toggle_reaction(&key),
             T::Link(_) | T::Image(_) => {}
         }
@@ -1825,7 +1941,7 @@ impl App {
             .await;
             b.wake.notify_one();
             let _ = tx.send(Msg::Status(match res {
-                Ok(()) => format!("forwarded to {target_title}"),
+                Ok(_) => format!("forwarded to {target_title}"),
                 Err(e) => format!("forward failed: {e:#}"),
             }));
         });
@@ -2143,6 +2259,7 @@ impl App {
             .map(|l| Line::from(l.clone()))
             .collect();
         let input_title = match &self.reply_to {
+            _ if self.editing.is_some() => " ✎ editing your message · Enter saves · Esc cancels ".to_string(),
             Some(m) => {
                 let name = self.sender_name(m);
                 let quoted = m.preview();
@@ -2460,6 +2577,7 @@ impl App {
                 }
                 Focus::List => "↑↓/jk move · Enter open · / filter · o meeting/web · r reload · z compact · q quit",
                 Focus::Filter => "type to filter · Enter open · Esc clear",
+                Focus::Input if self.editing.is_some() => "Enter save the edit · Alt+Enter newline · Esc cancel the edit",
                 Focus::Input if self.reply_to.is_some() => "Enter send reply · Alt+Enter newline · Esc cancel reply",
                 Focus::Input => "Enter send · Alt+Enter newline · **b** *i* ~~s~~ `code` ```block``` > - 1. · Ctrl+Z/Y undo · ↑ messages · Esc chats · F2 mouse",
                 Focus::Messages if self.open.as_deref() == Some(SAVED_ID) => {

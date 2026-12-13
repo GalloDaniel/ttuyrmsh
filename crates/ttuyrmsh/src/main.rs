@@ -103,12 +103,21 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Send a text message to a chat
+    /// Send a text message to a chat (prints the new message's id)
     Send {
         chat: String,
         #[arg(required = true, trailing_var_arg = true)]
         text: Vec<String>,
     },
+    /// Replace the text of one of your messages (id from `send` or `read`)
+    Edit {
+        chat: String,
+        message: String,
+        #[arg(required = true, trailing_var_arg = true)]
+        text: Vec<String>,
+    },
+    /// Delete one of your messages
+    Delete { chat: String, message: String },
 }
 
 #[tokio::main]
@@ -141,6 +150,8 @@ async fn main() -> Result<()> {
         } => watch(&http, interval, since_minutes, notify).await,
         Cmd::Open { chat } => open(&http, &chat).await,
         Cmd::Send { chat, text } => send(&http, &chat, &text.join(" ")).await,
+        Cmd::Edit { chat, message, text } => edit(&http, &chat, &message, &text.join(" ")).await,
+        Cmd::Delete { chat, message } => delete(&http, &chat, &message).await,
         Cmd::Backfill => backfill(&http).await,
         Cmd::Inventory { chats, limit, json } => inventory::run(&http, chats, limit, json).await,
     }
@@ -347,10 +358,32 @@ async fn send(http: &Client, chat: &str, text: &str) -> Result<()> {
     let s = load(http).await?;
     let id = resolve_chat(chat)?;
     let client = client_for(http, &s);
-    client
+    let sent = client
         .send_html(&id, &html::from_markdown(text), &s.display_name, &new_client_message_id())
         .await?;
-    println!("sent");
+    match sent {
+        Some(mid) => println!("sent (message {mid})"),
+        None => println!("sent"),
+    }
+    Ok(())
+}
+
+async fn edit(http: &Client, chat: &str, message: &str, text: &str) -> Result<()> {
+    if text.trim().is_empty() {
+        bail!("empty message: use `delete` to remove it");
+    }
+    let s = load(http).await?;
+    let id = resolve_chat(chat)?;
+    client_for(http, &s).edit(&id, message, &html::from_markdown(text), &s.display_name).await?;
+    println!("edited");
+    Ok(())
+}
+
+async fn delete(http: &Client, chat: &str, message: &str) -> Result<()> {
+    let s = load(http).await?;
+    let id = resolve_chat(chat)?;
+    client_for(http, &s).delete(&id, message).await?;
+    println!("deleted");
     Ok(())
 }
 

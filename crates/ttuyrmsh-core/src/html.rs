@@ -94,6 +94,17 @@ pub struct ReplyQuote {
     pub text: String,
 }
 
+/// The reply quote block of a message, as sent (`<blockquote …>…</blockquote>`).
+pub fn reply_block(html: &str) -> Option<&str> {
+    let start = html.find("<blockquote")?;
+    let open_end = start + html[start..].find('>')?;
+    if !html[start..open_end].contains("schema.skype.com/Reply") {
+        return None;
+    }
+    let close = open_end + html[open_end..].find("</blockquote>")? + "</blockquote>".len();
+    Some(&html[start..close])
+}
+
 /// Splits a reply into the quote block and the rest of the message HTML.
 /// Returns `None` for messages that don't start with a reply quote.
 pub fn split_reply(html: &str) -> Option<(ReplyQuote, String)> {
@@ -861,6 +872,14 @@ mod tests {
         assert_eq!(l.matches("<a ").count(), 1, "{l}");
         // fenced code keeps --- and > as typed
         assert_eq!(from_markdown("```\n> a\n---\n```"), "<pre><code>&gt; a\n---</code></pre>");
+    }
+
+    #[test]
+    fn reply_block_is_kept_whole() {
+        let quote = r#"<blockquote itemscope="" itemtype="http://schema.skype.com/Reply" itemid="1"><strong>Ana</strong><p itemprop="preview">oi</p></blockquote>"#;
+        let html = format!("{quote}<p>resposta</p>");
+        assert_eq!(reply_block(&html), Some(quote));
+        assert_eq!(reply_block("<blockquote><p>citação</p></blockquote>"), None);
     }
 
     #[test]

@@ -188,7 +188,10 @@ to be confirmed with `inventory`):
      its events, chat rules kept: line breaks, quotes end at the next
      plain line, `---` is always a rule). Binary +0.5 MB.
 4. **Edit and delete own messages**, shown both ways through the new
-   events.
+   events. Done: `e` puts the text in the input box (a reply keeps its
+   quote; formatting comes back as plain text), `d` twice deletes; both
+   show at once and are undone if the server refuses. Also
+   `ttuyrmsh edit/delete <chat> <id>`; `send` prints the new id.
    - **Edit history with a diff.** On a selected message, a key shows its
      versions with date and time and a word-level diff between them,
      computed on demand for that one message. Deleted messages show
