@@ -2,8 +2,10 @@
 //! in SQLite, so memory only needs what is on screen.
 //!
 //! - `~/.local/share/ttuyrmsh/cache.db`, mode 0600: it holds work chats.
-//! - Raw JSON, deflate-compressed: a field read later is a re-parse, not a
-//!   new download. A few columns (ids, version, sender, type) for queries.
+//! - Raw JSON, deflate-compressed with a fixed dictionary of the service's
+//!   field names: a field read later is a re-parse, not a new download. A
+//!   few columns (ids, version, sender, type) for queries; conversations
+//!   by number (`convs`), not by their long ids, in the big tables.
 //! - Every version the sync sees is kept: when a message changes, the
 //!   previous raw JSON moves to `message_versions` (edit history, deleted
 //!   content).
@@ -12,12 +14,12 @@
 //! Writes never break the app: callers ignore errors (worst case, data is
 //! fetched again).
 
-use std::io::Read;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use anyhow::{anyhow, Context, Result};
-use flate2::{read::DeflateDecoder, write::DeflateEncoder, Compression};
+use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 
@@ -25,6 +27,8 @@ use crate::chatsvc::{Conversation, Message};
 
 pub struct Cache {
     conn: Mutex<Connection>,
+    /// conversation id -> its number in `convs`, as looked up so far
+    nums: Mutex<HashMap<String, i64>>,
 }
 
 /// How much of a conversation the cache holds without holes: every message
@@ -48,8 +52,12 @@ CREATE TABLE IF NOT EXISTS conversations (
     last_ms INTEGER NOT NULL,
     raw     BLOB NOT NULL
 );
+CREATE TABLE IF NOT EXISTS convs (
+    n  INTEGER PRIMARY KEY,
+    id TEXT NOT NULL UNIQUE
+);
 CREATE TABLE IF NOT EXISTS messages (
-    conv    TEXT NOT NULL,
+    conv    INTEGER NOT NULL,
     id      INTEGER NOT NULL,
     version INTEGER NOT NULL,
     sender  TEXT,
@@ -65,7 +73,7 @@ CREATE TABLE IF NOT EXISTS chains (
     link  TEXT
 );
 CREATE TABLE IF NOT EXISTS message_versions (
-    conv    TEXT NOT NULL,
+    conv    INTEGER NOT NULL,
     id      INTEGER NOT NULL,
     version INTEGER NOT NULL,
     raw     BLOB NOT NULL
@@ -73,9 +81,33 @@ CREATE TABLE IF NOT EXISTS message_versions (
 CREATE UNIQUE INDEX IF NOT EXISTS message_versions_key ON message_versions (conv, id, version);
 ";
 
-/// Bumped when the tables change. The cache is a copy: an older layout is
-/// dropped and filled again.
-const SCHEMA_VERSION: i32 = 2;
+/// Bumped when the tables or `DICT` change. Version 2 is converted (it
+/// can hold hours of backfill); anything older is dropped and filled again.
+const SCHEMA_VERSION: i32 = 3;
+
+/// The deflate dictionary: what most stored JSON repeats (field names, the
+/// service's fixed values and markup), most common last. Made up from the
+/// field inventory, no message data. Changing it means a new
+/// `SCHEMA_VERSION` and a conversion.
+const DICT: &[u8] = concat!(
+    r#""conversationid":"19:"id":""#,
+    r#"<a href="https://"#,
+    r#"rel="noreferrer noopener" target="_blank" title="https://"#,
+    r#"<img itemtype="http://schema.skype.com/Emoji" "#,
+    r#"<span itemtype="http://schema.skype.com/Mention" itemscope="" itemid=""#,
+    r#"<blockquote itemscope="" itemtype="http://schema.skype.com/Reply" itemid=""#,
+    r#"itemprop="mri"itemprop="preview"<strong></strong><br><div></div><p></p>"#,
+    r#""annotationsSummary":{"emotions":{"like":1,"heart":1}}"languageStamp":"languages="#,
+    r#""formatVariant":"TEAMS""cards":"[]""mentions":"[]""links":"[]""files":"[]""deltaEmotions":["#,
+    r#""emotions":[{"key":"like","users":[{"mri":"8:orgid:","time":,"value":""properties":{"#,
+    r#""amsreferences":[],"imdisplayname":""clientmessageid":"T12:00:00.000Z""originalarrivaltime":"20"#,
+    r#""composetime":"20"sequenceId":"type":"Message","version":""#,
+    r#"@unq.gbl.spaces"fromDisplayNameInToken":""fromGivenNameInToken":""fromFamilyNameInToken":""#,
+    r#""from":"https://ng.msg.teams.microsoft.com/v1/users/ME/contacts/8:orgid:"#,
+    r#""conversationLink":"https://ng.msg.teams.microsoft.com/v1/users/ME/conversations/19:@thread.v2""#,
+    r#""messagetype":"Text","messagetype":"RichText/Html","contenttype":"text","content":"<p>"#,
+)
+.as_bytes();
 
 /// Where the cache lives: `$XDG_DATA_HOME/ttuyrmsh/cache.db`.
 pub fn default_path() -> Result<PathBuf> {
@@ -83,16 +115,48 @@ pub fn default_path() -> Result<PathBuf> {
 }
 
 fn pack(v: &Value) -> Vec<u8> {
-    let mut e = DeflateEncoder::new(Vec::new(), Compression::new(5));
-    // writing to a Vec cannot fail
-    let _ = serde_json::to_writer(&mut e, v);
-    e.finish().unwrap_or_default()
+    deflate(&serde_json::to_vec(v).unwrap_or_default(), Some(DICT))
 }
 
 fn unpack(b: &[u8]) -> Result<Vec<u8>> {
-    let mut out = Vec::new();
-    DeflateDecoder::new(b).read_to_end(&mut out)?;
-    Ok(out)
+    inflate(b, Some(DICT))
+}
+
+/// Raw deflate, with a preset dictionary or none.
+fn deflate(data: &[u8], dict: Option<&[u8]>) -> Vec<u8> {
+    let mut c = Compress::new(Compression::new(5), false);
+    if let Some(d) = dict {
+        // only fails on a stream already started
+        let _ = c.set_dictionary(d);
+    }
+    let mut out = Vec::with_capacity(data.len() / 2 + 64);
+    loop {
+        let used = c.total_in() as usize;
+        match c.compress_vec(&data[used..], &mut out, FlushCompress::Finish) {
+            Ok(Status::StreamEnd) | Err(_) => break,
+            Ok(_) => out.reserve(out.capacity().max(64)),
+        }
+    }
+    out
+}
+
+fn inflate(data: &[u8], dict: Option<&[u8]>) -> Result<Vec<u8>> {
+    let mut d = Decompress::new(false);
+    if let Some(dict) = dict {
+        d.set_dictionary(dict)?;
+    }
+    let mut out = Vec::with_capacity(data.len() * 3);
+    loop {
+        let used = d.total_in() as usize;
+        let before = (d.total_in(), d.total_out());
+        match d.decompress_vec(&data[used..], &mut out, FlushDecompress::Finish)? {
+            Status::StreamEnd => return Ok(out),
+            _ if out.len() < out.capacity() && before == (d.total_in(), d.total_out()) => {
+                anyhow::bail!("truncated cache entry")
+            }
+            _ => out.reserve(out.capacity().max(256)),
+        }
+    }
 }
 
 /// A time or id in ms, as SQLite stores integers (i64: ms fit for ages).
@@ -149,17 +213,38 @@ impl Cache {
              PRAGMA mmap_size = 0;
              PRAGMA busy_timeout = 2000;",
         )?;
+        let mut conn = conn;
         let version: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if version != SCHEMA_VERSION {
+        if version == 2 {
+            from_v2(&mut conn)?;
+        } else if version != SCHEMA_VERSION {
             conn.execute_batch(
                 "DROP TABLE IF EXISTS meta; DROP TABLE IF EXISTS conversations;
                  DROP TABLE IF EXISTS chains; DROP TABLE IF EXISTS messages;
-                 DROP TABLE IF EXISTS message_versions;",
+                 DROP TABLE IF EXISTS message_versions; DROP TABLE IF EXISTS convs;",
             )?;
             conn.execute_batch(SCHEMA)?;
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}; VACUUM;"))?;
         }
-        Ok(Self { conn: Mutex::new(conn) })
+        Ok(Self { conn: Mutex::new(conn), nums: Mutex::new(HashMap::new()) })
+    }
+
+    /// The number of conversation `id`: `None` when it has none yet and
+    /// `create` is false (then it has no messages either).
+    fn num(&self, conn: &Connection, id: &str, create: bool) -> Result<Option<i64>> {
+        let mut nums = self.nums.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = nums.get(id) {
+            return Ok(Some(*n));
+        }
+        if create {
+            conn.prepare_cached("INSERT OR IGNORE INTO convs (id) VALUES (?1)")?.execute([id])?;
+        }
+        let n: Option<i64> =
+            conn.prepare_cached("SELECT n FROM convs WHERE id = ?1")?.query_row([id], |r| r.get(0)).optional()?;
+        if let Some(n) = n {
+            nums.insert(id.to_string(), n);
+        }
+        Ok(n)
     }
 
     fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -183,9 +268,10 @@ impl Cache {
                  ON CONFLICT (conv, id) DO UPDATE SET version = ?3, sender = ?4, type = ?5, raw = ?6",
             )?;
             for raw in raws {
-                let (Some(conv), Some(id)) = (raw["conversationid"].as_str(), ms(&raw["id"])) else {
+                let (Some(conv_id), Some(id)) = (raw["conversationid"].as_str(), ms(&raw["id"])) else {
                     continue;
                 };
+                let Some(conv) = self.num(&tx, conv_id, true)? else { continue };
                 let version = ms(&raw["version"]).unwrap_or(id);
                 let old: Option<(i64, Vec<u8>)> =
                     get.query_row(params![conv, id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
@@ -238,6 +324,7 @@ impl Cache {
     /// when `None`), the newest ones; returned oldest first.
     pub fn messages_before(&self, conv: &str, before: Option<u64>, limit: u32) -> Result<Vec<Message>> {
         let conn = self.conn();
+        let Some(conv) = self.num(&conn, conv, false)? else { return Ok(Vec::new()) };
         let mut q = conn.prepare_cached(
             "SELECT raw FROM messages WHERE conv = ?1 AND id < ?2 ORDER BY id DESC LIMIT ?3",
         )?;
@@ -257,6 +344,7 @@ impl Cache {
     pub fn versions(&self, conv: &str, id: u64) -> Result<Vec<Message>> {
         let id = id as i64;
         let conn = self.conn();
+        let Some(conv) = self.num(&conn, conv, false)? else { return Ok(Vec::new()) };
         let mut q = conn.prepare_cached(
             "SELECT raw FROM message_versions WHERE conv = ?1 AND id = ?2 ORDER BY version",
         )?;
@@ -272,8 +360,9 @@ impl Cache {
 
     /// Id of the newest stored message of `conv`.
     pub fn newest_id(&self, conv: &str) -> Result<Option<u64>> {
-        let id: Option<i64> =
-            self.conn().query_row("SELECT max(id) FROM messages WHERE conv = ?1", [conv], |r| r.get(0))?;
+        let conn = self.conn();
+        let Some(conv) = self.num(&conn, conv, false)? else { return Ok(None) };
+        let id: Option<i64> = conn.query_row("SELECT max(id) FROM messages WHERE conv = ?1", [conv], |r| r.get(0))?;
         Ok(id.map(|i| i as u64))
     }
 
@@ -323,6 +412,62 @@ impl Cache {
         };
         Ok((n("conversations")?, n("messages")?, n("message_versions")?))
     }
+}
+
+/// Version 2 -> 3: conversations by number, blobs with the dictionary.
+/// One transaction; the file is compacted after.
+fn from_v2(conn: &mut Connection) -> Result<()> {
+    let tx = conn.transaction()?;
+    tx.execute_batch(
+        "CREATE TABLE convs (n INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE);
+         INSERT OR IGNORE INTO convs (id) SELECT DISTINCT conv FROM messages;
+         INSERT OR IGNORE INTO convs (id) SELECT DISTINCT conv FROM message_versions;
+         ALTER TABLE messages RENAME TO messages_v2;
+         ALTER TABLE message_versions RENAME TO message_versions_v2;
+         DROP INDEX IF EXISTS messages_key;
+         DROP INDEX IF EXISTS message_versions_key;",
+    )?;
+    tx.execute_batch(SCHEMA)?;
+    let again = |b: Vec<u8>| -> Vec<u8> {
+        match inflate(&b, None) {
+            Ok(json) => deflate(&json, Some(DICT)),
+            Err(_) => b,
+        }
+    };
+    {
+        let mut read = tx.prepare(
+            "SELECT c.n, m.id, m.version, m.sender, m.type, m.raw FROM messages_v2 m JOIN convs c ON c.id = m.conv",
+        )?;
+        let mut write =
+            tx.prepare("INSERT OR IGNORE INTO messages (conv, id, version, sender, type, raw) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?;
+        let mut rows = read.query([])?;
+        while let Some(r) = rows.next()? {
+            let (n, id, v, s, t): (i64, i64, i64, Option<String>, Option<String>) =
+                (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?);
+            write.execute(params![n, id, v, s, t, again(r.get(5)?)])?;
+        }
+        let mut read = tx.prepare(
+            "SELECT c.n, m.id, m.version, m.raw FROM message_versions_v2 m JOIN convs c ON c.id = m.conv",
+        )?;
+        let mut write = tx.prepare("INSERT OR IGNORE INTO message_versions (conv, id, version, raw) VALUES (?1, ?2, ?3, ?4)")?;
+        let mut rows = read.query([])?;
+        while let Some(r) = rows.next()? {
+            let (n, id, v): (i64, i64, i64) = (r.get(0)?, r.get(1)?, r.get(2)?);
+            write.execute(params![n, id, v, again(r.get(3)?)])?;
+        }
+        let mut read = tx.prepare("SELECT id, raw FROM conversations")?;
+        let mut write = tx.prepare("UPDATE conversations SET raw = ?2 WHERE id = ?1")?;
+        let all: Vec<(String, Vec<u8>)> = read.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+        for (id, raw) in all {
+            write.execute(params![id, again(raw)])?;
+        }
+    }
+    tx.execute_batch(&format!(
+        "DROP TABLE messages_v2; DROP TABLE message_versions_v2; PRAGMA user_version = {SCHEMA_VERSION};"
+    ))?;
+    tx.commit()?;
+    conn.execute_batch("VACUUM;")?;
+    Ok(())
 }
 
 /// Compressed size of one value, for measuring.
@@ -416,6 +561,71 @@ mod tests {
         assert_eq!(c.meta("cursor").unwrap(), None);
         c.set_meta("cursor", "42").unwrap();
         assert_eq!(c.meta("cursor").unwrap().as_deref(), Some("42"));
+    }
+
+    #[test]
+    fn version_2_is_converted() {
+        let dir = std::env::temp_dir().join(format!("ttuyrmsh-cache-v2-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cache.db");
+        {
+            // a version 2 file: text conversation keys, no dictionary
+            let conn = Connection::open(&path).unwrap();
+            let v2 = SCHEMA.replace("conv    INTEGER", "conv    TEXT");
+            let v2 = v2.split("CREATE TABLE IF NOT EXISTS messages").collect::<Vec<_>>();
+            let v2 = format!("CREATE TABLE IF NOT EXISTS messages{}", v2[1]);
+            conn.execute_batch(&format!("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE conversations (id TEXT PRIMARY KEY, last_ms INTEGER NOT NULL, raw BLOB NOT NULL);
+                {v2} PRAGMA user_version = 2;")).unwrap();
+            let old = |v: &Value| deflate(&serde_json::to_vec(v).unwrap(), None);
+            conn.execute("INSERT INTO messages VALUES ('a', 1, 2, 's', 'Text', ?1)", [old(&raw("a", 1, 2, "now"))]).unwrap();
+            conn.execute("INSERT INTO message_versions VALUES ('a', 1, 1, ?1)", [old(&raw("a", 1, 1, "before"))]).unwrap();
+            conn.execute("INSERT INTO conversations VALUES ('a', 1, ?1)", [old(&json!({ "id": "a" }))]).unwrap();
+            conn.execute("INSERT INTO chains VALUES ('a', 1, NULL)", []).unwrap();
+        }
+        let c = Cache::open(&path).unwrap();
+        assert_eq!(texts(&c.messages_before("a", None, 10).unwrap()), ["now"]);
+        assert_eq!(texts(&c.versions("a", 1).unwrap()), ["before"]);
+        assert_eq!(c.conversations(10).unwrap()[0].id, "a");
+        assert_eq!(c.chain("a").unwrap(), Some(Chain { floor: 1, link: None }));
+        c.put_messages(&[raw("a", 3, 3, "new")]).unwrap();
+        assert_eq!(texts(&c.messages_before("a", None, 10).unwrap()), ["now", "new"]);
+        drop(c);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Converts a copy of a real version 2 cache and reads it all back:
+    /// `TTUYRMSH_CACHE_COPY=/path/copy.db cargo test --release -p
+    /// ttuyrmsh-core -- --ignored converts_a_copy --nocapture`
+    #[test]
+    #[ignore]
+    fn converts_a_copy() {
+        let path = std::path::PathBuf::from(std::env::var("TTUYRMSH_CACHE_COPY").unwrap());
+        let before = std::fs::metadata(&path).unwrap().len();
+        let t = std::time::Instant::now();
+        let c = Cache::open(&path).unwrap();
+        let took = t.elapsed();
+        let (convs, msgs, versions) = c.counts().unwrap();
+        let mut read = 0;
+        for conv in c.conversations(100_000).unwrap() {
+            read += c.messages_before(&conv.id, None, 1_000_000).unwrap().len();
+        }
+        let after = std::fs::metadata(&path).unwrap().len();
+        eprintln!(
+            "converted in {took:.1?}: {convs} chats, {msgs} messages ({read} read back), {versions} versions; {:.1} -> {:.1} MB",
+            before as f64 / 1e6,
+            after as f64 / 1e6
+        );
+    }
+
+    #[test]
+    fn dictionary_round_trip() {
+        let v = raw("19:x@thread.v2", 1, 1, "<p>oi</p>");
+        let packed = pack(&v);
+        assert!(packed.len() < deflate(&serde_json::to_vec(&v).unwrap(), None).len());
+        assert_eq!(serde_json::from_slice::<Value>(&unpack(&packed).unwrap()).unwrap(), v);
+        let big = json!({ "content": "x".repeat(100_000) });
+        assert_eq!(serde_json::from_slice::<Value>(&unpack(&pack(&big)).unwrap()).unwrap(), big);
     }
 
     #[test]
