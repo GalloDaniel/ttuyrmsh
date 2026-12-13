@@ -484,215 +484,203 @@ pub(crate) fn escape(text: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// What the user types -> Teams HTML, with a small Markdown subset (the
-/// formatting bar of Teams, minus the mouse):
+/// What the user types -> Teams HTML: GitHub Flavored Markdown, read the
+/// way a chat box means it.
 ///
-/// - `**bold**`, `*italic*` / `_italic_`, `~~strike~~`, `` `code` ``
-/// - ```` ``` ```` fenced code blocks
-/// - `> quote`, `- item` / `* item`, `1. item`, `---` rule
-/// - `[text](https://…)` and bare `https://…` links
-///
-/// Lines are kept: consecutive lines become `<br>`s of one paragraph, a
-/// blank line starts a new one.
+/// - `**bold**`, `*italic*` / `_italic_`, `~~strike~~`, `` `code` ``,
+///   ```` ``` ```` fenced code (with a language), `> quote`, `- list`,
+///   `1. list` (nested too), `- [ ] task` (☐ / ☑), `# headings`, tables,
+///   `---` rule, `[text](https://…)` and bare `https://…` links.
+/// - Chat rules on top of CommonMark: a single line break is kept (`<br>`),
+///   a line after a quote ends it, and `---` under a line is a rule, not a
+///   heading.
+/// - Raw HTML is shown as typed; links go only to http(s) and mailto.
 pub fn from_markdown(text: &str) -> String {
-    #[derive(PartialEq)]
-    enum Block {
-        None,
-        Para,
-        Quote,
-        Ul,
-        Ol,
-    }
-    fn close(out: &mut String, block: &Block) {
-        out.push_str(match block {
-            Block::None => "",
-            Block::Para => "</p>",
-            Block::Quote => "</p></blockquote>",
-            Block::Ul => "</ul>",
-            Block::Ol => "</ol>",
-        });
-    }
-    fn ordered_item(line: &str) -> Option<&str> {
-        let digits = line.chars().take_while(char::is_ascii_digit).count();
-        let rest = &line[digits..];
-        (digits > 0 && digits < 4)
-            .then(|| rest.strip_prefix(". ").or_else(|| rest.strip_prefix(") ")))
-            .flatten()
-    }
+    use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
+    let text = chat_blocks(text);
+    let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let mut out = String::new();
-    let mut block = Block::None;
-    let mut lines = text.lines().peekable();
-    while let Some(line) = lines.next() {
-        let trimmed = line.trim_start();
-        if let Some(lang) = trimmed.strip_prefix("```") {
-            close(&mut out, &block);
-            block = Block::None;
-            let mut code: Vec<&str> = Vec::new();
-            for l in lines.by_ref() {
-                if l.trim_start().starts_with("```") {
-                    break;
+    // inside a link whose target we refused: its text only
+    let mut dropped_link = 0usize;
+    // inside a link: no bare-URL linking of its text
+    let mut in_link = 0usize;
+    let mut code_lang: Option<String> = None;
+    let mut in_table_head = false;
+    for ev in Parser::new_ext(&text, opts) {
+        match ev {
+            Event::Start(tag) => match tag {
+                Tag::Paragraph => out.push_str("<p>"),
+                Tag::Heading { level, .. } => {
+                    let n = match level {
+                        HeadingLevel::H1 => 1,
+                        HeadingLevel::H2 => 2,
+                        _ => 3,
+                    };
+                    out.push_str(&format!("<h{n}>"));
                 }
-                code.push(l);
+                Tag::BlockQuote(_) => out.push_str("<blockquote>"),
+                Tag::CodeBlock(kind) => {
+                    let lang = match kind {
+                        CodeBlockKind::Fenced(l) => l.split_whitespace().next().unwrap_or("").to_string(),
+                        CodeBlockKind::Indented => String::new(),
+                    };
+                    let class = if lang.is_empty() { String::new() } else { format!(" class=\"language-{}\"", escape(&lang)) };
+                    out.push_str(&format!("<pre{class}><code>"));
+                    code_lang = Some(lang);
+                }
+                Tag::List(Some(start)) => {
+                    if start == 1 {
+                        out.push_str("<ol>");
+                    } else {
+                        out.push_str(&format!("<ol start=\"{start}\">"));
+                    }
+                }
+                Tag::List(None) => out.push_str("<ul>"),
+                Tag::Item => out.push_str("<li>"),
+                Tag::Table(_) => out.push_str("<table>"),
+                Tag::TableHead => {
+                    in_table_head = true;
+                    out.push_str("<tr>");
+                }
+                Tag::TableRow => out.push_str("<tr>"),
+                Tag::TableCell => out.push_str(if in_table_head { "<th>" } else { "<td>" }),
+                Tag::Emphasis => out.push_str("<em>"),
+                Tag::Strong => out.push_str("<strong>"),
+                Tag::Strikethrough => out.push_str("<s>"),
+                Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. } => {
+                    if safe_url(&dest_url) {
+                        let url = escape(&dest_url);
+                        out.push_str(&format!(r#"<a href="{url}" rel="noreferrer noopener" target="_blank" title="{url}">"#));
+                        in_link += 1;
+                    } else {
+                        dropped_link += 1;
+                    }
+                }
+                _ => {}
+            },
+            Event::End(tag) => match tag {
+                TagEnd::Paragraph => out.push_str("</p>"),
+                TagEnd::Heading(level) => {
+                    let n = match level {
+                        HeadingLevel::H1 => 1,
+                        HeadingLevel::H2 => 2,
+                        _ => 3,
+                    };
+                    out.push_str(&format!("</h{n}>"));
+                }
+                TagEnd::BlockQuote(_) => out.push_str("</blockquote>"),
+                TagEnd::CodeBlock => {
+                    // the parser keeps the last newline of the block
+                    if out.ends_with('\n') {
+                        out.pop();
+                    }
+                    out.push_str("</code></pre>");
+                    code_lang = None;
+                }
+                TagEnd::List(true) => out.push_str("</ol>"),
+                TagEnd::List(false) => out.push_str("</ul>"),
+                TagEnd::Item => out.push_str("</li>"),
+                TagEnd::Table => out.push_str("</table>"),
+                TagEnd::TableHead => {
+                    in_table_head = false;
+                    out.push_str("</tr>");
+                }
+                TagEnd::TableRow => out.push_str("</tr>"),
+                TagEnd::TableCell => out.push_str(if in_table_head { "</th>" } else { "</td>" }),
+                TagEnd::Emphasis => out.push_str("</em>"),
+                TagEnd::Strong => out.push_str("</strong>"),
+                TagEnd::Strikethrough => out.push_str("</s>"),
+                TagEnd::Link | TagEnd::Image => {
+                    if dropped_link > 0 {
+                        dropped_link -= 1;
+                    } else {
+                        in_link = in_link.saturating_sub(1);
+                        out.push_str("</a>");
+                    }
+                }
+                _ => {}
+            },
+            Event::Text(t) => {
+                if code_lang.is_some() || in_link > 0 {
+                    out.push_str(&escape(&t));
+                } else {
+                    out.push_str(&autolink(&t));
+                }
             }
-            let lang = lang.trim();
-            let class = if lang.is_empty() { String::new() } else { format!(" class=\"language-{}\"", escape(lang)) };
-            out.push_str(&format!("<pre{class}><code>{}</code></pre>", escape(&code.join("\n"))));
-            continue;
+            Event::Code(t) => out.push_str(&format!("<code>{}</code>", escape(&t))),
+            // typed HTML is text
+            Event::Html(t) | Event::InlineHtml(t) => out.push_str(&escape(&t)),
+            Event::SoftBreak | Event::HardBreak => out.push_str("<br>"),
+            Event::Rule => out.push_str("<hr>"),
+            Event::TaskListMarker(done) => out.push_str(if done { "☑ " } else { "☐ " }),
+            _ => {}
         }
-        if trimmed.is_empty() {
-            close(&mut out, &block);
-            block = Block::None;
-            continue;
-        }
-        if ["---", "***", "___"].contains(&trimmed.trim_end()) {
-            close(&mut out, &block);
-            block = Block::None;
-            out.push_str("<hr>");
-            continue;
-        }
-        let (kind, content) = if let Some(q) = trimmed.strip_prefix("> ").or(if trimmed == ">" { Some("") } else { None }) {
-            (Block::Quote, q)
-        } else if let Some(item) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")).or_else(|| trimmed.strip_prefix("• ")) {
-            (Block::Ul, item)
-        } else if let Some(item) = ordered_item(trimmed) {
-            (Block::Ol, item)
-        } else {
-            (Block::Para, line)
-        };
-        let inline = inline_markdown(content);
-        if kind == block {
-            match kind {
-                Block::Ul | Block::Ol => out.push_str(&format!("<li>{inline}</li>")),
-                _ => out.push_str(&format!("<br>{inline}")),
-            }
-            continue;
-        }
-        close(&mut out, &block);
-        out.push_str(&match kind {
-            Block::Para => format!("<p>{inline}"),
-            Block::Quote => format!("<blockquote><p>{inline}"),
-            Block::Ul => format!("<ul><li>{inline}</li>"),
-            Block::Ol => format!("<ol><li>{inline}</li>"),
-            Block::None => unreachable!(),
-        });
-        block = kind;
     }
-    close(&mut out, &block);
     if out.is_empty() {
         out.push_str("<p></p>");
     }
     out
 }
 
-/// Inline Markdown of one line -> HTML: code spans, links, then emphasis.
-fn inline_markdown(line: &str) -> String {
-    let mut out = String::new();
-    let mut text = String::new(); // pending plain text, formatted at flush
-    let flush = |text: &mut String, out: &mut String| {
-        out.push_str(&emphasis(&escape(text)));
-        text.clear();
-    };
-    let mut rest = line;
-    while let Some(c) = rest.chars().next() {
-        // `code`
-        if c == '`' {
-            if let Some(end) = rest[1..].find('`').filter(|&e| e > 0) {
-                flush(&mut text, &mut out);
-                out.push_str(&format!("<code>{}</code>", escape(&rest[1..1 + end])));
-                rest = &rest[end + 2..];
-                continue;
-            }
+/// The chat box's block rules, as blank lines CommonMark understands: a
+/// line after a quote ends the quote (no lazy continuation), and a `---`
+/// line is a rule even right under text (not a setext heading). Fenced
+/// code is left alone.
+fn chat_blocks(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut prev_quote = false;
+    let mut fence = false;
+    for line in text.split('\n') {
+        let t = line.trim_start();
+        if t.starts_with("```") || t.starts_with("~~~") {
+            fence = !fence;
         }
-        // [text](url)
-        if c == '[' {
-            if let Some((label, url, used)) = md_link(rest) {
-                flush(&mut text, &mut out);
-                out.push_str(&link(url, &emphasis(&escape(label))));
-                rest = &rest[used..];
-                continue;
-            }
+        let quote = !fence && t.starts_with('>');
+        let rule = !fence && t.len() >= 3 && t.chars().all(|c| c == '-');
+        if !fence && ((prev_quote && !quote && !t.is_empty()) || rule) && !out.is_empty() && !out.ends_with("\n\n") {
+            out.push('\n');
         }
-        // bare URL, at a word start
-        if (rest.starts_with("https://") || rest.starts_with("http://"))
-            && text.chars().last().is_none_or(|p| !p.is_alphanumeric())
-        {
-            let mut end = rest.find(char::is_whitespace).unwrap_or(rest.len());
-            // trailing punctuation is usually the sentence's, not the URL's
-            while end > 0 && rest[..end].ends_with(['.', ',', ';', ':', '!', '?', ')', '"', '\'']) {
-                end -= 1;
-            }
-            flush(&mut text, &mut out);
-            let url = &rest[..end];
-            out.push_str(&link(url, &escape(url)));
-            rest = &rest[end..];
-            continue;
+        out.push_str(line);
+        out.push('\n');
+        if rule {
+            out.push('\n');
         }
-        text.push(c);
-        rest = &rest[c.len_utf8()..];
+        prev_quote = quote;
     }
-    flush(&mut text, &mut out);
     out
 }
 
-fn md_link(s: &str) -> Option<(&str, &str, usize)> {
-    let close = s.find("](")?;
-    let label = &s[1..close];
-    let after = &s[close + 2..];
-    let end = after.find(')')?;
-    let url = &after[..end];
-    let ok = !label.is_empty()
-        && !label.contains('[')
-        && (url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:"))
-        && !url.contains(char::is_whitespace);
-    ok.then_some((label, url, close + 2 + end + 1))
+/// Links that may leave the message: web pages and mail.
+fn safe_url(url: &str) -> bool {
+    let u = url.to_ascii_lowercase();
+    (u.starts_with("https://") || u.starts_with("http://") || u.starts_with("mailto:"))
+        && !url.contains(char::is_whitespace)
 }
 
-fn link(url: &str, label_html: &str) -> String {
-    let url = escape(url);
-    format!(r#"<a href="{url}" rel="noreferrer noopener" target="_blank" title="{url}">{label_html}</a>"#)
-}
-
-/// `**b**`, `~~s~~`, `*i*`, `_i_` on already escaped text. A delimiter pair
-/// counts when the inside doesn't start or end with a space; `_` also needs
-/// word boundaries outside, so snake_case_names stay as they are.
-fn emphasis(s: &str) -> String {
-    let s = wrap_pairs(s, "**", "strong", false);
-    let s = wrap_pairs(&s, "~~", "s", false);
-    let s = wrap_pairs(&s, "*", "em", false);
-    wrap_pairs(&s, "_", "em", true)
-}
-
-fn wrap_pairs(s: &str, delim: &str, tag: &str, word_bounded: bool) -> String {
+/// Escaped text with bare `http(s)://` URLs as links (GitHub's autolinks).
+fn autolink(text: &str) -> String {
     let mut out = String::new();
-    let mut rest = s;
-    loop {
-        let Some(open) = rest.find(delim) else { break };
-        let before = rest[..open].chars().last();
-        let inner_start = open + delim.len();
-        let found = rest[inner_start..].match_indices(delim).find(|&(i, _)| {
-            let inner = &rest[inner_start..inner_start + i];
-            let after = rest[inner_start + i + delim.len()..].chars().next();
-            !inner.is_empty()
-                && !inner.starts_with(' ')
-                && !inner.ends_with(' ')
-                && (!word_bounded || after.is_none_or(|c| !c.is_alphanumeric()))
-        });
-        let opens_ok = !word_bounded || before.is_none_or(|c| !c.is_alphanumeric());
-        match found {
-            Some((i, _)) if opens_ok => {
-                let inner = &rest[inner_start..inner_start + i];
-                out.push_str(&rest[..open]);
-                out.push_str(&format!("<{tag}>{inner}</{tag}>"));
-                rest = &rest[inner_start + i + delim.len()..];
-            }
-            _ => {
-                out.push_str(&rest[..inner_start]);
-                rest = &rest[inner_start..];
-            }
+    let mut rest = text;
+    while let Some(i) = rest.find("http") {
+        let at_word_start = rest[..i].chars().last().is_none_or(|p| !p.is_alphanumeric());
+        let cand = &rest[i..];
+        if !(at_word_start && (cand.starts_with("https://") || cand.starts_with("http://"))) {
+            out.push_str(&escape(&rest[..i + 4]));
+            rest = &rest[i + 4..];
+            continue;
         }
+        out.push_str(&escape(&rest[..i]));
+        let mut end = cand.find(char::is_whitespace).unwrap_or(cand.len());
+        // trailing punctuation is usually the sentence's, not the URL's
+        while end > 0 && cand[..end].ends_with(['.', ',', ';', ':', '!', '?', ')', '"', '\'']) {
+            end -= 1;
+        }
+        let url = escape(&cand[..end]);
+        out.push_str(&format!(r#"<a href="{url}" rel="noreferrer noopener" target="_blank" title="{url}">{url}</a>"#));
+        rest = &cand[end..];
     }
-    out.push_str(rest);
+    out.push_str(&escape(rest));
     out
 }
 
@@ -849,6 +837,30 @@ mod tests {
         assert!(l.contains(r#"<a href="https://d.io/x_y" "#) && l.contains(">docs</a>"), "{l}");
         // and back
         assert_eq!(to_plain(&from_markdown("1. um\n2. dois\n---\n- x")), "1. um\n2. dois\n──────────\n• x");
+    }
+
+    #[test]
+    fn github_flavored_markdown() {
+        // tables, with a header row
+        assert_eq!(
+            from_markdown("| a | b |\n|---|---|\n| 1 | **2** |"),
+            "<table><tr><th>a</th><th>b</th></tr><tr><td>1</td><td><strong>2</strong></td></tr></table>"
+        );
+        // nested lists and task lists
+        assert_eq!(
+            from_markdown("- um\n  - dois\n- [x] feito\n- [ ] falta"),
+            "<ul><li>um<ul><li>dois</li></ul></li><li>☑ feito</li><li>☐ falta</li></ul>"
+        );
+        assert_eq!(from_markdown("# Título\ntexto"), "<h1>Título</h1><p>texto</p>");
+        assert_eq!(from_markdown("3. três\n4. quatro"), "<ol start=\"3\"><li>três</li><li>quatro</li></ol>");
+        // typed HTML stays text; unsafe links lose their target
+        assert_eq!(from_markdown("<b>oi</b>"), "<p>&lt;b&gt;oi&lt;/b&gt;</p>");
+        assert_eq!(from_markdown("[x](javascript:alert(1))"), "<p>x</p>");
+        // a URL inside a link is not linked twice
+        let l = from_markdown("[https://a.io](https://a.io)");
+        assert_eq!(l.matches("<a ").count(), 1, "{l}");
+        // fenced code keeps --- and > as typed
+        assert_eq!(from_markdown("```\n> a\n---\n```"), "<pre><code>&gt; a\n---</code></pre>");
     }
 
     #[test]

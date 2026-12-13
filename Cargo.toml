@@ -15,6 +15,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 clap = { version = "4", features = ["derive"] }
 dirs = "5"
 flate2 = "1"
+pulldown-cmark = { version = "0.13", default-features = false }
 rand = "0.8"
 rusqlite = { version = "0.44", features = ["bundled"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }

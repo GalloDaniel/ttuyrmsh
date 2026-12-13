@@ -184,7 +184,9 @@ to be confirmed with `inventory`):
      plainly (a task list becomes a list with ☐/☑). Consider replacing the
      hand-written `html::from_markdown` with `pulldown-cmark` (GFM
      extensions built in) and use GFM spec examples as tests. Sending
-     tables comes with it.
+     tables comes with it. Done with `pulldown-cmark` (our own HTML from
+     its events, chat rules kept: line breaks, quotes end at the next
+     plain line, `---` is always a rule). Binary +0.5 MB.
 4. **Edit and delete own messages**, shown both ways through the new
    events.
    - **Edit history with a diff.** On a selected message, a key shows its

@@ -12,6 +12,7 @@ base64.workspace = true
 chrono.workspace = true
 dirs.workspace = true
 flate2.workspace = true
+pulldown-cmark.workspace = true
 rand.workspace = true
 rusqlite.workspace = true
 reqwest.workspace = true

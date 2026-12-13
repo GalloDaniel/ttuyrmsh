@@ -61,10 +61,12 @@ selection. Most terminals also do that while `Shift` is held.
 
 ### Formatting
 
-Messages are sent as Markdown, the way Teams renders it: `**bold**`,
-`*italic*` or `_italic_`, `~~strike~~`, `` `code` ``, fenced ```` ``` ````
-code blocks (with a language: ` ```rust `), `> quote`, `- list`, `1. list`,
-`---` rule, `[text](https://…)` and bare links.
+Messages are sent as GitHub Flavored Markdown, the way Teams renders it:
+`**bold**`, `*italic*` or `_italic_`, `~~strike~~`, `` `code` ``, fenced
+```` ``` ```` code blocks (with a language: ` ```rust `), `> quote`,
+`- list` and `1. list` (nested too), `- [ ] task` (sent as ☐ / ☑),
+`# headings`, tables (`| a | b |`), `---` rule, `[text](https://…)` and
+bare links. A single line break is kept, as in any chat box.
 
 Received messages keep their formatting too, as far as a terminal goes:
 bold, italic, underline, strikethrough, inline code and code blocks,
