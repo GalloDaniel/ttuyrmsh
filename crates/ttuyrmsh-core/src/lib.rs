@@ -3,6 +3,7 @@
 pub mod activity;
 pub mod auth;
 pub mod browser;
+pub mod cache;
 pub mod chatsvc;
 pub mod html;
 pub mod media;

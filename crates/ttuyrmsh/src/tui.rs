@@ -14,6 +14,7 @@ use ttuyrmsh_core::chatsvc::{
 use ttuyrmsh_core::profiles::{fetch_short_profiles, ShortProfile};
 use ttuyrmsh_core::teams::{self, Folder, FolderKind, FolderSort, Presence};
 use ttuyrmsh_core::reactions::QUICK;
+use ttuyrmsh_core::cache::Cache;
 use ttuyrmsh_core::{browser, html, media};
 use ttuyrmsh_core::profiles::Names;
 use ttuyrmsh_core::reqwest::Client;
@@ -49,13 +50,19 @@ struct Backend {
     session: Mutex<Session>,
     /// Wakes the sync loop early (after sending; later: trouter pushes).
     wake: Notify,
+    /// the disk cache; `None` when it could not be opened (we run without)
+    cache: Option<Arc<Cache>>,
 }
 
 impl Backend {
     async fn client(&self) -> Result<ChatClient> {
         let mut s = self.session.lock().await;
         s.ensure_fresh(&self.http).await?;
-        Ok(ChatClient::new(self.http.clone(), &s))
+        let client = ChatClient::new(self.http.clone(), &s);
+        Ok(match &self.cache {
+            Some(c) => client.with_cache(c.clone()),
+            None => client,
+        })
     }
 }
 
@@ -242,6 +249,7 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool) -> Result
         http,
         session: Mutex::new(session),
         wake: Notify::new(),
+        cache: crate::open_cache(),
     });
     let (tx, mut rx) = mpsc::unbounded_channel();
 

@@ -139,6 +139,27 @@ async fn main() -> Result<()> {
     }
 }
 
+/// The disk cache, or `None` (with a warning) when it cannot be opened:
+/// everything works without it, only slower.
+pub(crate) fn open_cache() -> Option<std::sync::Arc<ttuyrmsh_core::cache::Cache>> {
+    match ttuyrmsh_core::cache::Cache::open_default() {
+        Ok(c) => Some(std::sync::Arc::new(c)),
+        Err(e) => {
+            eprintln!("warning: no disk cache: {e:#}");
+            None
+        }
+    }
+}
+
+/// A chat client that writes what it fetches to the disk cache.
+fn client_for(http: &Client, s: &Session) -> ChatClient {
+    let client = ChatClient::new(http.clone(), s);
+    match open_cache() {
+        Some(c) => client.with_cache(c),
+        None => client,
+    }
+}
+
 pub(crate) async fn load(http: &Client) -> Result<Session> {
     let mut s = Session::load()?;
     s.ensure_fresh(http).await?;
@@ -199,7 +220,7 @@ fn resolve_chat(arg: &str) -> Result<String> {
 
 async fn chats(http: &Client, all: bool, limit: usize) -> Result<()> {
     let s = load(http).await?;
-    let client = ChatClient::new(http.clone(), &s);
+    let client = client_for(http, &s);
     let convs: Vec<_> = client
         .conversations()
         .await?
@@ -256,7 +277,7 @@ async fn chats(http: &Client, all: bool, limit: usize) -> Result<()> {
 async fn read(http: &Client, chat: &str, limit: u32) -> Result<()> {
     let s = load(http).await?;
     let id = resolve_chat(chat)?;
-    let client = ChatClient::new(http.clone(), &s);
+    let client = client_for(http, &s);
     for m in client.messages(&id, limit).await? {
         if !m.is_chat() {
             continue;
@@ -287,7 +308,7 @@ async fn send(http: &Client, chat: &str, text: &str) -> Result<()> {
     }
     let s = load(http).await?;
     let id = resolve_chat(chat)?;
-    let client = ChatClient::new(http.clone(), &s);
+    let client = client_for(http, &s);
     client
         .send_html(&id, &html::from_markdown(text), &s.display_name, &new_client_message_id())
         .await?;
@@ -303,10 +324,15 @@ async fn watch(http: &Client, interval: u64, since_minutes: u64, notify: bool) -
     let base = Duration::from_secs(interval.max(1));
     let mut delay = base;
     eprintln!("watching for new messages every {}s (Ctrl+C to stop)", base.as_secs());
+    let cache = open_cache();
     loop {
         let result = async {
             s.ensure_fresh(http).await?;
             let client = ChatClient::new(http.clone(), &s);
+            let client = match &cache {
+                Some(c) => client.with_cache(c.clone()),
+                None => client,
+            };
             sync.tick(&client).await
         }
         .await;
@@ -361,7 +387,7 @@ async fn watch(http: &Client, interval: u64, since_minutes: u64, notify: bool) -
 async fn open(http: &Client, chat: &str) -> Result<()> {
     let s = load(http).await?;
     let id = resolve_chat(chat)?;
-    let client = ChatClient::new(http.clone(), &s);
+    let client = client_for(http, &s);
     let conv = client
         .conversations()
         .await?

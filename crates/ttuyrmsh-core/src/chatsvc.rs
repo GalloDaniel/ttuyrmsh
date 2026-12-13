@@ -355,6 +355,8 @@ pub struct ChatClient {
     http: reqwest::Client,
     base: String,
     token: String,
+    /// where what comes back is written, raw (see `cache.rs`)
+    cache: Option<std::sync::Arc<crate::cache::Cache>>,
 }
 
 impl ChatClient {
@@ -363,7 +365,27 @@ impl ChatClient {
             http,
             base: session.chat_service.clone(),
             token: session.skype_token.clone(),
+            cache: None,
         }
+    }
+
+    /// Writes every message and conversation fetched to `cache`.
+    pub fn with_cache(mut self, cache: std::sync::Arc<crate::cache::Cache>) -> Self {
+        self.cache = Some(cache);
+        self
+    }
+
+    /// Messages as the service sent them: into the cache (errors ignored:
+    /// the cache is a copy), then parsed.
+    fn take_messages(&self, v: &mut Value) -> Result<Vec<Message>> {
+        let raws = match v["messages"].take() {
+            Value::Array(a) => a,
+            _ => Vec::new(),
+        };
+        if let Some(c) = &self.cache {
+            let _ = c.put_messages(&raws);
+        }
+        serde_json::from_value(Value::Array(raws)).context("messages")
     }
 
     fn req(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
@@ -397,9 +419,15 @@ impl ChatClient {
         let path = format!(
             "/v1/users/ME/conversations?view=msnp24Equivalent&pageSize=200&startTime={since_ms}&targetType={TARGET_TYPES}"
         );
-        let v = self.get_json(&path).await?;
-        let mut convs: Vec<Conversation> =
-            serde_json::from_value(v["conversations"].clone()).context("conversations")?;
+        let mut v = self.get_json(&path).await?;
+        let raws = match v["conversations"].take() {
+            Value::Array(a) => a,
+            _ => Vec::new(),
+        };
+        if let Some(c) = &self.cache {
+            let _ = c.put_conversations(&raws);
+        }
+        let mut convs: Vec<Conversation> = serde_json::from_value(Value::Array(raws)).context("conversations")?;
         convs.sort_by(|a, b| b.last_activity().cmp(&a.last_activity()));
         Ok(convs)
     }
@@ -439,9 +467,8 @@ impl ChatClient {
     }
 
     async fn page(&self, path: &str) -> Result<Page> {
-        let v = self.get_json(path).await?;
-        let mut messages: Vec<Message> =
-            serde_json::from_value(v["messages"].clone()).context("messages")?;
+        let mut v = self.get_json(path).await?;
+        let mut messages = self.take_messages(&mut v)?;
         messages.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
         // an empty page means the start was reached, whatever the link says
         let older = v["_metadata"]["backwardLink"]
@@ -460,6 +487,9 @@ impl ChatClient {
                 encode(message_id)
             ))
             .await?;
+        if let Some(c) = &self.cache {
+            let _ = c.put_messages(std::slice::from_ref(&v));
+        }
         serde_json::from_value(v).context("message")
     }
 
@@ -556,9 +586,8 @@ impl ChatClient {
             "/v1/users/ME/conversations/{}/messages?view=msnp24Equivalent|supportsMessageProperties&pageSize={page_size}&startTime={since_ms}",
             encode(conv_id)
         );
-        let v = self.get_json(&path).await?;
-        let mut msgs: Vec<Message> =
-            serde_json::from_value(v["messages"].clone()).context("messages")?;
+        let mut v = self.get_json(&path).await?;
+        let mut msgs = self.take_messages(&mut v)?;
         msgs.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
         Ok(msgs)
     }
