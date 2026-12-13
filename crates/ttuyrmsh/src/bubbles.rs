@@ -145,10 +145,15 @@ fn reply_rows(q: &html::ReplyQuote, bg: Color, accent: Color, max_inner: usize) 
         .map(|t| t.with_timezone(&chrono::Local).format("%d/%m/%Y %H:%M").to_string())
         .unwrap_or_default();
     let room = max_inner.saturating_sub(3).max(8);
-    let mut content: Vec<(String, Style)> = vec![(
-        format!("{}  {when}", q.author).trim().to_string(),
-        Style::new().fg(DIM).bg(qbg),
-    )];
+    // the author is cut so the date still fits; a date alone that does
+    // not fit goes
+    let author_room = room.saturating_sub(width_of(&when) + 2);
+    let head = if author_room >= 4 {
+        format!("{}  {when}", crate::util::fit(&q.author, author_room).trim_end())
+    } else {
+        crate::util::fit(&q.author, room).trim_end().to_string()
+    };
+    let mut content: Vec<(String, Style)> = vec![(head.trim().to_string(), Style::new().fg(DIM).bg(qbg))];
     let mut text: Vec<String> = q.text.lines().flat_map(|l| wrap(l, room)).collect();
     if text.len() > 3 {
         text.truncate(3);
@@ -411,7 +416,20 @@ fn message_rows(m: &Message, o: &Opts, bg: Color, accent: Color, max_inner: usiz
     let rich = html::to_rich(&body);
     // a message that is only a file has no text: no empty line above the chip
     let lines: Vec<&str> = if rich.text.trim().is_empty() { Vec::new() } else { rich.text.split('\n').collect() };
-    for raw in lines {
+    let mut i = 0;
+    while i < lines.len() {
+        let raw = lines[i];
+        i += 1;
+        if raw.starts_with(html::TABLE_ROW) {
+            // the whole table at once: columns need every row
+            let mut table = vec![raw];
+            while i < lines.len() && lines[i].starts_with(html::TABLE_ROW) {
+                table.push(lines[i]);
+                i += 1;
+            }
+            rows.extend(table_rows(&table, max_inner, text_style, bg, &rich.links));
+            continue;
+        }
         let cells = parse_rich_line(raw);
         let plain: String = cells.iter().map(|c| c.0).collect();
         if plain.starts_with('>') {
@@ -462,9 +480,13 @@ fn message_rows(m: &Message, o: &Opts, bg: Color, accent: Color, max_inner: usiz
         rows.push(Row::default());
     }
     if m.is_edited() {
-        if let Some(last) = rows.last_mut() {
-            last.spans.push(Span::styled(" (edited)", dim));
-            last.width += 9;
+        match rows.last_mut() {
+            // on the last line when it fits, else on its own
+            Some(last) if last.width + 9 <= max_inner && !last.rule => {
+                last.spans.push(Span::styled(" (edited)", dim));
+                last.width += 9;
+            }
+            _ => rows.push(Row::new(vec![Span::styled("(edited)", dim)], 8)),
         }
     }
     if state == Some("failed") {
@@ -474,6 +496,102 @@ fn message_rows(m: &Message, o: &Opts, bg: Color, accent: Color, max_inner: usiz
         ));
     }
 
+    rows
+}
+
+/// A table: columns as wide as their widest cell, narrowed (widest first)
+/// to fit the bubble, cells wrapped inside them, drawn with box lines; a
+/// rule under the first row (the header).
+fn table_rows(lines: &[&str], max_inner: usize, base: Style, bg: Color, links: &[String]) -> Vec<Row> {
+    let trim = |c: &[Cell]| -> Vec<Cell> {
+        let start = c.iter().position(|x| x.0 != ' ').unwrap_or(c.len());
+        let end = c.iter().rposition(|x| x.0 != ' ').map_or(start, |e| e + 1);
+        c[start..end.max(start)].to_vec()
+    };
+    let table: Vec<Vec<Vec<Cell>>> = lines
+        .iter()
+        .map(|l| {
+            let cells: Vec<Cell> = parse_rich_line(l).into_iter().filter(|c| c.0 != html::TABLE_ROW).collect();
+            cells.split(|c| c.0 == html::TABLE_CELL).map(trim).collect()
+        })
+        .collect();
+    let ncols = table.iter().map(Vec::len).max().unwrap_or(1).max(1);
+    if 3 * ncols + 3 * ncols + 1 > max_inner {
+        // not even 3 columns per cell fit: rows as text, cells split by │
+        let mut rows = Vec::new();
+        for row in &table {
+            let mut line: Vec<Cell> = Vec::new();
+            for (i, cell) in row.iter().enumerate() {
+                if i > 0 {
+                    line.extend(" │ ".chars().map(|c| (c, 0)));
+                }
+                line.extend(cell.iter().copied());
+            }
+            for l in wrap_cells(&line, max_inner) {
+                rows.push(styled_row(Vec::new(), 0, &l, base, bg, links));
+            }
+        }
+        return rows;
+    }
+    let cw = |c: &[Cell]| c.iter().map(|x| UnicodeWidthChar::width(x.0).unwrap_or(0)).sum::<usize>();
+    let mut widths = vec![1usize; ncols];
+    for row in &table {
+        for (i, cell) in row.iter().enumerate() {
+            widths[i] = widths[i].max(cw(cell));
+        }
+    }
+    // "│ a │ b │": 3 columns of border per column, plus one
+    let room = max_inner.saturating_sub(3 * ncols + 1).max(ncols * 3);
+    while widths.iter().sum::<usize>() > room {
+        let (i, w) = widths.iter().enumerate().max_by_key(|(_, w)| **w).map(|(i, w)| (i, *w)).unwrap_or((0, 0));
+        if w <= 3 {
+            break;
+        }
+        widths[i] -= 1;
+    }
+    let line_st = Style::new().fg(DIM).bg(bg);
+    let rule = |l: &str, m: &str, r: &str| -> Row {
+        let mut t = l.to_string();
+        for (i, w) in widths.iter().enumerate() {
+            if i > 0 {
+                t.push_str(m);
+            }
+            t.push_str(&"─".repeat(w + 2));
+        }
+        t.push_str(r);
+        let w = width_of(&t);
+        Row::new(vec![Span::styled(t, line_st)], w)
+    };
+    let mut rows = vec![rule("┌", "┬", "┐")];
+    for (r, row) in table.iter().enumerate() {
+        let wrapped: Vec<Vec<Vec<Cell>>> = (0..ncols)
+            .map(|i| row.get(i).map_or_else(|| vec![Vec::new()], |c| wrap_cells(c, widths[i])))
+            .collect();
+        let height = wrapped.iter().map(Vec::len).max().unwrap_or(1);
+        for k in 0..height {
+            let mut spans = Vec::new();
+            let mut hits = Vec::new();
+            let mut x = 0;
+            for (i, cell) in wrapped.iter().enumerate() {
+                let sep = if i == 0 { "│ " } else { " │ " };
+                spans.push(Span::styled(sep, line_st));
+                x += width_of(sep);
+                let part = cell.get(k).cloned().unwrap_or_default();
+                let inner = styled_row(Vec::new(), 0, &part, base, bg, links);
+                hits.extend(inner.hits.into_iter().map(|(a, b, t)| (x + a, x + b, t)));
+                spans.extend(inner.spans);
+                spans.push(Span::styled(" ".repeat(widths[i].saturating_sub(inner.width)), Style::new().bg(bg)));
+                x += widths[i];
+            }
+            spans.push(Span::styled(" │", line_st));
+            x += 2;
+            rows.push(Row { spans, width: x, hits, pre: false, rule: false });
+        }
+        if r == 0 && table.len() > 1 {
+            rows.push(rule("├", "┼", "┤"));
+        }
+    }
+    rows.push(rule("└", "┴", "┘"));
     rows
 }
 
@@ -586,22 +704,25 @@ fn under_bubble(out: &mut Rendered, m: &Message, left: usize, selected: bool, bg
         return;
     }
     let gap = 1;
-    let width: usize = items
-        .iter()
-        .map(|(spans, _)| spans.iter().map(|s| width_of(&s.content)).sum::<usize>())
-        .sum::<usize>()
-        + gap * (items.len() - 1);
-    // from the bubble's left edge; pulled left when it would not fit
-    let mut x = left.min(o.width.saturating_sub(width + 1)).max(1);
-    let line = out.lines.len();
+    let width_of_item = |spans: &[Span]| spans.iter().map(|s| width_of(&s.content)).sum::<usize>();
+    let width: usize = items.iter().map(|(spans, _)| width_of_item(spans)).sum::<usize>() + gap * (items.len() - 1);
+    // from the bubble's left edge; pulled left when it would not fit; past
+    // the pane's right edge, the items go on on the next line
+    let start = left.min(o.width.saturating_sub(width + 1)).max(1);
+    let end = o.width.saturating_sub(1);
+    let mut x = start;
     let mut spans = vec![Span::raw(" ".repeat(x))];
-    for (i, (item, target)) in items.into_iter().enumerate() {
-        if i > 0 {
+    for (item, target) in items {
+        let w = width_of_item(&item);
+        if x > start && x + gap + w > end {
+            out.lines.push(Line::from(std::mem::take(&mut spans)));
+            x = start;
+            spans.push(Span::raw(" ".repeat(x)));
+        } else if x > start {
             spans.push(Span::raw(" ".repeat(gap)));
             x += gap;
         }
-        let w: usize = item.iter().map(|s| width_of(&s.content)).sum();
-        out.hits.push(Hit { line, x0: x, x1: x + w, target });
+        out.hits.push(Hit { line: out.lines.len(), x0: x, x1: x + w, target });
         x += w;
         spans.extend(item);
     }
@@ -669,6 +790,8 @@ pub fn render(history: &[Message], o: &Opts) -> Rendered {
                 .clone()
                 .filter(|n| !n.is_empty())
                 .unwrap_or_else(|| "?".into());
+            // a long name in a narrow pane: cut, so the time still fits
+            let name = crate::util::fit(&name, o.width.saturating_sub(width_of(&time) + 3)).trim_end().to_string();
             out.lines.push(Line::from(vec![
                 Span::raw(" "),
                 Span::styled(name, Style::new().fg(accent).add_modifier(Modifier::BOLD)),
@@ -787,6 +910,73 @@ mod tests {
 
     fn text(lines: &[Vec<Cell>]) -> Vec<String> {
         lines.iter().map(|l| l.iter().map(|c| c.0).collect()).collect()
+    }
+
+    /// Renders every message in the local cache at several widths: nothing
+    /// may panic, and no line may be wider than the pane. Prints nothing.
+    /// `cargo test --release -p ttuyrmsh -- --ignored renders_the_cache`
+    #[test]
+    #[ignore]
+    fn renders_the_cache() {
+        let cache = ttuyrmsh_core::cache::Cache::open_default().unwrap();
+        let names = Names::default();
+        let saved = std::collections::HashSet::new();
+        let mut total = 0;
+        // too wide lines, letters and digits masked: their shape tells
+        // where they come from without showing any text
+        let mut wide = std::collections::BTreeSet::new();
+        for conv in cache.conversations(1000).unwrap() {
+            let msgs = cache.messages_before(&conv.id, None, 100_000).unwrap();
+            total += msgs.len();
+            for width in [30, 60, 120] {
+                let o = Opts { me: "8:orgid:nobody", names: &names, width, selected: None, group: true, compact: false, saved: &saved };
+                let out = render(&msgs, &o);
+                for l in out.lines.iter().filter(|l| l.width() > width) {
+                    let shape: String = l
+                        .spans
+                        .iter()
+                        .flat_map(|s| s.content.chars())
+                        .map(|c| if c.is_alphanumeric() { 'x' } else { c })
+                        .collect();
+                    // widest content first: that line is the cause, the
+                    // rest of its bubble is padded to it
+                    if shape.chars().all(|c| matches!(c, ' ' | '▄' | '▀')) {
+                        // a bubble's edge: as wide as its widest row
+                        continue;
+                    }
+                    let content = shape.trim_end().chars().count();
+                    wide.insert((std::cmp::Reverse(content), format!("{width}: {:?}", shape.trim_end())));
+                }
+            }
+        }
+        eprintln!("rendered {total} messages");
+        let worst: Vec<String> = wide.into_iter().take(6).map(|(_, s)| s).collect();
+        assert!(worst.is_empty(), "lines wider than the pane, widest first:\n{}", worst.join("\n"));
+    }
+
+    #[test]
+    fn tables_line_up() {
+        let rich = html::to_rich("<table><tr><th>Name</th><th>Qty</th></tr><tr><td>apple pie</td><td>3</td></tr></table>");
+        let lines: Vec<&str> = rich.text.lines().filter(|l| l.starts_with(html::TABLE_ROW)).collect();
+        let rows = table_rows(&lines, 40, Style::new(), Color::Reset, &rich.links);
+        let text: Vec<String> = rows.iter().map(|r| r.spans.iter().map(|s| s.content.as_ref()).collect()).collect();
+        assert_eq!(
+            text,
+            [
+                "┌───────────┬─────┐",
+                "│ Name      │ Qty │",
+                "├───────────┼─────┤",
+                "│ apple pie │ 3   │",
+                "└───────────┴─────┘",
+            ]
+        );
+        assert!(rows.iter().all(|r| r.width == 19));
+        // too narrow: the wide column wraps
+        let rows = table_rows(&lines, 16, Style::new(), Color::Reset, &rich.links);
+        assert!(rows.len() > 5 && rows.iter().all(|r| r.width <= 16));
+        // narrower than any grid: plain rows
+        let rows = table_rows(&lines, 10, Style::new(), Color::Reset, &rich.links);
+        assert!(rows.iter().all(|r| r.width <= 10));
     }
 
     #[test]

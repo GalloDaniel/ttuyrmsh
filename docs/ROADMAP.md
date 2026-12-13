@@ -175,6 +175,9 @@ to be confirmed with `inventory`):
    - **Tables drawn as tables.** Today each row is a line with cells split
      by `│`, so columns do not line up. Compute column widths, draw
      borders, fit the bubble width (wrap or cut cells that do not fit).
+     Done: box-drawn grid, header rule, widest columns narrowed first and
+     cells wrapped; rows as text with │ when even 3 columns a cell do not
+     fit.
    - **GitHub Flavored Markdown as the rule for sending.** Same syntax as
      GitHub: tables, strikethrough, fenced code with a language, autolinks,
      nested lists, headings, task lists. What Teams cannot show degrades
@@ -334,6 +337,10 @@ to be confirmed with `inventory`):
 
 ## Housekeeping
 
+- `cargo test --release -p ttuyrmsh -- --ignored renders_the_cache`
+  renders every cached message at widths 30/60/120 and fails on any line
+  wider than the pane, showing only its shape (letters masked). Run it
+  after touching `bubbles.rs`.
 - Split `tui.rs` (one large `impl App`) into chat list, conversation and
   message box before it grows further.
 - ~~Release profile in `Cargo.toml`~~ done: `lto`, `codegen-units = 1`,

@@ -18,8 +18,11 @@ pub const QUICK: [(&str, &str); 6] = [
 
 /// Best effort emoji for a reaction key; unknown keys come back as `:key:`.
 pub fn emoji_for(key: &str) -> String {
+    // the organization's own emoji ("name;id"): the name, kept short
     if let Some((name, _)) = key.split_once(';') {
-        return format!(":{name}:");
+        let short: String = name.chars().take(12).collect();
+        let cut = if short.len() < name.len() { "…" } else { "" };
+        return format!(":{short}{cut}:");
     }
     if let Some((hex, _)) = key.split_once('_') {
         if !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
@@ -68,6 +71,13 @@ pub fn emoji_for(key: &str) -> String {
         "rocket" => "🚀",
         "100" => "💯",
         "checkmark" | "check" => "✅",
+        "swear" => "🤬",
+        "smirk" => "😏",
+        "upsidedownface" => "🙃",
+        "loudlycrying" => "😭",
+        "sweatgrinning" => "😅",
+        "hearteyes" => "😍",
+        "angryface" => "😠",
         _ => return format!(":{key}:"),
     };
     let mut s = e.to_string();

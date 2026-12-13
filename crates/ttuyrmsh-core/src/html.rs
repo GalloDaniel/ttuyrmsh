@@ -17,6 +17,12 @@ pub fn to_plain(html: &str) -> String {
 /// these flags plus, from bit 8 up, 1 + the index of the link (if any).
 /// A mark sets the style of what follows, up to the next mark or the end of
 /// the line: every line starts plain.
+/// Rich text: a table row starts with `TABLE_ROW` and its cells are split
+/// by `TABLE_CELL` (private-use chars, never in real text), so a front-end
+/// can lay the columns out. Plain text keeps " │ " between cells.
+pub const TABLE_ROW: char = '\u{E000}';
+pub const TABLE_CELL: char = '\u{E001}';
+
 pub mod style {
     pub const BOLD: u32 = 1;
     pub const ITALIC: u32 = 2;
@@ -158,6 +164,8 @@ struct Writer {
     links: Vec<String>,
     /// style of the last mark written on the current line (None: no mark yet)
     marked: Option<u32>,
+    /// open table cells: paragraphs and breaks inside stay on the row
+    cells: usize,
 }
 
 impl Writer {
@@ -307,7 +315,21 @@ impl Writer {
             .to_ascii_lowercase();
         self.track_style(&name, closing, tag);
         match (name.as_str(), closing) {
+            // inside a cell (rich text) a row stays one line
+            ("br", _) if self.rich && self.cells > 0 => self.out.push(' '),
+            ("p" | "div", true) if self.rich && self.cells > 0 => self.out.push(' '),
             ("br", _) => self.newline(),
+            ("tr", false) if self.rich => {
+                self.ensure_line_start();
+                self.out.push(TABLE_ROW);
+            }
+            ("td" | "th", false) if self.rich => {
+                if !self.out.ends_with(TABLE_ROW) {
+                    self.out.push(TABLE_CELL);
+                }
+                self.cells += 1;
+            }
+            ("td" | "th", true) if self.rich => self.cells = self.cells.saturating_sub(1),
             ("p" | "div" | "li" | "tr" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6", true) => {
                 if !self.at_line_start() {
                     self.newline()
@@ -827,6 +849,21 @@ mod tests {
         assert!(l.contains(r#"<a href="https://d.io/x_y" "#) && l.contains(">docs</a>"), "{l}");
         // and back
         assert_eq!(to_plain(&from_markdown("1. um\n2. dois\n---\n- x")), "1. um\n2. dois\n──────────\n• x");
+    }
+
+    #[test]
+    fn tables() {
+        let html = "<table><tr><th>Name</th><th>Qty</th></tr><tr><td><p>apple</p></td><td>3</td></tr></table>";
+        let rich = to_rich(html);
+        let rows: Vec<&str> = rich.text.lines().filter(|l| l.starts_with(TABLE_ROW)).collect();
+        assert_eq!(rows.len(), 2);
+        let plain: Vec<String> = rows
+            .iter()
+            .map(|r| r.chars().filter(|c| style::of(*c).is_none() && *c != TABLE_ROW).collect::<String>())
+            .map(|r| r.replace(TABLE_CELL, "|").trim().to_string())
+            .collect();
+        assert_eq!(plain, ["Name|Qty", "apple |3"]);
+        assert_eq!(to_plain(html).lines().next(), Some("Name │ Qty"));
     }
 
     #[test]
