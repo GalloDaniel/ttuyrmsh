@@ -216,6 +216,8 @@ struct App {
     mouse: bool,
     /// RSS in the status line (--stats)
     stats: bool,
+    /// chats where you were mentioned since you last opened them
+    mentioned: HashSet<String>,
     /// history backfill progress, while it is not complete
     backfill: Option<ttuyrmsh_core::backfill::Progress>,
     /// when this run started (ms): older new messages came from catch-up
@@ -390,6 +392,7 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         quit: false,
         mouse,
         stats,
+        mentioned: HashSet::new(),
         backfill: None,
         started_ms: chrono::Utc::now().timestamp_millis() as u64,
         list_area: Rect::default(),
@@ -874,6 +877,7 @@ impl App {
         if stale {
             self.load_info(&id);
         }
+        self.mentioned.remove(&id);
         if self.unread.remove(&id) {
             if let Some(m) = self.conv(&id).and_then(|c| c.last_message.clone()) {
                 self.mark_read(&id, &m);
@@ -1186,9 +1190,14 @@ impl App {
                         self.mark_read(&id, &message);
                     } else {
                         self.unread.insert(id.clone());
+                        let at_me = message.mentions(&self.me);
+                        if at_me {
+                            self.mentioned.insert(id.clone());
+                        }
                         // what arrived while closed (catch-up) is unread, not news
                         if self.notify && message.sort_key().0 >= self.started_ms {
                             let title = self.title(&conversation);
+                            let title = if at_me { format!("@ {title}") } else { title };
                             let who = message.imdisplayname.clone().unwrap_or_default();
                             desktop_notify(&title, &who, &message.preview());
                         }
@@ -1964,7 +1973,12 @@ impl App {
                     Style::new()
                 };
                 ListItem::new(Line::from(vec![
-                    Span::styled(if unread { "● " } else { "  " }, Style::new().fg(Color::Cyan)),
+                    // @: you were mentioned there since you last opened it
+                    if self.mentioned.contains(&c.id) {
+                        Span::styled("@ ", Style::new().fg(Color::Rgb(250, 180, 80)).add_modifier(Modifier::BOLD))
+                    } else {
+                        Span::styled(if unread { "● " } else { "  " }, Style::new().fg(Color::Cyan))
+                    },
                     Span::styled(format!("{} ", kind_icon(c.kind())), Style::new().fg(Color::DarkGray)),
                     Span::styled(fit(&self.title(c), name_w), style),
                     Span::styled(format!(" {time:>5}"), Style::new().fg(Color::DarkGray)),

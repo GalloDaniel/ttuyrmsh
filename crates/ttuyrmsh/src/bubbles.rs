@@ -9,7 +9,7 @@
 
 use std::hash::{Hash, Hasher};
 
-use ttuyrmsh_core::activity::Activity;
+use ttuyrmsh_core::activity::{Activity, Importance};
 use ttuyrmsh_core::chatsvc::Message;
 use ttuyrmsh_core::html;
 use ttuyrmsh_core::profiles::Names;
@@ -381,6 +381,13 @@ fn message_rows(m: &Message, o: &Opts, bg: Color, accent: Color, max_inner: usiz
     };
     let mut rows = Vec::new();
 
+    if let Some(imp) = m.importance() {
+        let (t, fg) = match imp {
+            Importance::High => ("❗ IMPORTANT", Color::Rgb(240, 150, 80)),
+            Importance::Urgent => ("❗❗ URGENT", Color::Rgb(250, 90, 90)),
+        };
+        rows.push(Row::new(vec![Span::styled(t, Style::new().fg(fg).bg(bg).add_modifier(Modifier::BOLD))], width_of(t)));
+    }
     if let Some(orig) = m.forwarded_from() {
         let who = if orig == o.me {
             "you".to_string()

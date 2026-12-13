@@ -61,7 +61,28 @@ impl Activity {
     }
 }
 
+/// A message marked important or urgent by its sender.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Importance {
+    High,
+    Urgent,
+}
+
 impl Message {
+    pub fn importance(&self) -> Option<Importance> {
+        match self.properties.get("importance")?.as_str()?.to_ascii_lowercase().as_str() {
+            "high" | "important" => Some(Importance::High),
+            "urgent" => Some(Importance::Urgent),
+            _ => None,
+        }
+    }
+
+    /// Whether `me` is mentioned, by name or through @everyone.
+    pub fn mentions(&self, me: &str) -> bool {
+        let Some(Value::Array(list)) = self.prop_json("mentions") else { return false };
+        list.iter().any(|m| m["mri"].as_str() == Some(me) || m["mentionType"].as_str() == Some("everyone"))
+    }
+
     /// One line for chat lists and notifications: the text, else the
     /// card's title, else the files.
     pub fn preview(&self) -> String {
@@ -337,6 +358,17 @@ mod tests {
         let m = msg("ThreadActivity/MemberJoined", r#"{"eventtime":1,"initiator":"8:orgid:a","members":[{"id":"8:teamsvisitor:x","friendlyname":"Guest"}]}"#, json!({}));
         assert_eq!(m.activity(), Some(Activity::Joined { who: vec![("8:teamsvisitor:x".into(), "Guest".into())] }));
         assert!(!m.is_chat());
+    }
+
+    #[test]
+    fn importance_and_mentions() {
+        let m = msg("RichText/Html", "<p>x</p>", json!({ "importance": "urgent",
+            "mentions": r#"[{"mri":"8:orgid:me","mentionType":"person"}]"# }));
+        assert_eq!(m.importance(), Some(Importance::Urgent));
+        assert!(m.mentions("8:orgid:me") && !m.mentions("8:orgid:other"));
+        let all = msg("RichText/Html", "<p>x</p>", json!({ "mentions": r#"[{"mri":"x","mentionType":"everyone"}]"# }));
+        assert!(all.mentions("8:orgid:other"));
+        assert_eq!(all.importance(), None);
     }
 
     #[test]
