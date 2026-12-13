@@ -391,7 +391,9 @@ fn message_rows(m: &Message, o: &Opts, bg: Color, accent: Color, max_inner: usiz
     };
     let mut rows = Vec::new();
     if m.is_removed() {
-        let t = "🗑 message deleted";
+        // 🗑 is a text-style emoji: counted one column, drawn two by most
+        // terminals, so one more space keeps the gap
+        let t = "🗑  message deleted";
         return vec![Row::new(vec![Span::styled(t, dim.add_modifier(Modifier::ITALIC))], width_of(t))];
     }
 
@@ -560,12 +562,13 @@ fn table_rows(lines: &[&str], max_inner: usize, base: Style, bg: Color, links: &
     }
     let line_st = Style::new().fg(DIM).bg(bg);
     let rule = |l: &str, m: &str, r: &str| -> Row {
+        let line = if l == "╞" { "═" } else { "─" };
         let mut t = l.to_string();
         for (i, w) in widths.iter().enumerate() {
             if i > 0 {
                 t.push_str(m);
             }
-            t.push_str(&"─".repeat(w + 2));
+            t.push_str(&line.repeat(w + 2));
         }
         t.push_str(r);
         let w = width_of(&t);
@@ -596,8 +599,9 @@ fn table_rows(lines: &[&str], max_inner: usize, base: Style, bg: Color, links: &
             x += 2;
             rows.push(Row { spans, width: x, hits, pre: false, rule: false });
         }
-        if r == 0 && table.len() > 1 {
-            rows.push(rule("├", "┼", "┤"));
+        if r + 1 < table.len() {
+            // the header's rule is doubled; one between every other row
+            rows.push(if r == 0 { rule("╞", "╪", "╡") } else { rule("├", "┼", "┤") });
         }
     }
     rows.push(rule("└", "┴", "┘"));
@@ -1019,7 +1023,7 @@ mod tests {
             [
                 "┌───────────┬─────┐",
                 "│ Name      │ Qty │",
-                "├───────────┼─────┤",
+                "╞═══════════╪═════╡",
                 "│ apple pie │ 3   │",
                 "└───────────┴─────┘",
             ]

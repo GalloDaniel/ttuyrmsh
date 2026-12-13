@@ -1280,9 +1280,8 @@ impl App {
             }
             Msg::Synced(Ok(events)) => {
                 self.on_events(events);
-                // edits, deletions and reactions now come as sync events; a
-                // reload of the open conversation now and then stays as a
-                // safety net until push (Trouter) replaces polling
+                // edits, deletions and reactions come as sync events: the
+                // open conversation needs no reloads
                 self.ticks += 1;
                 match self.open.clone() {
                     Some(id) if id == SAVED_ID => {
@@ -1291,9 +1290,6 @@ impl App {
                         }
                     }
                     Some(id) => {
-                        if self.ticks % 12 == 0 {
-                            self.load_history(&id);
-                        }
                         // presence changes: refresh the header now and then
                         if self.ticks % 6 == 0 {
                             self.load_info(&id);
