@@ -101,9 +101,17 @@ to be confirmed with `inventory`):
    - Check whether the Teams media service offers reduced versions of
      images (thumbnails), for the preview experiment.
 1. **Sync foundations**
-   - Tests for `sync.rs` (cursor and window logic is pure).
+   - Tests for `sync.rs` (cursor and window logic is pure). Done:
+     `ChatSync::apply` holds the logic, `tick` only does the requests.
    - Widen `sync::Event` beyond `NewMessage`: `Edited`, `Deleted`,
-     `ReactionsChanged`, `ReadElsewhere`, later `Typing`.
+     `ReactionsChanged`, `ReadElsewhere`, later `Typing`. Done (Typing
+     waits for Trouter): `Changed { change: Edited | Deleted | Reactions }`
+     and `ReadElsewhere`. The service filters messages by `version` (time
+     of the last change), so edits and reactions on old messages come
+     back with their old id; the cursor follows versions, and
+     `lastUpdatedMessageVersion` on the conversation says whether its
+     messages need fetching at all. The TUI's reload of the open
+     conversation went from every 3 ticks to every 12, as a safety net.
    - Compact message struct, designed from the inventory.
 2. **Disk cache (SQLite)**
    - `~/.local/share/ttuyrmsh/cache.db`, mode 0600, small page cache, no

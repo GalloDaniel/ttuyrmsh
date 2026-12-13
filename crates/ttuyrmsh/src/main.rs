@@ -313,20 +313,21 @@ async fn watch(http: &Client, interval: u64, since_minutes: u64, notify: bool) -
         match result {
             Ok(events) => {
                 delay = base;
-                let wanted: Vec<String> = events
-                    .iter()
-                    .filter_map(|Event::NewMessage { conversation, .. }| {
-                        conversation.other_member(&s.me)
+                // `watch` prints what arrives; changes to old messages and
+                // reads elsewhere are for the TUI
+                let events: Vec<_> = events
+                    .into_iter()
+                    .filter_map(|e| match e {
+                        Event::NewMessage { conversation, message } if message.is_chat() => Some((conversation, message)),
+                        _ => None,
                     })
                     .collect();
+                let wanted: Vec<String> =
+                    events.iter().filter_map(|(conversation, _)| conversation.other_member(&s.me)).collect();
                 if !wanted.is_empty() {
                     let _ = names.resolve(http, &s, wanted).await;
                 }
-                for Event::NewMessage {
-                    conversation,
-                    message,
-                } in events
-                {
+                for (conversation, message) in events {
                     let mine = message.sender_mri() == Some(s.me.as_str());
                     let title = conversation.title(&s.me, &names);
                     let who = if mine {

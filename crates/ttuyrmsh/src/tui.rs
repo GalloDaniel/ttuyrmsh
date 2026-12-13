@@ -586,6 +586,7 @@ impl App {
             originalarrivaltime: Some(now.to_rfc3339()),
             composetime: None,
             clientmessageid: Some(cmid.clone()),
+            version: None,
             properties: json!({ "ttuyrmsh": "pending" }),
         };
         merge(self.history.entry(conv.clone()).or_default(), vec![echo]);
@@ -931,8 +932,9 @@ impl App {
             }
             Msg::Synced(Ok(events)) => {
                 self.on_events(events);
-                // reactions and edits don't show up as new messages: refresh
-                // the open conversation every few ticks to pick them up
+                // edits, deletions and reactions now come as sync events; a
+                // reload of the open conversation now and then stays as a
+                // safety net until push (Trouter) replaces polling
                 self.ticks += 1;
                 match self.open.clone() {
                     Some(id) if id == SAVED_ID => {
@@ -941,7 +943,7 @@ impl App {
                         }
                     }
                     Some(id) => {
-                        if self.ticks % 3 == 0 {
+                        if self.ticks % 12 == 0 {
                             self.load_history(&id);
                         }
                         // presence changes: refresh the header now and then
@@ -978,32 +980,59 @@ impl App {
             self.status.clear();
         }
         let mut new_people = false;
-        for Event::NewMessage { conversation, message } in events {
+        let mut mentioned: Vec<String> = Vec::new();
+        for ev in events {
+            let conversation = ev.conversation().clone();
             let id = conversation.id.clone();
-            let mine = message.sender_mri() == Some(self.me.as_str());
             match self.convs.iter_mut().find(|c| c.id == id) {
-                Some(c) => *c = (*conversation).clone(),
+                Some(c) => *c = conversation.clone(),
                 None => {
                     new_people |= conversation.other_member(&self.me).is_some();
-                    self.convs.push((*conversation).clone());
+                    self.convs.push(conversation.clone());
                 }
             }
-            if let Some(h) = self.history.get_mut(&id) {
-                merge(h, vec![message.clone()]);
-            }
-            if mine {
-                continue;
-            }
-            if self.open.as_deref() == Some(id.as_str()) {
-                self.mark_read(&id, &message);
-            } else {
-                self.unread.insert(id.clone());
-                if self.notify {
-                    let title = self.title(&conversation);
-                    let who = message.imdisplayname.clone().unwrap_or_default();
-                    desktop_notify(&title, &who, &message.preview());
+            match ev {
+                Event::NewMessage { message, .. } => {
+                    if let Some(h) = self.history.get_mut(&id) {
+                        merge(h, vec![message.clone()]);
+                    }
+                    if let Some(a) = message.activity() {
+                        mentioned.extend(a.people());
+                    }
+                    // thread and call events are lines, not news
+                    if message.sender_mri() == Some(self.me.as_str()) || !message.is_chat() {
+                        continue;
+                    }
+                    if self.open.as_deref() == Some(id.as_str()) {
+                        self.mark_read(&id, &message);
+                    } else {
+                        self.unread.insert(id.clone());
+                        if self.notify {
+                            let title = self.title(&conversation);
+                            let who = message.imdisplayname.clone().unwrap_or_default();
+                            desktop_notify(&title, &who, &message.preview());
+                        }
+                    }
+                }
+                Event::Changed { message, .. } => {
+                    // edited, deleted or reacted to: the new state replaces
+                    // the old one wherever it is shown
+                    if let Some(h) = self.history.get_mut(&id) {
+                        merge(h, vec![message.clone()]);
+                    }
+                    if let Some(mid) = message.id.as_ref().filter(|m| self.saved_msgs.contains_key(*m)) {
+                        self.saved_msgs.insert(mid.clone(), message.clone());
+                    }
+                }
+                Event::ReadElsewhere { .. } => {
+                    if !conversation.is_unread(&self.me) {
+                        self.unread.remove(&id);
+                    }
                 }
             }
+        }
+        if !mentioned.is_empty() {
+            self.resolve_mris(mentioned);
         }
         self.sort_convs();
         if new_people {

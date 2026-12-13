@@ -44,6 +44,13 @@ pub struct Conversation {
     pub properties: Value,
     #[serde(rename = "lastMessage", default)]
     pub last_message: Option<Message>,
+    /// time of the conversation's last change (ms): messages, reads, members
+    #[serde(default)]
+    pub version: Option<u64>,
+    /// time of the last change to any of its messages (ms), edits and
+    /// reactions on old ones included
+    #[serde(rename = "lastUpdatedMessageVersion", default)]
+    pub last_updated_message_version: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,6 +79,9 @@ pub struct Message {
     pub composetime: Option<String>,
     #[serde(default)]
     pub clientmessageid: Option<String>,
+    /// time of the last change (ms): edits, deletions, reactions
+    #[serde(default)]
+    pub version: Option<String>,
     #[serde(default)]
     pub properties: Value,
 }
