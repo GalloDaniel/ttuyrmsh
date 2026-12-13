@@ -188,11 +188,11 @@ impl Cache {
         Ok(())
     }
 
-    /// Stored conversations, most recently active first.
-    pub fn conversations(&self) -> Result<Vec<Conversation>> {
+    /// The `limit` most recently active stored conversations, newest first.
+    pub fn conversations(&self, limit: u32) -> Result<Vec<Conversation>> {
         let conn = self.conn();
-        let mut q = conn.prepare_cached("SELECT raw FROM conversations ORDER BY last_ms DESC")?;
-        let rows = q.query_map([], |r| r.get::<_, Vec<u8>>(0))?;
+        let mut q = conn.prepare_cached("SELECT raw FROM conversations ORDER BY last_ms DESC LIMIT ?1")?;
+        let rows = q.query_map([limit], |r| r.get::<_, Vec<u8>>(0))?;
         let mut out = Vec::new();
         for raw in rows {
             if let Ok(c) = serde_json::from_slice(&unpack(&raw?)?) {
@@ -333,8 +333,9 @@ mod tests {
             json!({ "id": "new", "lastMessage": { "id": "200" } }),
         ])
         .unwrap();
-        let ids: Vec<String> = c.conversations().unwrap().into_iter().map(|c| c.id).collect();
+        let ids: Vec<String> = c.conversations(10).unwrap().into_iter().map(|c| c.id).collect();
         assert_eq!(ids, ["new", "old"]);
+        assert_eq!(c.conversations(1).unwrap().len(), 1);
         assert_eq!(c.meta("cursor").unwrap(), None);
         c.set_meta("cursor", "42").unwrap();
         assert_eq!(c.meta("cursor").unwrap().as_deref(), Some("42"));

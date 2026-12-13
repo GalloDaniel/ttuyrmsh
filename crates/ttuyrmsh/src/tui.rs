@@ -39,6 +39,10 @@ use crate::bubbles;
 use crate::util::{compact_time, copy_to_clipboard, desktop_notify, fit, kind_icon, message_time, open_url};
 
 const POLL: Duration = Duration::from_secs(5);
+/// cache key of the TUI's sync cursor
+const SYNC_CURSOR: &str = "tui_sync_cursor";
+/// how far back a start catches up on what arrived while closed
+const CATCH_UP_MS: u64 = 3 * 24 * 3600 * 1000;
 const POLL_AFTER_ERROR: Duration = Duration::from_secs(30);
 const HISTORY_PAGE: u32 = 60;
 const LIST_WIDTH: u16 = 36;
@@ -199,6 +203,8 @@ struct App {
     mouse: bool,
     /// RSS in the status line (--stats)
     stats: bool,
+    /// when this run started (ms): older new messages came from catch-up
+    started_ms: u64,
     /// screen areas of the last frame
     list_area: Rect,
     chat_area: Rect,
@@ -270,9 +276,22 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool) -> Result
         let backend = backend.clone();
         let tx = tx.clone();
         tokio::spawn(async move {
-            let mut sync = ChatSync::starting_now();
+            // pick up where the last run stopped (at most a few days back),
+            // so what arrived while closed is not missed
+            let now = chrono::Utc::now().timestamp_millis() as u64;
+            let saved = backend
+                .cache
+                .as_ref()
+                .and_then(|c| c.meta(SYNC_CURSOR).ok().flatten())
+                .and_then(|v| v.parse::<u64>().ok());
+            let mut sync = ChatSync::new(saved.map_or(now, |c| c.clamp(now - CATCH_UP_MS, now)));
             loop {
                 let res = async { sync.tick(&backend.client().await?).await }.await;
+                if res.is_ok() {
+                    if let Some(c) = &backend.cache {
+                        let _ = c.set_meta(SYNC_CURSOR, &sync.cursor_ms().to_string());
+                    }
+                }
                 let delay = if res.is_ok() { POLL } else { POLL_AFTER_ERROR };
                 if tx.send(Msg::Synced(res)).is_err() {
                     break;
@@ -317,6 +336,7 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool) -> Result
         quit: false,
         mouse,
         stats,
+        started_ms: chrono::Utc::now().timestamp_millis() as u64,
         list_area: Rect::default(),
         chat_area: Rect::default(),
         input_area: Rect::default(),
@@ -343,6 +363,13 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool) -> Result
         jump_to: None,
         join_button: None,
     };
+    // the chat list from disk right away; the network one replaces it
+    if let Some(cached) = app.backend.cache.as_ref().and_then(|c| c.conversations(200).ok()) {
+        if !cached.is_empty() {
+            app.handle(Msg::Convs(Ok(cached)));
+            app.status = "updating…".into();
+        }
+    }
     app.load_convs();
     app.load_saved();
 
@@ -1015,7 +1042,8 @@ impl App {
                         self.mark_read(&id, &message);
                     } else {
                         self.unread.insert(id.clone());
-                        if self.notify {
+                        // what arrived while closed (catch-up) is unread, not news
+                        if self.notify && message.sort_key().0 >= self.started_ms {
                             let title = self.title(&conversation);
                             let who = message.imdisplayname.clone().unwrap_or_default();
                             desktop_notify(&title, &who, &message.preview());
