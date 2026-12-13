@@ -17,6 +17,7 @@ use ttuyrmsh_core::sync::{ChatSync, Event};
 use ttuyrmsh_core::{auth, browser, html};
 
 mod bubbles;
+mod inventory;
 mod tui;
 mod util;
 
@@ -32,6 +33,10 @@ struct Cli {
     /// Leave the mouse to the terminal (native text selection); F2 toggles it in the TUI
     #[arg(long, global = true)]
     no_mouse: bool,
+
+    /// Show memory use (RSS and its peak) in the TUI's status line
+    #[arg(long)]
+    stats: bool,
     /// Without a command, ttuyrmsh opens the terminal UI
     #[command(subcommand)]
     cmd: Option<Cmd>,
@@ -80,6 +85,18 @@ enum Cmd {
     },
     /// Join a meeting chat's meeting, or open any chat in Teams web
     Open { chat: String },
+    /// Count message types and fields in recent chats (no text, names or links: safe to share)
+    Inventory {
+        /// How many recent chats to look at
+        #[arg(long, default_value_t = 30)]
+        chats: usize,
+        /// Messages per chat (the latest page)
+        #[arg(short = 'n', long, default_value_t = 200)]
+        limit: u32,
+        /// Print the result as JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// Send a text message to a chat
     Send {
         chat: String,
@@ -93,7 +110,7 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     let http = http_client();
     let Some(cmd) = cli.cmd else {
-        return tui::run(http, !cli.no_notify, !cli.no_mouse).await;
+        return tui::run(http, !cli.no_notify, !cli.no_mouse, cli.stats).await;
     };
     match cmd {
         Cmd::Login { tenant, manual } => login(&http, &tenant, manual).await,
@@ -118,10 +135,11 @@ async fn main() -> Result<()> {
         } => watch(&http, interval, since_minutes, notify).await,
         Cmd::Open { chat } => open(&http, &chat).await,
         Cmd::Send { chat, text } => send(&http, &chat, &text.join(" ")).await,
+        Cmd::Inventory { chats, limit, json } => inventory::run(&http, chats, limit, json).await,
     }
 }
 
-async fn load(http: &Client) -> Result<Session> {
+pub(crate) async fn load(http: &Client) -> Result<Session> {
     let mut s = Session::load()?;
     s.ensure_fresh(http).await?;
     Ok(s)

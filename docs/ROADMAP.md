@@ -51,7 +51,11 @@ screen lives in memory.
 `Message::is_chat()` (`crates/ttuyrmsh-core/src/chatsvc.rs`) accepts only
 the `Text`, `RichText` and `RichText/Html` types, and `is_deleted()` treats
 an empty `content` as deleted. Messages that are only a file or only a bot
-card may therefore be hidden entirely. Not confirmed yet.
+card may therefore be hidden entirely. **Confirmed** by `ttuyrmsh
+inventory` (30 chats, 5327 messages, 2026-12-13): 10 messages had empty
+content and no `deletetime`, all 10 with files, and were hidden. Also
+hidden by the type filter: `RichText/Media_Card` (bot cards),
+`Event/Call`, call recordings and transcripts, and `ThreadActivity/*`.
 
 ## Message JSON: what we read and what we ignore
 

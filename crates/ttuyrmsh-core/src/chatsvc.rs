@@ -404,6 +404,17 @@ impl ChatClient {
         self.page(&path).await
     }
 
+    /// The latest `page_size` messages as the service sent them (for
+    /// `inventory`: fields `Message` does not read yet).
+    pub async fn latest_page_raw(&self, conv_id: &str, page_size: u32) -> Result<Vec<Value>> {
+        let path = format!(
+            "/v1/users/ME/conversations/{}/messages?view=msnp24Equivalent|supportsMessageProperties&pageSize={page_size}&startTime=1",
+            encode(conv_id)
+        );
+        let v = self.get_json(&path).await?;
+        Ok(v["messages"].as_array().cloned().unwrap_or_default())
+    }
+
     /// The page behind a `Page::older` link.
     pub async fn older_page(&self, link: &str) -> Result<Page> {
         // the link is absolute; follow it only on our own chat service

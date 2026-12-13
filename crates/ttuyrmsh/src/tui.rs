@@ -190,6 +190,8 @@ struct App {
 
     // ---- mouse ----
     mouse: bool,
+    /// RSS in the status line (--stats)
+    stats: bool,
     /// screen areas of the last frame
     list_area: Rect,
     chat_area: Rect,
@@ -231,7 +233,7 @@ fn set_mouse(on: bool) {
     let _ = out.flush();
 }
 
-pub async fn run(http: Client, notify: bool, mouse: bool) -> Result<()> {
+pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool) -> Result<()> {
     let mut session = Session::load()?;
     session.ensure_fresh(&http).await?;
     let me = session.me.clone();
@@ -306,6 +308,7 @@ pub async fn run(http: Client, notify: bool, mouse: bool) -> Result<()> {
         status: "loading chats…".into(),
         quit: false,
         mouse,
+        stats,
         list_area: Rect::default(),
         chat_area: Rect::default(),
         input_area: Rect::default(),
@@ -2230,6 +2233,14 @@ impl App {
             (hints.to_string(), Style::new().fg(Color::DarkGray))
         };
         f.render_widget(Paragraph::new(format!(" {text}")).style(style), area);
+        if self.stats {
+            if let Some((rss, peak)) = crate::util::rss_kib() {
+                let s = format!(" RSS {} · peak {} ", crate::util::mib(rss), crate::util::mib(peak));
+                let w = (width_of(&s) as u16).min(area.width);
+                let r = Rect::new(area.right() - w, area.y, w, 1);
+                f.render_widget(Paragraph::new(s).style(Style::new().fg(Color::Black).bg(Color::Rgb(150, 150, 150))), r);
+            }
+        }
     }
 }
 
