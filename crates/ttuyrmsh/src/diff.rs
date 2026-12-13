@@ -1,5 +1,9 @@
 //! Word-level diff between two versions of a message, for the edit history.
 
+/// One version in a message's history: when (as a label), and its
+/// changes from the version before (the first is all `Same`).
+pub type Entry = (String, Vec<(Kind, String)>);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Same,

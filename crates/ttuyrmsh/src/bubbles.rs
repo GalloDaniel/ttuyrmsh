@@ -13,7 +13,7 @@ use ttuyrmsh_core::activity::{Activity, Importance};
 use ttuyrmsh_core::chatsvc::Message;
 use ttuyrmsh_core::html;
 use ttuyrmsh_core::profiles::Names;
-use ttuyrmsh_core::reactions::{emoji_for, QUICK};
+use ttuyrmsh_core::reactions::emoji_for;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ttuyrmsh_core::html::style;
@@ -34,6 +34,10 @@ pub struct Opts<'a> {
     pub compact: bool,
     /// ids of saved messages (their save button reads "unsave")
     pub saved: &'a std::collections::HashSet<String>,
+    /// the emoji picker, open under the selected message
+    pub picker: Option<&'a crate::picker::Picker>,
+    /// versions shown under the selected message: (message key, entries)
+    pub history: Option<(&'a str, &'a [crate::diff::Entry])>,
 }
 
 /// Stable identity of a message in the UI: the server id, or for local
@@ -59,6 +63,8 @@ pub enum Target {
     Delete(String),
     /// earlier versions of an edited or deleted message
     History(String),
+    /// open the emoji picker on a message
+    ReactMenu(String),
     /// toggle reaction `key` on message `msg`
     React { msg: String, key: String },
     /// a link in a message
@@ -82,6 +88,8 @@ pub struct Rendered {
     pub selected: Option<(usize, usize)>,
     /// innermost targets last
     pub hits: Vec<Hit>,
+    /// emoji per row in the open picker (its arrow keys move by this)
+    pub picker_cols: usize,
 }
 
 const MINE_BG: Color = Color::Rgb(54, 54, 96);
@@ -713,16 +721,7 @@ fn under_bubble(out: &mut Rendered, m: &Message, left: usize, selected: bool, bg
         if m.is_edited() {
             push(vec![Span::styled("h", key_st), Span::styled(" history", label)], Target::History(msg.clone()));
         }
-        for (i, (react, emoji)) in QUICK.iter().enumerate() {
-            push(
-                vec![
-                    Span::styled((i + 1).to_string(), key_st),
-                    Span::styled(" ", label),
-                    Span::styled(emoji.to_string(), heart(emoji, label)),
-                ],
-                Target::React { msg: msg.clone(), key: react.to_string() },
-            );
-        }
+        push(vec![Span::styled("+", key_st), Span::styled(" react", label)], Target::ReactMenu(msg.clone()));
     }
     finish_under(out, items, left, o);
 }
@@ -758,6 +757,166 @@ fn finish_under(out: &mut Rendered, items: Vec<(Vec<Span<'static>>, Target)>, le
     out.lines.push(Line::from(spans));
 }
 
+const PANEL_BG: Color = Color::Rgb(40, 43, 52);
+
+/// Rows of a panel opened under a message: spans and their own targets
+/// (columns from the panel's inner left edge).
+type PanelRow = (Vec<Span<'static>>, Vec<(usize, usize, Target)>);
+
+/// The picker or the history of the selected message, as a box of rows
+/// starting at the bubble's left edge, padded to one width.
+fn panels(out: &mut Rendered, m: &Message, left: usize, o: &Opts) {
+    let k = key(m);
+    let width = o.width.saturating_sub(left + 1).clamp(12, 64).min(o.width.saturating_sub(2));
+    let left = left.min(o.width.saturating_sub(width + 1)).max(1);
+    let inner = width.saturating_sub(2);
+    let rows = match (o.picker, o.history) {
+        (Some(p), _) if p.msg == k => {
+            let (rows, cols) = picker_rows(m, p, inner);
+            out.picker_cols = cols;
+            rows
+        }
+        (_, Some((h, entries))) if h == k => history_rows(entries, inner),
+        _ => return,
+    };
+    let bg = Style::new().bg(PANEL_BG);
+    for (spans, hits) in std::iter::once((Vec::new(), Vec::new())).chain(rows).chain(std::iter::once((Vec::new(), Vec::new()))) {
+        let used: usize = spans.iter().map(|s| width_of(&s.content)).sum();
+        let line = out.lines.len();
+        for (x0, x1, target) in hits {
+            out.hits.push(Hit { line, x0: left + 1 + x0, x1: left + 1 + x1, target });
+        }
+        let mut l = vec![Span::raw(" ".repeat(left)), Span::styled(" ", bg)];
+        l.extend(spans.into_iter().map(|s| {
+            let st = s.style.bg(s.style.bg.unwrap_or(PANEL_BG));
+            Span::styled(s.content, st)
+        }));
+        l.push(Span::styled(" ".repeat(inner.saturating_sub(used) + 1), bg));
+        out.lines.push(Line::from(l));
+    }
+}
+
+/// Search line, a page of emoji, and a line with the picked one's name.
+fn picker_rows(m: &Message, p: &crate::picker::Picker, inner: usize) -> (Vec<PanelRow>, usize) {
+    const PAGE: usize = 5;
+    let dim = Style::new().fg(DIM);
+    let found = p.matches();
+    let cols = (inner / 3).max(1);
+    let mut rows: Vec<PanelRow> = Vec::new();
+    let count = format!("{}", found.len());
+    let search = format!("🔍 {}", p.query);
+    let pad = inner.saturating_sub(width_of(&search) + 1 + width_of(&count));
+    rows.push((
+        vec![
+            Span::raw(search),
+            Span::styled("▏", Style::new().fg(MARKER)),
+            Span::raw(" ".repeat(pad)),
+            Span::styled(count, dim),
+        ],
+        Vec::new(),
+    ));
+    if found.is_empty() {
+        rows.push((vec![Span::styled("no emoji has that name", dim)], Vec::new()));
+        return (rows, cols);
+    }
+    let sel = p.sel.min(found.len() - 1);
+    let total_rows = found.len().div_ceil(cols);
+    let first = (sel / cols / PAGE) * PAGE;
+    for r in first..(first + PAGE).min(total_rows) {
+        let mut spans = Vec::new();
+        let mut hits = Vec::new();
+        for (c, e) in found.iter().enumerate().skip(r * cols).take(cols) {
+            let st = if c == sel { Style::new().bg(lift(lift(PANEL_BG))) } else { Style::new() };
+            let x = (c - r * cols) * 3;
+            hits.push((x, x + 3, Target::React { msg: key(m), key: crate::picker::key_on(m, e) }));
+            spans.push(Span::styled(" ", st));
+            spans.push(Span::styled(e.emoji, st));
+        }
+        rows.push((spans, hits));
+    }
+    let page = format!("{}/{}", first / PAGE + 1, total_rows.div_ceil(PAGE));
+    let name = found[sel].name;
+    let hint = " · ←↑↓→ Enter · Esc";
+    let room = inner.saturating_sub(width_of(&page) + width_of(hint) + 1);
+    let name = crate::util::fit(name, room).trim_end().to_string();
+    let pad = inner.saturating_sub(width_of(&name) + width_of(hint) + width_of(&page));
+    rows.push((
+        vec![
+            Span::styled(name, Style::new().fg(Color::Rgb(225, 225, 225))),
+            Span::styled(hint, dim),
+            Span::raw(" ".repeat(pad)),
+            Span::styled(page, dim),
+        ],
+        Vec::new(),
+    ));
+    (rows, cols)
+}
+
+/// Each version: when, then its words, removed ones struck, added green.
+fn history_rows(entries: &[crate::diff::Entry], inner: usize) -> Vec<PanelRow> {
+    let mut rows: Vec<PanelRow> = vec![(vec![Span::styled("history · h or Esc closes", Style::new().fg(DIM))], Vec::new())];
+    for (label, changes) in entries {
+        rows.push((Vec::new(), Vec::new()));
+        rows.push((vec![Span::styled(label.clone(), Style::new().fg(DIM).add_modifier(Modifier::BOLD))], Vec::new()));
+        rows.extend(diff_lines(changes, inner).into_iter().map(|l| (l.spans, Vec::new())));
+    }
+    rows
+}
+
+/// Diff runs as wrapped lines: removed text red and struck out, added green.
+pub(crate) fn diff_lines(changes: &[(crate::diff::Kind, String)], width: usize) -> Vec<Line<'static>> {
+    use crate::diff::Kind;
+    let style = |k: Kind| match k {
+        Kind::Same => Style::new(),
+        Kind::Removed => Style::new().fg(Color::LightRed).add_modifier(Modifier::CROSSED_OUT),
+        Kind::Added => Style::new().fg(Color::LightGreen).add_modifier(Modifier::BOLD),
+    };
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut cur: Vec<Span<'static>> = Vec::new();
+    let mut col = 0usize;
+    for (kind, text) in changes {
+        for (n, part) in text.split('\n').enumerate() {
+            if n > 0 {
+                lines.push(Line::from(std::mem::take(&mut cur)));
+                col = 0;
+            }
+            for word in part.split_inclusive(' ') {
+                let mut word = word.to_string();
+                let mut w = width_of(&word);
+                if col > 0 && col + w > width {
+                    lines.push(Line::from(std::mem::take(&mut cur)));
+                    col = 0;
+                    if *kind == Kind::Same {
+                        word = word.trim_start().to_string();
+                        w = width_of(&word);
+                    }
+                }
+                // a word wider than the panel: cut it
+                while w > width {
+                    let mut used = 0;
+                    let cut = word
+                        .char_indices()
+                        .find(|(_, c)| {
+                            used += UnicodeWidthChar::width(*c).unwrap_or(0);
+                            used > width
+                        })
+                        .map_or(word.len(), |(i, _)| i);
+                    let rest = word.split_off(cut);
+                    lines.push(Line::from(Span::styled(word, style(*kind))));
+                    word = rest;
+                    w = width_of(&word);
+                }
+                col += w;
+                cur.push(Span::styled(word, style(*kind)));
+            }
+        }
+    }
+    if !cur.is_empty() {
+        lines.push(Line::from(cur));
+    }
+    lines
+}
+
 /// One of your messages that is on the server and can still change.
 pub fn is_own(m: &Message, me: &str) -> bool {
     m.sender_mri() == Some(me)
@@ -770,7 +929,7 @@ pub fn is_own(m: &Message, me: &str) -> bool {
 /// Renders the conversation: lines, the selected message's range and
 /// the clickable targets.
 pub fn render(history: &[Message], o: &Opts) -> Rendered {
-    let mut out = Rendered { lines: Vec::new(), selected: None, hits: Vec::new() };
+    let mut out = Rendered { lines: Vec::new(), selected: None, hits: Vec::new(), picker_cols: 0 };
     // text columns inside a bubble: ~75% of the pane, minus 1 col padding each side
     let max_inner = (o.width * 3 / 4)
         .saturating_sub(2)
@@ -847,6 +1006,9 @@ pub fn render(history: &[Message], o: &Opts) -> Rendered {
             let k = key(m);
             let left = draw_bubble(&mut out, rows, &k, mine, bubble_bg, o);
             under_bubble(&mut out, m, left, selected, bubble_bg, accent, o);
+            if selected {
+                panels(&mut out, m, left, o);
+            }
             if selected {
                 out.selected = Some((start, out.lines.len()));
             }
@@ -966,8 +1128,28 @@ mod tests {
         for conv in cache.conversations(1000).unwrap() {
             let msgs = cache.messages_before(&conv.id, None, 100_000).unwrap();
             total += msgs.len();
-            for width in [30, 60, 120] {
-                let o = Opts { me: "8:orgid:nobody", names: &names, width, selected: None, group: true, compact: false, saved: &saved };
+            // the last message selected with the picker open, and the last
+            // edited one with its history: their panels are checked too
+            let last = msgs.iter().rev().find(|m| m.is_chat()).map(key);
+            let edited = msgs.iter().rev().find(|m| m.is_edited() && m.is_chat()).map(key);
+            let picker = last.clone().map(|k| {
+                let mut p = crate::picker::Picker::new(k);
+                p.sel = 200;
+                p
+            });
+            let entries = vec![("edited".to_string(), crate::diff::words("um texto qualquer", "outro texto bem mais comprido que o primeiro"))];
+            for (width, sel) in [30, 60, 120].into_iter().flat_map(|w| [(w, None), (w, last.as_deref()), (w, edited.as_deref())]) {
+                let o = Opts {
+                    me: "8:orgid:nobody",
+                    names: &names,
+                    width,
+                    selected: sel,
+                    group: true,
+                    compact: false,
+                    saved: &saved,
+                    picker: picker.as_ref(),
+                    history: edited.as_deref().map(|k| (k, entries.as_slice())),
+                };
                 let out = render(&msgs, &o);
                 for l in out.lines.iter().filter(|l| l.width() > width) {
                     let shape: String = l

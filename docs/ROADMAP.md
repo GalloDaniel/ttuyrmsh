@@ -196,8 +196,12 @@ to be confirmed with `inventory`):
      versions with date and time and a word-level diff between them,
      computed on demand for that one message. Deleted messages show
      "message deleted" and open the same history. Done: `h` (or the
-     button) opens a window over the chat; versions that only changed
-     reactions are skipped; text the sync never saw says so.
+     button) opens the versions under the message; versions that only
+     changed reactions are skipped; text the sync never saw says so.
+   - **Reactions:** one "+ react" button opens every emoji under the
+     message, searchable by name. Keys sent: a Teams name seen in real
+     reactions, else a code point key seen, else `<code points>_<name>`
+     made the same way (to confirm in Teams that those show).
 5. **Sending attachments**
    - **Toolbar above the message box**, like Teams': formatting (bold,
      italic, code, list, quote, link, insert table), attach, and later AI

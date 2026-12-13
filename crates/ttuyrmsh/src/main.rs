@@ -19,6 +19,7 @@ use ttuyrmsh_core::{auth, browser, html};
 mod bubbles;
 mod diff;
 mod inventory;
+mod picker;
 mod tui;
 mod util;
 
