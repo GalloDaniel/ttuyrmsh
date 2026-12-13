@@ -992,6 +992,54 @@ mod tests {
         assert!(worst.is_empty(), "lines wider than the pane, widest first:\n{}", worst.join("\n"));
     }
 
+    /// Every cached chat message, HTML -> Markdown -> HTML, reads the
+    /// same (whitespace aside). Prints only shapes, letters masked.
+    /// `cargo test --release -p ttuyrmsh -- --ignored markdown_round_trip`
+    #[test]
+    #[ignore]
+    fn markdown_round_trip() {
+        let cache = ttuyrmsh_core::cache::Cache::open_default().unwrap();
+        // table separators and empty quoted lines are layout, not text
+        let squash = |s: &str| {
+            s.split_whitespace()
+                .map(|w| w.trim_matches(':'))
+                .filter(|w| !matches!(*w, "" | ">" | "│" | "|"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let mask = |s: &str| -> String { s.chars().map(|c| if c.is_alphanumeric() { 'x' } else { c }).collect() };
+        let (mut total, mut bad, mut downgraded) = (0, Vec::new(), 0);
+        for conv in cache.conversations(1000).unwrap() {
+            for m in cache.messages_before(&conv.id, None, 100_000).unwrap() {
+                if !m.is_chat() || m.is_card() {
+                    continue;
+                }
+                let content = m.content.as_deref().unwrap_or("");
+                let body = html::split_reply(content).map_or_else(|| content.to_string(), |(_, rest)| rest);
+                let md = ttuyrmsh_core::tomd::to_markdown(&body);
+                if md.lost.contains(&"images") {
+                    continue;
+                }
+                total += 1;
+                if md.lost.iter().any(|l| l.ends_with("formatting")) {
+                    downgraded += 1;
+                }
+                let (a, b) = (squash(&html::to_plain(&body)), squash(&html::to_plain(&html::from_markdown(&md.text))));
+                if a != b && bad.len() < 12 {
+                    // around the first word that differs
+                    let (wa, wb): (Vec<&str>, Vec<&str>) = (a.split(' ').collect(), b.split(' ').collect());
+                    let i = wa.iter().zip(&wb).take_while(|(x, y)| x == y).count();
+                    let near = |w: &[&str]| w[i.saturating_sub(4)..(i + 6).min(w.len())].join(" ");
+                    let at = md.text.find(wb.get(i).copied().unwrap_or("")).unwrap_or(0);
+                    let md_near: String = md.text[..at].chars().rev().take(60).collect::<Vec<_>>().into_iter().rev().chain(md.text[at..].chars().take(80)).collect();
+                    bad.push(format!("{:?}\n   {:?}\n   md {:?}", mask(&near(&wa)), mask(&near(&wb)), mask(&md_near)));
+                }
+            }
+        }
+        eprintln!("checked {total} messages, {downgraded} with formatting dropped");
+        assert!(bad.is_empty(), "differ:\n{}", bad.join("\n"));
+    }
+
     #[test]
     fn own_messages() {
         let msg = |from: &str, id: &str, props: serde_json::Value| -> Message {

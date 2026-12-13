@@ -784,11 +784,16 @@ impl App {
         };
         let content = m.content.as_deref().unwrap_or("");
         let body = html::split_reply(content).map_or_else(|| content.to_string(), |(_, rest)| rest);
+        // as Markdown, so the formatting goes back as it was
+        let md = ttuyrmsh_core::tomd::to_markdown(&body);
         self.clear_input();
-        self.input = html::to_plain(&body).chars().collect();
+        self.input = md.text.chars().collect();
         self.cursor = self.input.len();
         self.reply_to = None;
         self.editing = Some(m);
+        if !md.lost.is_empty() {
+            self.status = format!("editing: {} will not survive this edit", md.lost.join(" and "));
+        }
         self.selected_msg = None;
         self.focus = Focus::Input;
     }

@@ -188,8 +188,8 @@ to be confirmed with `inventory`):
      its events, chat rules kept: line breaks, quotes end at the next
      plain line, `---` is always a rule). Binary +0.5 MB.
 4. **Edit and delete own messages**, shown both ways through the new
-   events. Done: `e` puts the text in the input box (a reply keeps its
-   quote; formatting comes back as plain text), `d` twice deletes; both
+   events. Done: `e` puts the text in the input box as Markdown (a reply
+   keeps its quote; mentions and images cannot come back, and it says so), `d` twice deletes; both
    show at once and are undone if the server refuses. Also
    `ttuyrmsh edit/delete <chat> <id>`; `send` prints the new id.
    - **Edit history with a diff.** On a selected message, a key shows its
@@ -348,6 +348,10 @@ to be confirmed with `inventory`):
   renders every cached message at widths 30/60/120 and fails on any line
   wider than the pane, showing only its shape (letters masked). Run it
   after touching `bubbles.rs`.
+- `cargo test --release -p ttuyrmsh -- --ignored markdown_round_trip
+  --nocapture` sends every cached message HTML -> Markdown -> HTML and
+  fails if the text changes (45k messages: 11 lose formatting, none text).
+  Run it after touching `tomd.rs` or `from_markdown`.
 - Split `tui.rs` (one large `impl App`) into chat list, conversation and
   message box before it grows further.
 - ~~Release profile in `Cargo.toml`~~ done: `lto`, `codegen-units = 1`,
