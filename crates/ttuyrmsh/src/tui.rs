@@ -171,6 +171,14 @@ struct App {
 
     input: Vec<char>,
     cursor: usize,
+    /// the other end of the selected text in the message box (Shift+arrows
+    /// or a mouse drag); the selection runs from here to the cursor
+    sel_anchor: Option<usize>,
+    /// a mouse drag is selecting in the message box
+    input_drag: bool,
+    /// the message box as drawn: each row's chars, and the first row shown
+    input_rows: Vec<std::ops::Range<usize>>,
+    input_offset: usize,
     /// composer undo/redo: (text, cursor) snapshots
     undo: Vec<(Vec<char>, usize)>,
     redo: Vec<(Vec<char>, usize)>,
@@ -446,6 +454,10 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         view_height: 10,
         input: Vec::new(),
         cursor: 0,
+        sel_anchor: None,
+        input_drag: false,
+        input_rows: Vec::new(),
+        input_offset: 0,
         undo: Vec::new(),
         redo: Vec::new(),
         last_edit: Edit::None,
@@ -961,6 +973,7 @@ impl App {
         self.mention_closed = None;
         self.input.clear();
         self.cursor = 0;
+        self.sel_anchor = None;
         self.scroll = 0;
         self.undo.clear();
         self.redo.clear();
@@ -1636,6 +1649,7 @@ impl App {
                     }
                 }
                 self.checkpoint(Edit::None);
+                self.take_selection();
                 let text: Vec<char> = text.replace("\r\n", "\n").chars().collect();
                 let n = text.len();
                 self.input.splice(self.cursor..self.cursor, text);
@@ -1648,6 +1662,10 @@ impl App {
     fn on_key(&mut self, k: KeyEvent) {
         self.status.clear();
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        if ctrl && k.code == KeyCode::Char('c') && self.focus == Focus::Input && self.selection().is_some() {
+            self.copy_selection(false);
+            return;
+        }
         if ctrl && k.code == KeyCode::Char('c') {
             self.quit = true;
             return;
@@ -1805,8 +1823,6 @@ impl App {
         self.cursor = a;
     }
 
-    /// Ctrl+B / Ctrl+E: wraps the word left of the cursor in `mark`
-    /// (`**bold**`, `` `code` ``), or opens an empty pair when there is none.
     /// The @ being typed before the cursor: (its index, what follows it).
     /// Up to three words, so full names can be typed.
     fn mention_query(&self) -> Option<(usize, String)> {
@@ -1883,8 +1899,83 @@ impl App {
         }
     }
 
-    /// A toolbar button or its key: Markdown into the draft, where the
-    /// cursor is.
+    /// The selected part of the message box, as (start, end).
+    fn selection(&self) -> Option<(usize, usize)> {
+        let a = self.sel_anchor?.min(self.input.len());
+        (a != self.cursor).then(|| (a.min(self.cursor), a.max(self.cursor)))
+    }
+
+    /// Removes the selected text (no undo step: the caller makes one).
+    fn take_selection(&mut self) -> bool {
+        let Some((a, b)) = self.selection() else {
+            self.sel_anchor = None;
+            return false;
+        };
+        self.input.drain(a..b);
+        self.cursor = a;
+        self.sel_anchor = None;
+        true
+    }
+
+    /// Ctrl+C / Ctrl+X on a selection.
+    fn copy_selection(&mut self, cut: bool) {
+        let Some((a, b)) = self.selection() else { return };
+        let text: String = self.input[a..b].iter().collect();
+        self.status = match copy_to_clipboard(&text) {
+            Ok(_) if cut => format!("cut {} characters", b - a),
+            Ok(_) => format!("copied {} characters", b - a),
+            Err(e) => format!("copy failed: {e:#}"),
+        };
+        if cut {
+            self.checkpoint(Edit::None);
+            self.take_selection();
+        }
+    }
+
+    /// The cursor one line up or down, at the same column when it can.
+    fn line_move(&self, down: bool) -> usize {
+        let start = self.line_start();
+        let col = self.cursor - start;
+        if down {
+            let Some(nl) = self.input[self.cursor..].iter().position(|&c| c == '\n') else { return self.input.len() };
+            let next = self.cursor + nl + 1;
+            let len = self.input[next..].iter().position(|&c| c == '\n').unwrap_or(self.input.len() - next);
+            next + col.min(len)
+        } else {
+            if start == 0 {
+                return 0;
+            }
+            let prev = self.input[..start - 1].iter().rposition(|&c| c == '\n').map_or(0, |i| i + 1);
+            prev + col.min(start - 1 - prev)
+        }
+    }
+
+    /// The char under a mouse position in the message box (or the end of
+    /// that row).
+    fn input_index_at(&self, x: u16, y: u16) -> usize {
+        let a = self.input_area;
+        if self.input_rows.is_empty() {
+            return self.input.len();
+        }
+        let row = (y.saturating_sub(a.y + 1) as usize + self.input_offset).min(self.input_rows.len() - 1);
+        if y <= a.y && self.input_offset == 0 {
+            return 0;
+        }
+        let r = self.input_rows[row].clone();
+        let want = x.saturating_sub(a.x + 1) as usize;
+        let mut col = 0;
+        for i in r.clone() {
+            let w = self.input[i].width().unwrap_or(0);
+            if col + w.div_ceil(2) > want {
+                return i;
+            }
+            col += w;
+        }
+        r.end
+    }
+
+    /// A toolbar button or its key: Markdown into the draft, around the
+    /// selection or the word at the cursor.
     fn tool(&mut self, t: Tool) {
         match t {
             Tool::Bold => self.wrap_word("**"),
@@ -1895,20 +1986,26 @@ impl App {
             Tool::Numbered => self.toggle_prefix("1. "),
             Tool::Quote => self.toggle_prefix("> "),
             Tool::Link => {
-                // [word](|) with the cursor where the address goes
+                // [text](|) with the cursor where the address goes
                 self.checkpoint(Edit::None);
-                let mut start = self.cursor;
-                while start > 0 && !self.input[start - 1].is_whitespace() {
-                    start -= 1;
-                }
-                self.input.insert(start, '[');
-                self.cursor += 1;
+                let (start, end) = match self.selection() {
+                    Some((a, b)) => trim_range(&self.input, a, b),
+                    None => {
+                        let mut start = self.cursor;
+                        while start > 0 && !self.input[start - 1].is_whitespace() {
+                            start -= 1;
+                        }
+                        (start, self.cursor)
+                    }
+                };
                 let tail: Vec<char> = "](https://)".chars().collect();
-                self.input.splice(self.cursor..self.cursor, tail);
-                self.cursor += "](https://".chars().count();
+                self.input.splice(end..end, tail);
+                self.input.insert(start, '[');
+                self.cursor = end + 1 + "](https://".chars().count();
             }
             Tool::Table => {
                 self.checkpoint(Edit::None);
+                self.take_selection();
                 let at_start = self.cursor == 0 || self.input[self.cursor - 1] == '\n';
                 let template = format!("{}| a | b |\n|---|---|\n| ", if at_start { "" } else { "\n" });
                 let n = template.chars().count();
@@ -1918,29 +2015,82 @@ impl App {
             Tool::Image => self.attach_clipboard(),
             Tool::Preview => self.preview = !self.preview,
         }
+        if !matches!(t, Tool::Image | Tool::Preview) {
+            self.sel_anchor = None;
+        }
         self.preview = self.preview && t == Tool::Preview || self.preview && t == Tool::Image;
     }
 
-    /// Adds `prefix` at the start of the cursor's line, or takes it away.
+    /// Adds `prefix` at the start of the cursor's line, or of every line
+    /// the selection touches, or takes it away when they all have it.
+    /// "1. " numbers the lines.
     fn toggle_prefix(&mut self, prefix: &str) {
         self.checkpoint(Edit::None);
-        let mut start = self.cursor;
-        while start > 0 && self.input[start - 1] != '\n' {
-            start -= 1;
+        let (a, b) = self.selection().unwrap_or((self.cursor, self.cursor));
+        let mut starts = vec![self.input[..a].iter().rposition(|&c| c == '\n').map_or(0, |i| i + 1)];
+        starts.extend((a..b).filter(|&i| self.input[i] == '\n').map(|i| i + 1));
+        let numbered = prefix == "1. ";
+        let mark = |n: usize| -> Vec<char> { if numbered { format!("{n}. ").chars().collect() } else { prefix.chars().collect() } };
+        let has = |input: &[char], at: usize, n: usize| input[at..].starts_with(&mark(n));
+        let all = starts.iter().enumerate().all(|(n, &at)| has(&self.input, at, n + 1));
+        let mut shift = 0isize;
+        let cursor_line = starts.iter().rposition(|&s| s <= self.cursor).unwrap_or(0);
+        for (n, &at) in starts.iter().enumerate().rev() {
+            let p = mark(n + 1);
+            let delta = if all {
+                self.input.drain(at..at + p.len());
+                -(p.len() as isize)
+            } else if has(&self.input, at, n + 1) {
+                0
+            } else {
+                self.input.splice(at..at, p.iter().copied());
+                p.len() as isize
+            };
+            if n <= cursor_line {
+                shift += delta;
+            }
         }
-        let p: Vec<char> = prefix.chars().collect();
-        if self.input[start..].starts_with(&p) {
-            self.input.drain(start..start + p.len());
-            self.cursor = self.cursor.saturating_sub(p.len()).max(start);
-        } else {
-            self.input.splice(start..start, p.iter().copied());
-            self.cursor += p.len();
-        }
+        self.cursor = (self.cursor as isize + shift).max(starts[cursor_line] as isize) as usize;
     }
 
+    /// Wraps the selection (each line of it on its own), else the word left
+    /// of the cursor, in `mark`; or opens an empty pair when there is none.
+    /// A selection of several lines in code becomes a ``` block.
     fn wrap_word(&mut self, mark: &str) {
         self.checkpoint(Edit::None);
         let mark: Vec<char> = mark.chars().collect();
+        if let Some((a, b)) = self.selection() {
+            self.sel_anchor = None;
+            if mark == ['`'] && self.input[a..b].contains(&'\n') {
+                let (a, b) = trim_range(&self.input, a, b);
+                let open = if a == 0 || self.input[a - 1] == '\n' { "```\n" } else { "\n```\n" };
+                let close = if b < self.input.len() && self.input[b] != '\n' { "\n```\n" } else { "\n```" };
+                self.input.splice(b..b, close.chars());
+                self.input.splice(a..a, open.chars());
+                self.cursor = b + open.chars().count() + close.chars().count();
+                return;
+            }
+            // each line on its own: marks across a line break don't work
+            let mut pieces = Vec::new();
+            let mut start = a;
+            for i in a..=b {
+                if i == b || self.input[i] == '\n' {
+                    let (x, y) = trim_range(&self.input, start, i);
+                    if x < y {
+                        pieces.push((x, y));
+                    }
+                    start = i + 1;
+                }
+            }
+            let mut end = b;
+            for &(x, y) in pieces.iter().rev() {
+                self.input.splice(y..y, mark.iter().copied());
+                self.input.splice(x..x, mark.iter().copied());
+                end += 2 * mark.len();
+            }
+            self.cursor = end;
+            return;
+        }
         let mut start = self.cursor;
         while start > 0 && !self.input[start - 1].is_whitespace() {
             start -= 1;
@@ -1982,6 +2132,67 @@ impl App {
         let alt = k.modifiers.contains(KeyModifiers::ALT);
         let shift = k.modifiers.contains(KeyModifiers::SHIFT);
         let suggesting = !self.mention_matches().is_empty();
+        // Shift with a move key selects
+        if shift && matches!(k.code, KeyCode::Left | KeyCode::Right | KeyCode::Home | KeyCode::End | KeyCode::Up | KeyCode::Down) {
+            let anchor = self.sel_anchor.filter(|_| self.selection().is_some()).unwrap_or(self.cursor);
+            self.cursor = match k.code {
+                KeyCode::Left if ctrl || alt => self.word_left(),
+                KeyCode::Right if ctrl || alt => self.word_right(),
+                KeyCode::Left => self.cursor.saturating_sub(1),
+                KeyCode::Right => (self.cursor + 1).min(self.input.len()),
+                KeyCode::Up => self.line_move(false),
+                KeyCode::Down => self.line_move(true),
+                KeyCode::Home => self.line_start(),
+                _ => self.cursor + self.input[self.cursor..].iter().position(|&c| c == '\n').unwrap_or(self.input.len() - self.cursor),
+            };
+            self.sel_anchor = Some(anchor);
+            self.last_edit = Edit::None;
+            return;
+        }
+        if self.selection().is_some() {
+            match k.code {
+                KeyCode::Esc => return self.sel_anchor = None,
+                KeyCode::Char('x') if ctrl => return self.copy_selection(true),
+                KeyCode::Char('a') if ctrl => {}
+                KeyCode::Backspace | KeyCode::Delete => {
+                    self.checkpoint(Edit::None);
+                    self.take_selection();
+                    return;
+                }
+                // typing replaces the selection
+                KeyCode::Char(_) if !ctrl && !alt => {
+                    self.checkpoint(Edit::None);
+                    self.take_selection();
+                }
+                KeyCode::Enter if alt || shift => {
+                    self.checkpoint(Edit::None);
+                    self.take_selection();
+                }
+                _ => {}
+            }
+        }
+        if ctrl && k.code == KeyCode::Char('a') {
+            // Ctrl+A: all of it (again: back to the line start)
+            if self.selection() == Some((0, self.input.len())) {
+                self.sel_anchor = None;
+                self.move_cursor(self.line_start());
+            } else {
+                self.sel_anchor = Some(0);
+                self.cursor = self.input.len();
+            }
+            return;
+        }
+        let keep = matches!(k.code, KeyCode::Char('p') if ctrl) || matches!(k.code, KeyCode::Char('v') if alt);
+        self.key_input_inner(k, suggesting);
+        if !keep {
+            self.sel_anchor = None;
+        }
+    }
+
+    fn key_input_inner(&mut self, k: KeyEvent, suggesting: bool) {
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = k.modifiers.contains(KeyModifiers::ALT);
+        let shift = k.modifiers.contains(KeyModifiers::SHIFT);
         match k.code {
             KeyCode::Tab | KeyCode::Down if suggesting => self.mention_sel += 1,
             KeyCode::BackTab | KeyCode::Up if suggesting => {
@@ -2044,7 +2255,6 @@ impl App {
             KeyCode::Char('b') if alt => self.move_cursor(self.word_left()),
             KeyCode::Right if ctrl || alt => self.move_cursor(self.word_right()),
             KeyCode::Char('f') if alt => self.move_cursor(self.word_right()),
-            KeyCode::Char('a') if ctrl => self.move_cursor(self.line_start()),
             KeyCode::Char(c) if !ctrl => self.insert(c),
             KeyCode::Backspace if self.cursor > 0 => {
                 self.checkpoint(Edit::Deleting);
@@ -2214,6 +2424,7 @@ impl App {
             MouseEventKind::Down(MouseButton::Left) => {
                 self.status.clear();
                 self.drag = None;
+                self.input_drag = false;
                 if inside(self.list_area) {
                     self.click_list(y);
                 } else if self.join_button.is_some_and(inside) {
@@ -2231,8 +2442,32 @@ impl App {
                 } else if inside(self.input_area) && self.open.is_some() {
                     self.selected_msg = None;
                     self.focus = Focus::Input;
+                    if !self.preview {
+                        // place the cursor; a drag from here selects
+                        self.cursor = self.input_index_at(x, y);
+                        self.sel_anchor = Some(self.cursor);
+                        self.input_drag = true;
+                        self.last_edit = Edit::None;
+                    }
                 } else if inside(self.chat_area) {
                     self.drag = Some(((x, y), (x, y)));
+                }
+            }
+            MouseEventKind::Drag(MouseButton::Left) if self.input_drag => {
+                self.cursor = self.input_index_at(x, y);
+                // past the top or bottom edge: the box scrolls with the cursor
+                let a = self.input_area;
+                if y < a.y + 1 && self.input_offset > 0 {
+                    self.cursor = self.input_rows.get(self.input_offset - 1).map_or(0, |r| r.start);
+                } else if y + 1 >= a.bottom() && self.input_offset + (a.height as usize).saturating_sub(2) < self.input_rows.len() {
+                    let r = self.input_offset + (a.height as usize).saturating_sub(2);
+                    self.cursor = self.input_rows[r].end;
+                }
+            }
+            MouseEventKind::Up(MouseButton::Left) if self.input_drag => {
+                self.input_drag = false;
+                if self.selection().is_none() {
+                    self.sel_anchor = None;
                 }
             }
             MouseEventKind::Drag(MouseButton::Left) => {
@@ -2617,14 +2852,16 @@ impl App {
         }
 
         let input_width = area.width.saturating_sub(2) as usize;
-        let (input_lines, cursor_pos) = layout_input(&self.input, self.cursor, input_width.max(1));
+        let (input_rows, cursor_pos) = layout_input(&self.input, self.cursor, input_width.max(1));
         let preview = self.preview.then(|| self.preview_lines(input_width));
         let input_h = match &preview {
             Some(p) => p.len().clamp(1, 12) as u16 + 2,
-            None => input_lines.len().clamp(1, 6) as u16 + 2,
+            None => input_rows.len().clamp(1, 6) as u16 + 2,
         };
+        // the toolbar only while writing
+        let writing = self.focus == Focus::Input && (!self.input.is_empty() || !self.attachments.is_empty() || self.preview);
         let [msgs_area, toolbar_area, input_area] =
-            Layout::vertical([Constraint::Min(3), Constraint::Length(1), Constraint::Length(input_h)]).areas(area);
+            Layout::vertical([Constraint::Min(3), Constraint::Length(writing as u16), Constraint::Length(input_h)]).areas(area);
         self.draw_toolbar(f, toolbar_area);
 
         // conversation
@@ -2751,8 +2988,26 @@ impl App {
         let offset = cursor_pos.0.saturating_sub(visible_rows - 1);
         let text: Vec<Line> = match preview {
             Some(p) => p.into_iter().take(visible_rows).collect(),
-            None => input_lines.iter().skip(offset).take(visible_rows).map(|l| Line::from(l.clone())).collect(),
+            None => {
+                let sel = self.selection();
+                let hl = Style::new().bg(Color::Rgb(60, 85, 140)).fg(Color::White);
+                input_rows
+                    .iter()
+                    .skip(offset)
+                    .take(visible_rows)
+                    .map(|r| {
+                        let Some((a, b)) = sel.filter(|&(a, b)| a < r.end && b > r.start) else {
+                            return Line::from(self.input[r.clone()].iter().collect::<String>());
+                        };
+                        let (a, b) = (a.max(r.start), b.min(r.end));
+                        let part = |x: usize, y: usize| self.input[x..y].iter().collect::<String>();
+                        Line::from(vec![Span::raw(part(r.start, a)), Span::styled(part(a, b), hl), Span::raw(part(b, r.end))])
+                    })
+                    .collect()
+            }
         };
+        self.input_rows = input_rows;
+        self.input_offset = offset;
         let input_title = match &self.reply_to {
             _ if self.editing.is_some() => " ✎ editing your message · Enter saves · Esc cancels ".to_string(),
             Some(m) => {
@@ -2802,6 +3057,9 @@ impl App {
     /// else icons only.
     fn draw_toolbar(&mut self, f: &mut Frame, area: Rect) {
         self.toolbar_hits.clear();
+        if area.height == 0 {
+            return;
+        }
         let found = self.mention_matches();
         if !found.is_empty() {
             let sel = self.mention_sel % found.len();
@@ -3137,7 +3395,8 @@ impl App {
                 Focus::Input if !self.mention_matches().is_empty() => "@ mention · Tab/↑↓ pick · Enter insert · Esc close · keep typing to narrow",
                 Focus::Input if self.editing.is_some() => "Enter save the edit · Alt+Enter newline · Esc cancel the edit",
                 Focus::Input if self.reply_to.is_some() => "Enter send reply · Alt+Enter newline · Esc cancel reply",
-                Focus::Input => "Enter send · Alt+Enter newline · toolbar: Ctrl+B bold · Alt+I italic · Alt+S strike · Ctrl+E code · Alt+L/N/Q list/numbered/quote · Alt+K link · Alt+T table · Alt+V image · Ctrl+P preview · drop image files · Ctrl+Z/Y undo · ↑ messages · Esc chats",
+                Focus::Input if self.selection().is_some() => "selected: Ctrl+B bold · Alt+I italic · Alt+S strike · Ctrl+E code · Alt+L/N/Q list/numbered/quote · Alt+K link · Ctrl+C copy · Ctrl+X cut · typing replaces · Esc unselect",
+                Focus::Input => "Enter send · Alt+Enter newline · Shift+arrows or mouse drag select · toolbar: Ctrl+B bold · Alt+I italic · Alt+S strike · Ctrl+E code · Alt+L/N/Q list/numbered/quote · Alt+K link · Alt+T table · Alt+V image · Ctrl+P preview · drop image files · Ctrl+Z/Y undo · ↑ messages · Esc chats",
                 Focus::Messages if self.open.as_deref() == Some(SAVED_ID) => {
                     "↑↓ pick · Enter go to the message · s un-save · y copy · r refresh · Esc chats"
                 }
@@ -3408,44 +3667,70 @@ fn merge(existing: &mut Vec<Message>, new: Vec<Message>) {
     existing.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
 }
 
-/// Lays out the input box: wrapped lines plus the (row, col) of the cursor.
-fn layout_input(input: &[char], cursor: usize, width: usize) -> (Vec<String>, (usize, usize)) {
-    let mut lines = vec![String::new()];
-    let (mut row, mut col) = (0usize, 0usize);
+/// `a..b` without the blanks at either end.
+fn trim_range(input: &[char], mut a: usize, mut b: usize) -> (usize, usize) {
+    while a < b && input[a].is_whitespace() {
+        a += 1;
+    }
+    while b > a && input[b - 1].is_whitespace() {
+        b -= 1;
+    }
+    (a, b)
+}
+
+/// Lays out the input box: the chars of each wrapped row, plus the
+/// (row, col) of the cursor.
+fn layout_input(input: &[char], cursor: usize, width: usize) -> (Vec<std::ops::Range<usize>>, (usize, usize)) {
+    let mut rows = vec![0..0];
+    let mut col = 0usize;
     let mut cursor_pos = (0, 0);
     for (i, &c) in input.iter().enumerate() {
-        if i == cursor {
-            cursor_pos = (row, col);
-        }
         if c == '\n' {
-            lines.push(String::new());
-            row += 1;
+            if i == cursor {
+                cursor_pos = (rows.len() - 1, col);
+            }
+            rows.push(i + 1..i + 1);
             col = 0;
             continue;
         }
         let w = c.width().unwrap_or(0);
         if col + w > width {
-            lines.push(String::new());
-            row += 1;
+            rows.push(i..i);
             col = 0;
         }
-        lines[row].push(c);
+        if i == cursor {
+            cursor_pos = (rows.len() - 1, col);
+        }
+        rows.last_mut().expect("a row").end = i + 1;
         col += w;
     }
     if cursor >= input.len() {
         if col >= width {
-            lines.push(String::new());
-            row += 1;
+            rows.push(input.len()..input.len());
             col = 0;
         }
-        cursor_pos = (row, col);
+        cursor_pos = (rows.len() - 1, col);
     }
-    (lines, cursor_pos)
+    (rows, cursor_pos)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn input_rows_wrap_and_break() {
+        let text: Vec<char> = "abcdef\ngh".chars().collect();
+        let (rows, cursor) = layout_input(&text, 4, 4);
+        assert_eq!(rows, vec![0..4, 4..6, 7..9]);
+        assert_eq!(cursor, (1, 0));
+        // the cursor at the end of a full row moves to a new one
+        let text: Vec<char> = "abcd".chars().collect();
+        assert_eq!(layout_input(&text, 4, 4), (vec![0..4, 4..4], (1, 0)));
+        // just before a line break
+        let text: Vec<char> = "ab\ncd".chars().collect();
+        assert_eq!(layout_input(&text, 2, 10).1, (0, 2));
+    }
 
     fn version(content: &str, props: serde_json::Value) -> Message {
         serde_json::from_value(json!({
