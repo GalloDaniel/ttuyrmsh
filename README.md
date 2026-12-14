@@ -14,10 +14,11 @@ sending, unread markers, desktop notifications and live updates (polling).
 In: 1:1 chats, group chats, meeting chats, real-time updates, unread counts,
 desktop notifications, opening meetings in the browser, reactions, replies,
 forwarding, saved messages, presence, received files and bot cards,
-editing and deleting your messages, sending images.
+editing and deleting your messages, sending images and files (other
+files go to your OneDrive with a link people in your organization can
+open and edit, as Teams does).
 
-Out (on purpose, for now): channels/teams, calls inside the app, sending
-files other than images. See `docs/ROADMAP.md` for what comes next.
+Out (on purpose, for now): channels/teams, calls inside the app. See `docs/ROADMAP.md` for what comes next.
 
 ## Build
 
@@ -36,6 +37,7 @@ ttuyrmsh read 3         # latest messages of chat #3
 ttuyrmsh send 3 hello   # send a message
 ttuyrmsh send me hello  # "me" is your Notes chat (chat with yourself)
 ttuyrmsh send 3 -f shot.png look  # with an image (PNG, JPEG, GIF, WebP)
+ttuyrmsh send 3 -f build.log      # a file: OneDrive, shared with your organization
 ttuyrmsh watch --notify # follow new messages live, with desktop notifications
 ttuyrmsh logout
 ```
@@ -45,7 +47,7 @@ ttuyrmsh logout
 | Where       | Keys |
 |-------------|------|
 | chat list   | `↑↓`/`jk` move · `Enter` open · `/` filter · `o` join meeting / open in Teams web · `r` reload · `z` compact bubbles · `q` quit |
-| message box | `Enter` send · `↑` (empty box) select messages · `Alt+Enter` newline · `Esc` back to list · `Ctrl+O` join meeting / open in Teams web · `Ctrl`/`Alt`+`←→` move by word · `Ctrl`/`Alt`+`Backspace`/`Delete` delete a word · `Ctrl+U`/`Ctrl+W` delete to start / previous word · `Shift`+arrows (`Ctrl`+`Shift` by word) or a mouse drag select text, which the toolbar keys then format (each line of it; code over several lines becomes a block) · `Ctrl+A` select all (again: line start) · `Ctrl+C`/`Ctrl+X` copy/cut the selection · `Ctrl+Z`/`Ctrl+Y` undo/redo · `Ctrl+B` bold · `Alt+I` italic · `Alt+S` strike · `Ctrl+E` code · `Alt+L`/`Alt+N`/`Alt+Q` list / numbered / quote line · `Alt+K` link · `Alt+T` table (all also on the toolbar above the box, shown while writing) · `@` + a name: mention someone (this chat's people first; `Tab`/`↑↓` pick, `Enter` insert; someone outside the chat, marked 🪪, goes as their contact card, as Teams does) · `Ctrl+P` Write/Preview tabs (the message as its bubble will look) · `Alt+V` attach the clipboard's image · drop image files on the terminal to attach them · `Backspace` (empty box) removes the last image |
+| message box | `Enter` send · `↑` (empty box) select messages · `Alt+Enter` newline · `Esc` back to list · `Ctrl+O` join meeting / open in Teams web · `Ctrl`/`Alt`+`←→` move by word · `Ctrl`/`Alt`+`Backspace`/`Delete` delete a word · `Ctrl+U`/`Ctrl+W` delete to start / previous word · `Shift`+arrows (`Ctrl`+`Shift` by word) or a mouse drag select text, which the toolbar keys then format (each line of it; code over several lines becomes a block) · `Ctrl+A` select all (again: line start) · `Ctrl+C`/`Ctrl+X` copy/cut the selection · `Ctrl+Z`/`Ctrl+Y` undo/redo · `Ctrl+B` bold · `Alt+I` italic · `Alt+S` strike · `Ctrl+E` code · `Alt+L`/`Alt+N`/`Alt+Q` list / numbered / quote line · `Alt+K` link · `Alt+T` table (all also on the toolbar above the box, shown while writing) · `@` + a name: mention someone (this chat's people first; `Tab`/`↑↓` pick, `Enter` insert; someone outside the chat, marked 🪪, goes as their contact card, as Teams does) · `Ctrl+P` Write/Preview tabs (the message as its bubble will look) · `Alt+V` attach the clipboard's image · drop files on the terminal to attach them (images show in the message; other files go to OneDrive, shared with your organization) · `Backspace` (empty box) removes the last attachment |
 | selected message | `↑↓` move · `Enter`/`r` reply · `f` forward (then pick the chat) · `y` copy text · `s` save / un-save · `e` edit / `d` delete (yours; `d` twice) · `h` history of an edited or deleted message (opens under it) · `+` react: every emoji, type to search, `Enter` reacts · `1`–`6` quick 👍 ❤️ 😆 😮 😢 😠 · `Esc` back |
 | anywhere    | `PgUp`/`PgDn` scroll the conversation · `F2` mouse on/off · `Ctrl+C` quit |
 

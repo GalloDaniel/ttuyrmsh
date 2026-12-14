@@ -220,8 +220,14 @@ to be confirmed with `inventory`):
      wl-paste/xclip elsewhere) or files dropped on the terminal. Only
      paths stay in RAM; the bytes are read when sending.
    - Then files: upload to the user's OneDrive ("Microsoft Teams Chat
-     Files"), grant access to the chat members, send the reference. Large
-     files in chunks. CLI: `ttuyrmsh send 3 --file build.log`.
+     Files"), grant access, send the reference. Large files in chunks.
+     CLI: `ttuyrmsh send 3 --file build.log`. Done (`share.rs`, Graph):
+     the folder is found by name (Teams names it in your language), a
+     name in use gets a number, over 4 MB goes in chunks, and the link is
+     the one Teams makes: people in the organization can edit (the user's
+     choice; Teams' own history showed the same `edit`/`organization`
+     link). The `files` entry copies Teams' (`id` is the SharePoint
+     `listItemUniqueId`, `shareId` the link's permission id).
 6. **Trouter push** instead of polling every 5 s (`tui.rs` `POLL`): less
    traffic, real time, and it unlocks "typing…". `sync.rs` already expects
    Trouter to only decide when to tick.

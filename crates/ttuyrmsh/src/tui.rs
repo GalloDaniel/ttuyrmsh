@@ -188,7 +188,9 @@ struct App {
     selected_msg: Option<String>,
     reply_to: Option<Message>,
     /// images to send with the next message (files: only paths in RAM)
-    attachments: Vec<std::path::PathBuf>,
+    /// (path, is an image): images show in the message, other files go to
+    /// OneDrive, shared with the organization
+    attachments: Vec<(std::path::PathBuf, bool)>,
     /// the message box shows the Preview tab (Ctrl+P)
     preview: bool,
     /// people picked with @ for the draft (sent as mentions while their
@@ -821,7 +823,8 @@ impl App {
         let echo_html = self.with_image_boxes(&html);
         self.reply_to = None;
         self.preview = false;
-        let images = std::mem::take(&mut self.attachments);
+        let files_stub = self.files_stub();
+        let attachments = std::mem::take(&mut self.attachments);
         let cmid = new_client_message_id();
         let now = chrono::Utc::now();
         let echo = Message {
@@ -834,7 +837,7 @@ impl App {
             composetime: None,
             clientmessageid: Some(cmid.clone()),
             version: None,
-            properties: json!({ "ttuyrmsh": "pending" }),
+            properties: json!({ "ttuyrmsh": "pending", "files": files_stub }),
         };
         merge(self.history.entry(conv.clone()).or_default(), vec![echo]);
         self.clear_input();
@@ -844,13 +847,23 @@ impl App {
             let result = async {
                 let client = b.client().await?;
                 let mut html = html;
-                for p in &images {
+                let mut files = Vec::new();
+                for (p, image) in &attachments {
                     let bytes = std::fs::read(p).with_context(|| format!("reading {}", p.display()))?;
-                    let file = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "image".into());
-                    let s = b.session.lock().await.clone();
-                    html.push_str(&ttuyrmsh_core::upload::image(&b.http, &s, &conv, &file, bytes).await?);
+                    let file = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+                    if *image {
+                        let s = b.session.lock().await.clone();
+                        html.push_str(&ttuyrmsh_core::upload::image(&b.http, &s, &conv, &file, bytes).await?);
+                    } else {
+                        // the lock only for the token: the upload may take long
+                        let token = b.session.lock().await.token_for(&b.http, ttuyrmsh_core::share::GRAPH_RESOURCE).await?;
+                        files.push(ttuyrmsh_core::share::file(&b.http, &token, &file, bytes).await?);
+                    }
                 }
-                let props = json!({ "importance": "", "subject": "", "mentions": mentions });
+                let mut props = json!({ "importance": "", "subject": "", "mentions": mentions });
+                if !files.is_empty() {
+                    props["files"] = json!(serde_json::Value::Array(files).to_string());
+                }
                 client.send_with_properties(&conv, &html, &name, &cmid, props).await.map(drop)
             }
             .await;
@@ -901,7 +914,7 @@ impl App {
     /// `html` plus a box for each attached image, as their bubble shows
     /// them until the server's copy arrives.
     fn with_image_boxes(&self, html: &str) -> String {
-        self.attachments.iter().fold(html.to_string(), |mut h, p| {
+        self.attachments.iter().filter(|(_, image)| *image).fold(html.to_string(), |mut h, (p, _)| {
             let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             h.push_str(&format!(
                 r#"<p><img src="" alt="{}" itemtype="http://schema.skype.com/AMSImage"></p>"#,
@@ -911,12 +924,24 @@ impl App {
         })
     }
 
+    /// The non-image attachments as a `files` property, for the bubble shown
+    /// before the server's copy (and the preview).
+    fn files_stub(&self) -> String {
+        let list: Vec<serde_json::Value> = self
+            .attachments
+            .iter()
+            .filter(|(_, image)| !image)
+            .map(|(p, _)| json!({ "@type": "http://schema.skype.com/File", "fileName": p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() }))
+            .collect();
+        serde_json::Value::Array(list).to_string()
+    }
+
     /// The Preview tab: the draft as its bubble will look, through the
     /// same Markdown -> HTML -> bubble path as sending and receiving.
     fn preview_lines(&self, width: usize) -> Vec<Line<'static>> {
         let text: String = self.input.iter().collect();
         let html = self.with_image_boxes(&self.draft_html(text.trim()));
-        if html.is_empty() {
+        if html.is_empty() && self.attachments.is_empty() {
             return vec![Line::styled("nothing to preview yet", Style::new().fg(Color::DarkGray))];
         }
         let now = chrono::Utc::now();
@@ -930,7 +955,7 @@ impl App {
             composetime: None,
             clientmessageid: None,
             version: None,
-            properties: json!({}),
+            properties: json!({ "files": self.files_stub() }),
         };
         let none = HashSet::new();
         let opts = bubbles::Opts {
@@ -1484,7 +1509,7 @@ impl App {
                     self.info.insert(id, info);
                 }
             }
-            Msg::Attach(Ok(path)) => self.attachments.push(path),
+            Msg::Attach(Ok(path)) => self.attachments.push((path, true)),
             Msg::Attach(Err(e)) => self.status = format!("{e:#}"),
             Msg::Presences(found) => {
                 self.presences.extend(found);
@@ -1643,7 +1668,10 @@ impl App {
             CtEvent::Paste(text) if self.focus == Focus::Input => {
                 // dropped image files paste their paths: attach them
                 if self.editing.is_none() {
-                    if let Some(paths) = crate::util::pasted_images(&text) {
+                    if let Some(paths) = crate::util::pasted_files(&text) {
+                        if paths.iter().any(|(_, image)| !image) {
+                            self.status = "📎 attached: files other than images go to your OneDrive, shared with your organization · Backspace (empty box) removes".into();
+                        }
                         self.attachments.extend(paths);
                         return;
                     }
@@ -3041,7 +3069,7 @@ impl App {
             let names: Vec<String> = self
                 .attachments
                 .iter()
-                .map(|p| format!("📷 {}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()))
+                .map(|(p, image)| format!("{} {}", if *image { "📷" } else { "📎" }, p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()))
                 .collect();
             let room = input_width.saturating_sub(24).max(8);
             let chips = format!(" {} · Backspace removes ", fit(&names.join("  "), room).trim_end());
@@ -3401,7 +3429,7 @@ impl App {
                 Focus::Input if self.editing.is_some() => "Enter save the edit · Alt+Enter newline · Esc cancel the edit",
                 Focus::Input if self.reply_to.is_some() => "Enter send reply · Alt+Enter newline · Esc cancel reply",
                 Focus::Input if self.selection().is_some() => "selected: Ctrl+B bold · Alt+I italic · Alt+S strike · Ctrl+E code · Alt+L/N/Q list/numbered/quote · Alt+K link · Ctrl+C copy · Ctrl+X cut · typing replaces · Esc unselect",
-                Focus::Input => "Enter send · Alt+Enter newline · Shift+arrows or mouse drag select · toolbar: Ctrl+B bold · Alt+I italic · Alt+S strike · Ctrl+E code · Alt+L/N/Q list/numbered/quote · Alt+K link · Alt+T table · Alt+V image · Ctrl+P preview · drop image files · Ctrl+Z/Y undo · ↑ messages · Esc chats",
+                Focus::Input => "Enter send · Alt+Enter newline · Shift+arrows or mouse drag select · toolbar: Ctrl+B bold · Alt+I italic · Alt+S strike · Ctrl+E code · Alt+L/N/Q list/numbered/quote · Alt+K link · Alt+T table · Alt+V image · Ctrl+P preview · drop files to attach · Ctrl+Z/Y undo · ↑ messages · Esc chats",
                 Focus::Messages if self.open.as_deref() == Some(SAVED_ID) => {
                     "↑↓ pick · Enter go to the message · s un-save · y copy · r refresh · Esc chats"
                 }

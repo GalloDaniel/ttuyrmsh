@@ -231,10 +231,10 @@ pub fn clipboard_image() -> anyhow::Result<Vec<u8>> {
     anyhow::bail!("no image on the clipboard (or no wl-paste/xclip)")
 }
 
-/// Pasted text that is only paths of image files (what dropping files on
-/// the terminal pastes): those files. Quotes, `file://` and Windows paths
-/// (C:\… as /mnt/c/…) are understood.
-pub fn pasted_images(text: &str) -> Option<Vec<std::path::PathBuf>> {
+/// Pasted text that is only paths of files (what dropping files on the
+/// terminal pastes): those files, each with whether it is an image.
+/// Quotes, `file://` and Windows paths (C:\… as /mnt/c/…) are understood.
+pub fn pasted_files(text: &str) -> Option<Vec<(std::path::PathBuf, bool)>> {
     let mut paths = Vec::new();
     let mut rest = text.trim();
     while !rest.is_empty() {
@@ -252,14 +252,17 @@ pub fn pasted_images(text: &str) -> Option<Vec<std::path::PathBuf>> {
             p = format!("/mnt/{}/{}", (b[0] as char).to_ascii_lowercase(), p[3..].replace('\\', "/"));
         }
         let path = std::path::PathBuf::from(p);
+        if !path.is_file() {
+            return None;
+        }
         let head = {
             use std::io::Read;
             let mut h = [0u8; 16];
             let n = std::fs::File::open(&path).and_then(|mut f| f.read(&mut h)).ok()?;
             h[..n].to_vec()
         };
-        ttuyrmsh_core::upload::image_kind(&head)?;
-        paths.push(path);
+        let image = ttuyrmsh_core::upload::image_kind(&head).is_some();
+        paths.push((path, image));
     }
     (!paths.is_empty()).then_some(paths)
 }
@@ -296,10 +299,12 @@ mod tests {
         let txt = dir.join("c.txt");
         std::fs::write(&txt, b"hello").unwrap();
         let p = png.display().to_string();
-        assert_eq!(pasted_images(&format!("'{p}'  \"{p}\"")), Some(vec![png.clone(), png.clone()]));
-        assert_eq!(pasted_images(&format!("file://{}", dir.join("missing.png").display())), None);
-        assert_eq!(pasted_images(&txt.display().to_string()), None);
-        assert_eq!(pasted_images("just some text"), None);
+        assert_eq!(pasted_files(&format!("'{p}'  \"{p}\"")), Some(vec![(png.clone(), true), (png.clone(), true)]));
+        assert_eq!(pasted_files(&format!("file://{}", dir.join("missing.png").display())), None);
+        assert_eq!(pasted_files(&txt.display().to_string()), Some(vec![(txt.clone(), false)]));
+        assert_eq!(pasted_files(&format!("{} and more", txt.display())), None);
+        assert_eq!(pasted_files(&dir.display().to_string()), None);
+        assert_eq!(pasted_files("just some text"), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

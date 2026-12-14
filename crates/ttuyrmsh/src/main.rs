@@ -110,7 +110,8 @@ enum Cmd {
     /// Send a text message to a chat (prints the new message's id)
     Send {
         chat: String,
-        /// Attach an image (PNG, JPEG, GIF, WebP); repeat for more
+        /// Attach a file; repeat for more. Images show in the message; other
+        /// files go to your OneDrive, shared with your organization (as Teams does)
         #[arg(long = "file", short = 'f')]
         files: Vec<std::path::PathBuf>,
         #[arg(trailing_var_arg = true)]
@@ -391,16 +392,29 @@ async fn send(http: &Client, chat: &str, text: &str, files: &[std::path::PathBuf
     if text.trim().is_empty() && files.is_empty() {
         bail!("empty message");
     }
-    let s = load(http).await?;
+    let mut s = load(http).await?;
     let id = resolve_chat(chat)?;
     let mut body = if text.trim().is_empty() { String::new() } else { html::from_markdown(text) };
+    let mut shared = Vec::new();
     for f in files {
         let bytes = std::fs::read(f).with_context(|| format!("reading {}", f.display()))?;
-        let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "image".into());
-        body.push_str(&ttuyrmsh_core::upload::image(http, &s, &id, &name, bytes).await?);
+        let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+        if ttuyrmsh_core::upload::image_kind(&bytes).is_some() {
+            body.push_str(&ttuyrmsh_core::upload::image(http, &s, &id, &name, bytes).await?);
+        } else {
+            // other files: your OneDrive, shared with the organization
+            let token = s.token_for(http, ttuyrmsh_core::share::GRAPH_RESOURCE).await?;
+            eprintln!("uploading {name}…");
+            shared.push(ttuyrmsh_core::share::file(http, &token, &name, bytes).await?);
+        }
     }
     let client = client_for(http, &s);
-    let sent = client.send_html(&id, &body, &s.display_name, &new_client_message_id()).await?;
+    let props = if shared.is_empty() {
+        serde_json::json!({})
+    } else {
+        serde_json::json!({ "files": serde_json::Value::Array(shared).to_string() })
+    };
+    let sent = client.send_with_properties(&id, &body, &s.display_name, &new_client_message_id(), props).await?;
     match sent {
         Some(mid) => println!("sent (message {mid})"),
         None => println!("sent"),

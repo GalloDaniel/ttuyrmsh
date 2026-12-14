@@ -11,6 +11,7 @@ pub mod media;
 pub mod profiles;
 pub mod reactions;
 pub mod session;
+pub mod share;
 pub mod sync;
 pub mod tomd;
 pub mod teams;
