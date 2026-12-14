@@ -423,7 +423,15 @@ impl Writer {
                 self.out.push(TABLE_ROW);
             }
             ("td" | "th", false) if self.rich => {
-                if !self.out.ends_with(TABLE_ROW) {
+                // the row's first cell: only blanks (Teams puts line breaks
+                // between the tags) and style marks since the row began
+                let row_start = self.out.rfind(TABLE_ROW).map_or(0, |i| i + TABLE_ROW.len_utf8());
+                let first = self.out[row_start..].chars().all(|c| c.is_whitespace() || style::of(c).is_some());
+                if first {
+                    let marks: String = self.out[row_start..].chars().filter(|c| !c.is_whitespace()).collect();
+                    self.out.truncate(row_start);
+                    self.out.push_str(&marks);
+                } else {
                     self.out.push(TABLE_CELL);
                 }
                 self.cells += 1;
@@ -1091,6 +1099,20 @@ mod tests {
         let html = format!("{quote}<p>resposta</p>");
         assert_eq!(reply_block(&html), Some(quote));
         assert_eq!(reply_block("<blockquote><p>citação</p></blockquote>"), None);
+    }
+
+    #[test]
+    fn table_with_line_breaks_between_tags() {
+        // as Teams stores it: no empty first column
+        let html = "<table>\n<tbody>\n<tr>\n<th>coluna A</th>\n<th>coluna B</th>\n</tr>\n<tr>\n<td>1</td>\n<td>dois</td>\n</tr>\n</tbody>\n</table>";
+        let rich = to_rich(html);
+        let rows: Vec<Vec<String>> = rich
+            .text
+            .lines()
+            .filter(|l| l.starts_with(TABLE_ROW))
+            .map(|r| r.chars().filter(|c| style::of(*c).is_none() && *c != TABLE_ROW).collect::<String>().split(TABLE_CELL).map(|c| c.trim().to_string()).collect())
+            .collect();
+        assert_eq!(rows, [["coluna A", "coluna B"], ["1", "dois"]]);
     }
 
     #[test]
