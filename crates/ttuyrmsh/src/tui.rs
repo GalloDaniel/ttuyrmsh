@@ -1863,10 +1863,14 @@ impl App {
         let open = self.open.as_deref().unwrap_or("");
         let mut members: Vec<String> = self.info.get(open).map(|i| i.thread.members.clone()).unwrap_or_default();
         members.extend(self.conv(open).and_then(|c| c.other_member(&self.me)));
+        // who is outside the chat (a contact card) is known only once its
+        // members are; your notes have no one else
+        let known = open == ttuyrmsh_core::chatsvc::NOTES_ID || !members.is_empty();
         let mut out: Vec<html::Mention> = Vec::new();
         let mut add = |mri: &str, name: &str| {
             if mri != self.me && !name.is_empty() && fits(name) && !out.iter().any(|m| m.mri == mri) {
-                out.push(html::Mention { name: name.to_string(), mri: mri.to_string() });
+                let contact = known && !members.iter().any(|m| m == mri);
+                out.push(html::Mention { name: name.to_string(), mri: mri.to_string(), contact });
             }
         };
         for m in &members {
@@ -3070,7 +3074,8 @@ impl App {
                 } else {
                     Style::new().bg(Color::Rgb(36, 40, 48)).fg(Color::Rgb(190, 195, 210))
                 };
-                spans.push(Span::styled(format!(" {} ", p.name), st));
+                let card = if p.contact { "🪪 " } else { "" };
+                spans.push(Span::styled(format!(" {card}{} ", p.name), st));
                 spans.push(Span::raw(" "));
             }
             f.render_widget(Paragraph::new(Line::from(spans)), area);
@@ -3392,7 +3397,7 @@ impl App {
                 }
                 Focus::List => "↑↓/jk move · Enter open · / filter · o meeting/web · r reload · z compact · q quit",
                 Focus::Filter => "type to filter · Enter open · Esc clear",
-                Focus::Input if !self.mention_matches().is_empty() => "@ mention · Tab/↑↓ pick · Enter insert · Esc close · keep typing to narrow",
+                Focus::Input if !self.mention_matches().is_empty() => "@ mention · Tab/↑↓ pick · Enter insert · Esc close · 🪪 not in this chat: sends their contact card",
                 Focus::Input if self.editing.is_some() => "Enter save the edit · Alt+Enter newline · Esc cancel the edit",
                 Focus::Input if self.reply_to.is_some() => "Enter send reply · Alt+Enter newline · Esc cancel reply",
                 Focus::Input if self.selection().is_some() => "selected: Ctrl+B bold · Alt+I italic · Alt+S strike · Ctrl+E code · Alt+L/N/Q list/numbered/quote · Alt+K link · Ctrl+C copy · Ctrl+X cut · typing replaces · Esc unselect",
@@ -3460,7 +3465,8 @@ fn mentions_of(m: &Message) -> Vec<html::Mention> {
     let mut out: Vec<html::Mention> = Vec::new();
     for x in list {
         let (Some(mri), Some(name)) = (x["mri"].as_str(), x["displayName"].as_str()) else { continue };
-        let p = html::Mention { name: name.to_string(), mri: mri.to_string() };
+        let contact = x["mentionType"].as_str() == Some("share-contact");
+        let p = html::Mention { name: name.to_string(), mri: mri.to_string(), contact };
         if !out.contains(&p) {
             out.push(p);
         }

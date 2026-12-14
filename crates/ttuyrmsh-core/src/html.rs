@@ -423,6 +423,8 @@ impl Writer {
                     _ => self.image(tag),
                 }
             }
+            // a shared contact card: "🪪 Name" (the 🪪 came before)
+            ("span", false) if tag.contains("schema.skype.com/Mention") && tag.contains("Share_Contact_Card") => self.push_visible(' '),
             ("span", false) if tag.contains("schema.skype.com/Mention") => self.push_visible('@'),
             _ => {}
         }
@@ -706,28 +708,49 @@ pub fn from_plain(text: &str) -> String {
 pub struct Mention {
     pub name: String,
     pub mri: String,
+    /// not in the chat: Teams shares their contact card instead
+    pub contact: bool,
 }
+
+/// The ID card emoji Teams puts before a shared contact, as Teams sends it.
+const IDCARD_SRC: &str = include_str!("idcard.uri");
 
 /// Turns the first "@Name" of each mention in sent HTML (outside tags and
 /// code) into a Teams mention, and gives the `mentions` property (a JSON
 /// string, as Teams sends it). Mentions whose text is gone are left out.
+/// Someone outside the chat becomes a shared contact card ("🪪 Name" also
+/// counts, as an edit shows one).
 pub fn with_mentions(html: &str, people: &[Mention]) -> (String, String) {
     let mut out = html.to_string();
     let mut list = Vec::new();
     for p in people {
         let needle = format!("@{}", escape(&p.name));
-        let Some(at) = find_in_text(&out, &needle) else { continue };
+        let card = format!("🪪 {}", escape(&p.name));
+        let found = match find_in_text(&out, &needle) {
+            Some(at) => Some((at, needle.len())),
+            None if p.contact => find_in_text(&out, &card).map(|at| (at, card.len())),
+            None => None,
+        };
+        let Some((at, len)) = found else { continue };
         let id = list.len();
-        let span = format!(
-            r#"<span itemscope="" itemtype="http://schema.skype.com/Mention" itemid="{id}">{}</span>"#,
-            escape(&p.name)
-        );
-        out.replace_range(at..at + needle.len(), &span);
+        let span = if p.contact {
+            format!(
+                r#"<span title="ID card" type="(idcard)" class="animated-emoticon-20-idcard" itemscope="Share_Contact_Card"><img itemscope="" itemtype="http://schema.skype.com/Emoji" itemid="idcard" src="{}" title="ID card" alt="🪪" style="width:20px; height:20px"></span><span itemtype="http://schema.skype.com/Mention" itemscope="Share_Contact_Card" itemid="{id}">{}</span>"#,
+                IDCARD_SRC.trim(),
+                escape(&p.name)
+            )
+        } else {
+            format!(
+                r#"<span itemscope="" itemtype="http://schema.skype.com/Mention" itemid="{id}">{}</span>"#,
+                escape(&p.name)
+            )
+        };
+        out.replace_range(at..at + len, &span);
         list.push(serde_json::json!({
             "@type": "http://schema.skype.com/Mention",
             "itemid": id.to_string(),
             "mri": p.mri,
-            "mentionType": "person",
+            "mentionType": if p.contact { "share-contact" } else { "person" },
             "displayName": p.name,
         }));
     }
@@ -950,9 +973,9 @@ mod tests {
 
     #[test]
     fn sends_mentions() {
-        let ana = Mention { name: "Ana Souza".into(), mri: "8:orgid:a".into() };
-        let bo = Mention { name: "Bo".into(), mri: "8:orgid:b".into() };
-        let gone = Mention { name: "Cy".into(), mri: "8:orgid:c".into() };
+        let ana = Mention { name: "Ana Souza".into(), mri: "8:orgid:a".into(), contact: false };
+        let bo = Mention { name: "Bo".into(), mri: "8:orgid:b".into(), contact: false };
+        let gone = Mention { name: "Cy".into(), mri: "8:orgid:c".into(), contact: false };
         let html = from_markdown("oi @Ana Souza e @Bo, `@Bo` @Bob");
         let (h, m) = with_mentions(&html, &[ana, bo, gone]);
         assert_eq!(
@@ -973,6 +996,17 @@ mod tests {
             "@Ana ok 😎"
         );
         assert_eq!(to_plain(r#"<p><img alt="image" src="x"></p><p>olha</p>"#), "[image]\nolha");
+
+        // someone outside the chat: a shared contact card, shown "🪪 Name"
+        let dee = Mention { name: "Dee".into(), mri: "8:orgid:d".into(), contact: true };
+        let (h, list) = with_mentions("<p>fala com @Dee</p>", &[dee.clone()]);
+        assert!(h.contains(r#"itemscope="Share_Contact_Card" itemid="0">Dee</span>"#));
+        assert!(h.contains(r#"src="data:image/png;base64,"#));
+        assert!(list.contains("share-contact"));
+        assert_eq!(to_plain(&h), "fala com 🪪 Dee");
+        // an edit shows the card as "🪪 Dee": it stays a card
+        let (again, _) = with_mentions("<p>fala com 🪪 Dee</p>", &[dee]);
+        assert_eq!(again, h);
         assert_eq!(
             to_plain(r#"tudo certo<img itemtype="http://schema.skype.com/Emoji" alt="thisisfine" src="x">"#),
             "tudo certo :thisisfine:"

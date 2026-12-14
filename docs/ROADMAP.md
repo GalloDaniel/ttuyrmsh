@@ -233,7 +233,9 @@ to be confirmed with `inventory`):
    to @Ana"), shown with a badge and without adding them; autocomplete
    searches the whole organization. Done for people already known
    (this chat's members first, then every name the cache has); editing
-   keeps a message's mentions. Not yet: searching the whole
+   keeps a message's mentions. Someone outside the chat goes as a shared
+   contact card (`mentionType: "share-contact"`, the 🪪 span Teams sends),
+   which is what Teams itself does. Not yet: searching the whole
    organization. **New
    chats and group management**: start a 1:1 or group chat (people
    search), rename a group, add and remove members, list members with
