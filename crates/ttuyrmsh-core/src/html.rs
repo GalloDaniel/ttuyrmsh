@@ -999,7 +999,7 @@ mod tests {
 
         // someone outside the chat: a shared contact card, shown "🪪 Name"
         let dee = Mention { name: "Dee".into(), mri: "8:orgid:d".into(), contact: true };
-        let (h, list) = with_mentions("<p>fala com @Dee</p>", &[dee.clone()]);
+        let (h, list) = with_mentions("<p>fala com @Dee</p>", std::slice::from_ref(&dee));
         assert!(h.contains(r#"itemscope="Share_Contact_Card" itemid="0">Dee</span>"#));
         assert!(h.contains(r#"src="data:image/png;base64,"#));
         assert!(list.contains("share-contact"));

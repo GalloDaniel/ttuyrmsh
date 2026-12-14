@@ -276,6 +276,22 @@ pub fn open_url(url: &str) {
         .spawn();
 }
 
+/// Resident memory of this process and its peak, in KiB, from
+/// /proc/self/status (Linux only).
+pub fn rss_kib() -> Option<(u64, u64)> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let field = |name: &str| -> Option<u64> {
+        let line = status.lines().find(|l| l.starts_with(name))?;
+        line[name.len()..].trim().trim_end_matches("kB").trim().parse().ok()
+    };
+    Some((field("VmRSS:")?, field("VmHWM:")?))
+}
+
+/// "12.3 MB" from KiB.
+pub fn mib(kib: u64) -> String {
+    format!("{:.1} MB", kib as f64 / 1024.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -307,20 +323,4 @@ mod tests {
         assert_eq!(pasted_files("just some text"), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
-}
-
-/// Resident memory of this process and its peak, in KiB, from
-/// /proc/self/status (Linux only).
-pub fn rss_kib() -> Option<(u64, u64)> {
-    let status = std::fs::read_to_string("/proc/self/status").ok()?;
-    let field = |name: &str| -> Option<u64> {
-        let line = status.lines().find(|l| l.starts_with(name))?;
-        line[name.len()..].trim().trim_end_matches("kB").trim().parse().ok()
-    };
-    Some((field("VmRSS:")?, field("VmHWM:")?))
-}
-
-/// "12.3 MB" from KiB.
-pub fn mib(kib: u64) -> String {
-    format!("{:.1} MB", kib as f64 / 1024.0)
 }

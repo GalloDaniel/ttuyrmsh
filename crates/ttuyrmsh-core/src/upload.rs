@@ -145,7 +145,7 @@ pub async fn image(http: &Client, session: &Session, conv: &str, filename: &str,
 }
 
 fn img_html(base: &str, id: &str, kind: &str, w: u32, h: u32, alt: &str) -> String {
-    let (sw, sh) = if w > SHOW_WIDTH && w > 0 { (SHOW_WIDTH, (h as u64 * SHOW_WIDTH as u64 / w as u64) as u32) } else { (w, h) };
+    let (sw, sh) = if w > SHOW_WIDTH { (SHOW_WIDTH, (h as u64 * SHOW_WIDTH as u64 / w as u64) as u32) } else { (w, h) };
     format!(
         r#"<p><img src="{base}/v1/objects/{id}/views/imgo" width="{sw}" height="{sh}" alt="{}" id="{id}" itemscope="{kind}" itemtype="http://schema.skype.com/AMSImage"></p>"#,
         crate::html::escape(alt)

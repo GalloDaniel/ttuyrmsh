@@ -146,7 +146,7 @@ pub async fn presence(http: &Client, session: &mut Session, mris: &[String]) -> 
                     activity: s("activity"),
                     note: p["note"]["message"]
                         .as_str()
-                        .map(|n| crate::html::to_plain(n))
+                        .map(crate::html::to_plain)
                         .filter(|n| !n.trim().is_empty()),
                     out_of_office: p["calendarData"]["isOutOfOffice"].as_bool().unwrap_or(false),
                 },

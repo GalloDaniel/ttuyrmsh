@@ -90,7 +90,7 @@ enum Msg {
     /// where the history backfill stands (`None`: last step failed)
     Backfill(Option<ttuyrmsh_core::backfill::Progress>),
     Folders(Result<Vec<Folder>>),
-    Info(String, Result<ConvInfo>),
+    Info(String, Result<Box<ConvInfo>>),
     /// presence of the people of 1:1 chats, by MRI
     Presences(HashMap<String, Presence>),
     /// an image from the clipboard, saved to a private file
@@ -681,7 +681,7 @@ impl App {
                 Ok(ConvInfo { thread, presence, profile, fetched: std::time::Instant::now() })
             }
             .await;
-            let _ = tx.send(Msg::Info(id, res));
+            let _ = tx.send(Msg::Info(id, res.map(Box::new)));
         });
     }
 
@@ -1680,7 +1680,7 @@ impl App {
                     if let (Some(p), Some(other)) = (&info.presence, self.conv(&id).and_then(|c| c.other_member(&self.me))) {
                         self.presences.insert(other, p.clone());
                     }
-                    self.info.insert(id, info);
+                    self.info.insert(id, *info);
                 }
             }
             Msg::Attach(Ok(path)) => self.attachments.push((path, true)),
@@ -1760,13 +1760,13 @@ impl App {
                 }
                 match self.open.clone() {
                     Some(id) if id == SAVED_ID => {
-                        if self.ticks % 6 == 0 {
+                        if self.ticks.is_multiple_of(6) {
                             self.load_saved();
                         }
                     }
                     Some(id) => {
                         // presence changes: refresh the header now and then
-                        if self.ticks % 6 == 0 {
+                        if self.ticks.is_multiple_of(6) {
                             self.load_info(&id);
                         }
                     }
@@ -2995,7 +2995,7 @@ impl App {
         let add = !m
             .reactions()
             .iter()
-            .any(|r| r.key == key && r.users.iter().any(|u| *u == me));
+            .any(|r| r.key == key && r.users.contains(&me));
         m.toggle_reaction_local(key, &me, add);
 
         let (b, tx) = (self.backend.clone(), self.tx.clone());
@@ -3543,7 +3543,7 @@ impl App {
         let mut spans = Vec::new();
         let mut x = area.x + 1;
         for (t, icon, name, _) in TOOLS {
-            let label = if named { format!(" {icon} {name} ") } else { format!("{icon}") };
+            let label = if named { format!(" {icon} {name} ") } else { icon.to_string() };
             let w = width_of(&label) as u16;
             if x + w > area.right() {
                 break;
@@ -4145,7 +4145,7 @@ fn trim_range(input: &[char], mut a: usize, mut b: usize) -> (usize, usize) {
 /// Lays out the input box: the chars of each wrapped row, plus the
 /// (row, col) of the cursor.
 fn layout_input(input: &[char], cursor: usize, width: usize) -> (Vec<std::ops::Range<usize>>, (usize, usize)) {
-    let mut rows = vec![0..0];
+    let mut rows = vec![std::ops::Range { start: 0, end: 0 }];
     let mut col = 0usize;
     let mut cursor_pos = (0, 0);
     for (i, &c) in input.iter().enumerate() {

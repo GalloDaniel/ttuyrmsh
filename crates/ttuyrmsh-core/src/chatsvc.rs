@@ -901,3 +901,15 @@ pub fn one_on_one_id(a: &str, b: &str) -> String {
 fn encode(s: &str) -> String {
     url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_on_one_ids_sort_the_ids() {
+        let id = "19:aaa_bbb@unq.gbl.spaces";
+        assert_eq!(one_on_one_id("8:orgid:bbb", "8:orgid:aaa"), id);
+        assert_eq!(one_on_one_id("8:orgid:aaa", "8:orgid:bbb"), id);
+    }
+}

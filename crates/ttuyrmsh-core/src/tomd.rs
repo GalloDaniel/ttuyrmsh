@@ -287,9 +287,7 @@ impl Md {
                 }
             }
             ("br", _) => {
-                if self.pre {
-                    self.newline();
-                } else if self.table.is_some() {
+                if self.pre || self.table.is_some() {
                     self.newline();
                 } else {
                     // a single line break is a <br> to `from_markdown`
@@ -588,7 +586,8 @@ mod tests {
         assert_eq!(from_markdown(&m.text), "<p>nome(nota) fim</p>");
         assert_eq!(m.lost, ["some formatting"]);
         // HTML-looking text and mail in angle brackets stay text
-        for html in ["<p>&lt;div class=\"x\"&gt; e &lt;ana@x.io&gt;</p>"] {
+        {
+            let html = "<p>&lt;div class=\"x\"&gt; e &lt;ana@x.io&gt;</p>";
             let m = to_markdown(html);
             assert_eq!(to_plain(&from_markdown(&m.text)), to_plain(html), "{}", m.text);
             assert!(m.lost.is_empty());

@@ -28,11 +28,7 @@ pub struct Progress {
 
 impl Progress {
     pub fn percent(&self) -> u32 {
-        if self.total == 0 {
-            100
-        } else {
-            (self.done * 100 / self.total) as u32
-        }
+        (self.done * 100).checked_div(self.total).map_or(100, |p| p as u32)
     }
 
     pub fn complete(&self) -> bool {
@@ -47,7 +43,10 @@ pub fn progress(cache: &Cache) -> Result<Progress> {
 
 /// Progress, and the next chat to work on with its chain's link (`None`:
 /// no chain yet, start from the latest page).
-fn plan(cache: &Cache) -> Result<(Progress, Option<(String, Option<String>)>)> {
+/// The next conversation to fetch and where its history stops so far.
+type Next = Option<(String, Option<String>)>;
+
+fn plan(cache: &Cache) -> Result<(Progress, Next)> {
     let mut progress = Progress { done: 0, total: 0 };
     let mut next = None;
     for c in cache.conversations(CHATS)?.into_iter().filter(|c| c.is_chat()) {

@@ -527,7 +527,7 @@ mod tests {
     fn raw_json_survives() {
         let c = Cache::in_memory().unwrap();
         let r = raw("a", 1, 1, "x");
-        c.put_messages(&[r.clone()]).unwrap();
+        c.put_messages(std::slice::from_ref(&r)).unwrap();
         let m = &c.messages_before("a", None, 1).unwrap()[0];
         assert_eq!(m.properties["somethingNew"]["kept"], true);
         assert!(packed_len(&r) < r.to_string().len());
