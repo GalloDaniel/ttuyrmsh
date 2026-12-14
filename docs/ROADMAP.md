@@ -442,6 +442,9 @@ to be confirmed with `inventory`):
   browser's whole process tree for the Teams tab). A script drives both:
   the TUI through a pty, Teams web through a headless Chrome on the
   ttuyrmsh profile (DevTools), sampling `/proc` for every process.
+  Done: `bench/bench.py`, results in `bench/README.md` (2026-12-14: 43 MB
+  against 1 GB PSS, 0.2% against 8.5% of a core idle, list in 0.09 s
+  against 3.5 s).
 - **Navigation as in Teams**, in polishing rounds: compare a Teams web
   screen with ours in the Notes chat (headless Chrome capture next to a
   pty snapshot) and close the gaps. Done so far: the pinned bar, block
