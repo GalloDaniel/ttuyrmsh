@@ -103,6 +103,8 @@ enum Msg {
         result: Result<()>,
     },
     Names(Names),
+    /// the organization's people for a mention being typed: (query, found)
+    People(String, Result<Vec<(String, String)>>),
     Status(String),
     ReloadSaved,
     /// saving / un-saving this message id failed: drop the local change
@@ -200,6 +202,9 @@ struct App {
     mention_sel: usize,
     /// where the @ is whose suggestions Esc closed
     mention_closed: Option<usize>,
+    /// people search results by folded query, and the query being asked
+    people_found: HashMap<String, Vec<(String, String)>>,
+    people_asking: Option<String>,
     /// one of your messages being edited in the input box
     editing: Option<Message>,
     /// a message's versions, open under it: (message key, entries)
@@ -470,6 +475,8 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         mentions: Vec::new(),
         mention_sel: 0,
         mention_closed: None,
+        people_found: HashMap::new(),
+        people_asking: None,
         editing: None,
         history_open: None,
         picker: None,
@@ -1511,6 +1518,18 @@ impl App {
             }
             Msg::Attach(Ok(path)) => self.attachments.push((path, true)),
             Msg::Attach(Err(e)) => self.status = format!("{e:#}"),
+            Msg::People(q, res) => {
+                self.people_asking = None;
+                let found = res.unwrap_or_default();
+                for (m, n) in &found {
+                    if self.names.get(m).is_none() {
+                        self.names.insert(m.clone(), n.clone());
+                    }
+                }
+                self.people_found.insert(q, found);
+                // the query moved on while this one was asked
+                self.search_people();
+            }
             Msg::Presences(found) => {
                 self.presences.extend(found);
             }
@@ -1911,8 +1930,42 @@ impl App {
         for (m, n) in others {
             add(m, n);
         }
+        // then the organization, best match first: the answer for this
+        // query, else for the longest one before it while it comes
+        let fq = fold(q.trim());
+        let found = self
+            .people_found
+            .iter()
+            .filter(|(k, _)| fq.starts_with(k.as_str()))
+            .max_by_key(|(k, _)| k.len())
+            .map(|(_, v)| v);
+        for (m, n) in found.into_iter().flatten() {
+            add(m, n);
+        }
         out.truncate(6);
         out
+    }
+
+    /// Asks the organization for the @ being typed (2+ letters), one
+    /// question at a time; answers are kept per query.
+    fn search_people(&mut self) {
+        let Some((_, q)) = self.mention_query() else { return };
+        let fq = fold(q.trim());
+        if fq.chars().count() < 2 || self.people_found.contains_key(&fq) || self.people_asking.is_some() {
+            return;
+        }
+        self.people_asking = Some(fq.clone());
+        let (b, tx) = (self.backend.clone(), self.tx.clone());
+        let query = q.trim().to_string();
+        tokio::spawn(async move {
+            let res = async {
+                let s = b.session.lock().await.clone();
+                let found = ttuyrmsh_core::profiles::search(&b.http, &s, &query).await?;
+                Ok(found.into_iter().filter_map(|p| Some((p.mri, p.display_name?))).collect())
+            }
+            .await;
+            let _ = tx.send(Msg::People(fq, res));
+        });
     }
 
     /// Enter on a suggestion: "@Name " in place of what was typed.
@@ -2219,6 +2272,7 @@ impl App {
         if !keep {
             self.sel_anchor = None;
         }
+        self.search_people();
     }
 
     fn key_input_inner(&mut self, k: KeyEvent, suggesting: bool) {

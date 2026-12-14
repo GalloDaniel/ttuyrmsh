@@ -116,3 +116,34 @@ pub async fn fetch_short_profiles(
     }
     Ok(serde_json::from_str::<Resp>(&body)?.value)
 }
+
+/// People in the organization whose name (or address) matches `query`,
+/// best first: the search Teams' "new chat" box uses.
+pub async fn search(http: &reqwest::Client, session: &Session, query: &str) -> Result<Vec<ShortProfile>> {
+    let url = format!(
+        "{}/beta/users/searchV2?includeDLs=false&includeBots=false&enableGuest=true&source=newChat&skypeTeamsInfo=true",
+        session.middle_tier_url()
+    );
+    let resp = http
+        .post(url)
+        .bearer_auth(&session.access_token)
+        .header("X-Skypetoken", &session.skype_token)
+        .json(&query)
+        .send()
+        .await?;
+    let status = resp.status();
+    let body = resp.text().await?;
+    if !status.is_success() {
+        bail!("people search: HTTP {status}");
+    }
+    #[derive(Deserialize)]
+    struct Resp {
+        #[serde(default)]
+        value: Vec<ShortProfile>,
+    }
+    Ok(serde_json::from_str::<Resp>(&body)?
+        .value
+        .into_iter()
+        .filter(|p| p.mri.starts_with("8:orgid:") && p.display_name.as_deref().is_some_and(|n| !n.is_empty()))
+        .collect())
+}

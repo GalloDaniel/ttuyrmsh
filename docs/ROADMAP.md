@@ -241,8 +241,9 @@ to be confirmed with `inventory`):
    (this chat's members first, then every name the cache has); editing
    keeps a message's mentions. Someone outside the chat goes as a shared
    contact card (`mentionType: "share-contact"`, the 🪪 span Teams sends),
-   which is what Teams itself does. Not yet: searching the whole
-   organization. **New
+   which is what Teams itself does. The whole organization is searched
+   too (middle tier `users/searchV2`, the "new chat" search; 2+ letters,
+   one question at a time, answers kept per query). **New
    chats and group management**: start a 1:1 or group chat (people
    search), rename a group, add and remove members, list members with
    their role, leave a group.
