@@ -477,7 +477,9 @@ to be confirmed with `inventory`):
         everyone" and "See all"; all pinned is a list (also `Alt+P`) where
         Enter goes to the message and `u` unpins. Teams web shows them in the
         chat's details pane; here a popup
-  - [ ] unread count in the terminal title
+  - [x] unread count in the terminal title: "(3) ttuyrmsh", as Teams web's
+        tab; the terminal's own title is saved and put back on quit (xterm's
+        push/pop title, which terminals without it ignore)
   - [ ] mute a chat
   - [ ] "Seen" on your last message (`consumptionhorizons`)
   - [ ] profile card on the author's name

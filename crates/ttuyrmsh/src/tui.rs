@@ -806,9 +806,17 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
     let mut terminal = ratatui::init();
     let _ = execute!(std::io::stdout(), EnableBracketedPaste);
     set_mouse(app.mouse);
+    // the terminal's title is ours until we quit (saved, then put back)
+    write_raw(TITLE_PUSH);
+    let mut title_shown = None;
     let result = loop {
         if let Err(e) = terminal.draw(|f| app.draw(f)) {
             break Err(e.into());
+        }
+        let unread = app.unread_count();
+        if title_shown != Some(unread) {
+            title_shown = Some(unread);
+            write_raw(&title_for(unread));
         }
         let Some(msg) = rx.recv().await else {
             break Ok(());
@@ -824,8 +832,28 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
     };
     let _ = execute!(std::io::stdout(), DisableBracketedPaste);
     set_mouse(false);
+    write_raw(TITLE_POP);
     ratatui::restore();
     result
+}
+
+/// xterm's "save the title" and "put it back" (VTE, kitty, foot, tmux
+/// and others know them; the rest ignore them).
+const TITLE_PUSH: &str = "\x1b[22;0t";
+const TITLE_POP: &str = "\x1b[23;0t";
+
+/// The terminal's title: the unread chats first, as Teams web's tab has
+/// them ("(3) ttuyrmsh").
+fn title_for(unread: usize) -> String {
+    let title = if unread > 0 { format!("({unread}) ttuyrmsh") } else { "ttuyrmsh".to_string() };
+    format!("\x1b]0;{title}\x07")
+}
+
+fn write_raw(s: &str) {
+    use std::io::Write;
+    let mut out = std::io::stdout();
+    let _ = out.write_all(s.as_bytes());
+    let _ = out.flush();
 }
 
 impl App {
@@ -1642,6 +1670,12 @@ impl App {
         let fallback = self.list_state.selected().unwrap_or(0).min(rows.len().saturating_sub(1));
         self.list_state
             .select(if rows.is_empty() { None } else { Some(pos.unwrap_or(fallback)) });
+    }
+
+    /// Chats with something unread, for the terminal's title (hidden ones
+    /// left out, as the list leaves them).
+    fn unread_count(&self) -> usize {
+        self.convs.iter().filter(|c| self.unread.contains(&c.id) && !c.is_hidden()).count()
     }
 
     fn conv(&self, id: &str) -> Option<&Conversation> {
@@ -5040,6 +5074,12 @@ fn message_link(conv: &str, id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn title_counts_unread() {
+        assert_eq!(title_for(0), "\x1b]0;ttuyrmsh\x07");
+        assert_eq!(title_for(3), "\x1b]0;(3) ttuyrmsh\x07");
+    }
 
     #[test]
     fn remind_times() {
