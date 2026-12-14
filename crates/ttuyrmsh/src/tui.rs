@@ -126,6 +126,8 @@ enum Msg {
     Reminders(Result<Vec<ReminderRef>>),
     /// read the reminders again (after a change)
     ReloadReminders,
+    /// a done reminder Teams has no record of: hide it
+    ReminderGone(ReminderRef),
     Synced(Result<Vec<Event>>),
     Sent {
         conv: String,
@@ -399,6 +401,11 @@ struct App {
     reminders_sel: usize,
     reminders_hits: Vec<(u16, u16, usize)>,
     reminders_chips: Vec<(u16, u16, reminders::RemFilter)>,
+    /// each card's ✓ and ⋯ buttons: (x, y, index)
+    reminders_done: Vec<(u16, u16, usize)>,
+    reminders_more: Vec<(u16, u16, usize)>,
+    /// done reminders Teams has nothing left of ("conv|message"), hidden
+    reminders_hidden: HashSet<String>,
     /// a reload was asked for while one was running: run another after it
     saved_reload: bool,
     /// link to the page before the oldest loaded one; `None` inside = start reached
@@ -710,6 +717,9 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         reminders_sel: 0,
         reminders_hits: Vec::new(),
         reminders_chips: Vec::new(),
+        reminders_done: Vec::new(),
+        reminders_more: Vec::new(),
+        reminders_hidden: HashSet::new(),
         older: HashMap::new(),
         loading_older: HashSet::new(),
         drawn: (String::new(), 0),
@@ -728,6 +738,7 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
     }
     app.load_convs();
     app.load_saved();
+    app.load_hidden_reminders();
     app.load_reminders();
     // the search index, for messages stored before it existed: in steps,
     // so the cache stays free for the screen
@@ -1951,6 +1962,7 @@ impl App {
             Msg::ReloadSaved => self.load_saved(),
             Msg::Reminders(res) => self.on_reminders(res),
             Msg::ReloadReminders => self.load_reminders(),
+            Msg::ReminderGone(r) => self.reminder_gone(r),
             Msg::Saved(res) => {
                 self.saved_loading = false;
                 match res {
@@ -4276,7 +4288,7 @@ impl App {
                 Focus::Input if self.formatting => "Enter new line · Alt+Enter send · Ctrl+B bold · Alt+I/U/S italic/underline/strike · Ctrl+E code · Alt+L/N/Q list/numbered/quote · Tab indent · Alt+K link · Alt+C/H color/highlight · Alt+T table · Alt+M more · Alt+X close · Ctrl+Z/Y undo",
                 Focus::Input => "Enter send · Alt+Enter new line · Alt+X format · Alt+E emoji · Alt+A attach · Alt+V paste image · Ctrl+B bold · Shift+arrows select · Ctrl+Z/Y undo · ↑ messages · Esc chats",
                 Focus::Messages if self.open.as_deref() == Some(REMINDERS_ID) => {
-                    "↑↓ pick · Enter go to the message · x done · 1-5 move · d remove · f filter · r refresh · Esc chats"
+                    "↑↓ pick · Enter go to the message · x done · d remove · m or ⋯ menu · 1-5 move · f filter · Esc chats"
                 }
                 Focus::Messages if self.open.as_deref() == Some(SAVED_ID) => {
                     "↑↓ pick · Enter go to the message · s un-save · y copy · r refresh · Esc chats"

@@ -78,6 +78,9 @@ pub(super) enum Menu {
     Message,
     Forward,
     Remind,
+    /// a reminder's ⋯ in the Reminders panel, and its times
+    Reminder,
+    ReminderMove,
 }
 
 impl Menu {
@@ -86,13 +89,14 @@ impl Menu {
         match self {
             Menu::Paragraph | Menu::TableInsert | Menu::TableDelete => Some(Menu::More),
             Menu::Forward | Menu::Remind => Some(Menu::Message),
+            Menu::ReminderMove => Some(Menu::Reminder),
             _ => None,
         }
     }
 
     /// Opened from a message (placed by its ⋯ button), not the box.
     pub(super) fn of_message(self) -> bool {
-        matches!(self, Menu::Message | Menu::Forward | Menu::Remind)
+        matches!(self, Menu::Message | Menu::Forward | Menu::Remind | Menu::Reminder | Menu::ReminderMove)
     }
 }
 
@@ -137,6 +141,10 @@ enum Act {
     Color(u8),
     Highlight(u8),
     Msg(MsgAct),
+    /// on the selected reminder of the panel
+    Rem(super::reminders::RemAct),
+    /// the selected reminder's message, in its chat
+    RemOpen,
 }
 
 /// A menu line: label, key, what it does, usable now, color swatch.
@@ -281,6 +289,24 @@ impl App {
                 }
                 v
             }
+            Menu::Reminder => {
+                use super::reminders::RemAct;
+                let done = self.selected_reminder().is_some_and(|r| r.is_done());
+                vec![
+                    item("Mark as done", "X", Act::Rem(RemAct::Done), !done),
+                    item("Move reminder", "›", Act::Sub(Menu::ReminderMove), true),
+                    item("Remove reminder", "D", Act::Rem(RemAct::Remove), true),
+                    sep(),
+                    item("Go to the message", "Enter", Act::RemOpen, true),
+                ]
+            }
+            Menu::ReminderMove => (0..REMIND.len() as u8)
+                .map(|n| {
+                    let (label, at) = remind_at(n, chrono::Local::now());
+                    let act = Act::Rem(super::reminders::RemAct::Move(n));
+                    Item { label: format!("{label} ({})", at.format("%a %H:%M")), ..item("", "", act, true) }
+                })
+                .collect(),
             Menu::Highlights => std::iter::once(item("No highlight", "", Act::Highlight(0), true))
                 .chain(HIGHLIGHTS.iter().enumerate().map(|(i, (name, _))| Item {
                     swatch: Some(composer::highlight_of(i as u8 + 1)),
@@ -380,6 +406,14 @@ impl App {
             Act::Msg(a) => {
                 self.popup = None;
                 return self.message_act(a);
+            }
+            Act::Rem(a) => {
+                self.popup = None;
+                return self.reminder_action(a);
+            }
+            Act::RemOpen => {
+                self.popup = None;
+                return self.open_reminder_message(self.reminders_sel);
             }
         }
         self.popup = None;
@@ -967,7 +1001,7 @@ impl App {
     }
 
     /// The open menu or panel, above the box (inside the pane).
-    fn draw_popup(&mut self, f: &mut Frame, input: Rect, pane: Rect) {
+    pub(super) fn draw_popup(&mut self, f: &mut Frame, input: Rect, pane: Rect) {
         self.popup_hits.clear();
         self.popup_area = None;
         let Some(p) = &self.popup else { return };

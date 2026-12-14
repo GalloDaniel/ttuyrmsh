@@ -76,19 +76,20 @@ impl App {
     pub(super) fn on_reminders(&mut self, res: Result<Vec<ReminderRef>>) {
         self.reminders_loading = false;
         match res {
-            Ok(list) => self.reminders = list,
+            // done ones Teams has nothing left of: hidden (see `ReminderGone`)
+            Ok(list) => self.reminders = list.into_iter().filter(|r| !(r.is_done() && self.reminders_hidden.contains(&hidden_key(r)))).collect(),
             Err(e) => self.status = format!("could not load reminders: {e:#}"),
         }
         self.reminders_sel = self.reminders_sel.min(self.shown_reminders().len().saturating_sub(1));
     }
 
-    fn selected_reminder(&self) -> Option<ReminderRef> {
+    pub(super) fn selected_reminder(&self) -> Option<ReminderRef> {
         self.shown_reminders().get(self.reminders_sel).map(|r| (*r).clone())
     }
 
     /// Changes one reminder here at once and on the server; the list is
     /// read again after, as Teams has it then.
-    fn reminder_action(&mut self, what: RemAct) {
+    pub(super) fn reminder_action(&mut self, what: RemAct) {
         let Some(r) = self.selected_reminder() else { return };
         let now = chrono::Utc::now().timestamp_millis();
         let at = match what {
@@ -127,20 +128,15 @@ impl App {
                 }
             }
             .await;
-            if let Err(e) = res {
-                let _ = tx.send(Msg::Status(format!("reminder: {e:#}")));
-            }
-            // the stream follows a moment later
-            tokio::time::sleep(Duration::from_millis(1500)).await;
-            let _ = tx.send(Msg::ReloadReminders);
+            reminder_result(&tx, &r, what, res).await;
         });
     }
 
-    /// The open reminder on the selected chat message, if it has one.
+    /// The reminder on the selected chat message (open or done), if any.
     pub(super) fn selected_reminder_of_message(&self) -> Option<ReminderRef> {
         let conv = self.open.as_deref()?;
         let id = self.selected_message()?.id?;
-        self.reminders.iter().find(|r| !r.is_done() && r.conversation == conv && r.message_id == id).cloned()
+        self.reminders.iter().find(|r| r.conversation == conv && r.message_id == id).cloned()
     }
 
     /// "Remove reminder" from the selected message's menu.
@@ -150,16 +146,13 @@ impl App {
         self.status = "reminder removed".into();
         let (b, tx) = (self.backend.clone(), self.tx.clone());
         tokio::spawn(async move {
-            if let Err(e) = async { b.client().await?.remove_reminder(&r.conversation, &r.message_id).await }.await {
-                let _ = tx.send(Msg::Status(format!("reminder: {e:#}")));
-            }
-            tokio::time::sleep(Duration::from_millis(1500)).await;
-            let _ = tx.send(Msg::ReloadReminders);
+            let res = async { b.client().await?.remove_reminder(&r.conversation, &r.message_id).await }.await;
+            reminder_result(&tx, &r, RemAct::Remove, res).await;
         });
     }
 
     /// Opens the chat of a reminder and selects the message there.
-    fn open_reminder_message(&mut self, n: usize) {
+    pub(super) fn open_reminder_message(&mut self, n: usize) {
         let Some(r) = self.shown_reminders().get(n).map(|r| (*r).clone()) else { return };
         if self.conv(&r.conversation).is_none() {
             self.status = "that chat isn't in your chat list".into();
@@ -177,6 +170,9 @@ impl App {
     }
 
     pub(super) fn key_reminders(&mut self, k: KeyEvent) {
+        if self.popup.is_some() {
+            return self.key_popup(k);
+        }
         let last = self.shown_reminders().len().saturating_sub(1);
         match k.code {
             KeyCode::Up | KeyCode::Char('k') => self.reminders_sel = self.reminders_sel.saturating_sub(1),
@@ -198,6 +194,12 @@ impl App {
                 self.set_reminders_filter(next);
             }
             KeyCode::Char('r') => self.load_reminders(),
+            // the ⋯ menu of the selected one, by its button
+            KeyCode::Char('m') | KeyCode::Char('.') => {
+                if let Some(&(x, y, _)) = self.reminders_more.iter().find(|(_, _, n)| *n == self.reminders_sel) {
+                    self.open_reminder_menu(x, y);
+                }
+            }
             KeyCode::Esc | KeyCode::Tab | KeyCode::Left | KeyCode::Char('h') | KeyCode::Char('q') => self.focus = Focus::List,
             _ => {}
         }
@@ -206,6 +208,23 @@ impl App {
     /// A click in the panel: a chip filters (again: all), a card opens its
     /// message.
     pub(super) fn click_reminders(&mut self, x: u16, y: u16) {
+        if self.popup.is_some() {
+            if !self.click_box(x, y) {
+                self.popup = None;
+            }
+            return;
+        }
+        // a card's ✓ and ⋯
+        if let Some(&(_, _, n)) = self.reminders_done.iter().find(|(x0, y0, _)| y == *y0 && (*x0..*x0 + 3).contains(&x)) {
+            self.reminders_sel = n;
+            self.focus = Focus::Messages;
+            return self.reminder_action(RemAct::Done);
+        }
+        if let Some(&(x0, y0, n)) = self.reminders_more.iter().find(|(x0, y0, _)| y == *y0 && (*x0..*x0 + 3).contains(&x)) {
+            self.reminders_sel = n;
+            self.focus = Focus::Messages;
+            return self.open_reminder_menu(x0, y0);
+        }
         if let Some(&(_, _, f)) = self.reminders_chips.iter().find(|(x0, x1, _)| (*x0..*x1).contains(&x) && y == self.chat_area.y) {
             let f = (self.reminders_filter != Some(f)).then_some(f);
             return self.set_reminders_filter(f);
@@ -215,6 +234,11 @@ impl App {
             self.focus = Focus::Messages;
             self.open_reminder_message(n);
         }
+    }
+
+    fn open_reminder_menu(&mut self, x: u16, y: u16) {
+        self.menu_row = y;
+        self.popup = Some(msgbox::Popup::Menu { kind: msgbox::Menu::Reminder, sel: 0, x: x.saturating_sub(20) });
     }
 
     pub(super) fn scroll_reminders(&mut self, up: bool) {
@@ -235,6 +259,8 @@ impl App {
         f.render_widget(block, area);
         self.reminders_hits.clear();
         self.reminders_chips.clear();
+        self.reminders_done.clear();
+        self.reminders_more.clear();
         self.chat_area = inner;
         self.input_area = Rect::default();
         if inner.height < 2 {
@@ -280,6 +306,7 @@ impl App {
         let now = chrono::Utc::now().timestamp_millis();
         let mut lines: Vec<Line> = Vec::new();
         let mut hits = Vec::new();
+        let (mut done_at, mut more_at) = (Vec::new(), Vec::new());
         for (n, r) in shown.iter().enumerate().skip(first).take(per_page) {
             let selected = n == self.reminders_sel && focused;
             let bg = if selected { Color::Rgb(44, 48, 62) } else { Color::Reset };
@@ -303,15 +330,30 @@ impl App {
             let head_left = format!(" {who}");
             // a 1:1 chat is named after the person: "in <them>" says nothing
             let head_mid = if place == who { String::new() } else { format!("  in {place}") };
-            let room = width.saturating_sub(width_of(&head_left) + width_of(&when) + 2);
+            // at the right, as Teams: ✓ mark done (open ones), ⋯ the rest
+            let buttons = if r.is_done() { 4 } else { 8 };
+            let room = width.saturating_sub(width_of(&head_left) + width_of(&when) + 2 + buttons);
             let head_mid = fit(&head_mid, room);
-            let pad = width.saturating_sub(width_of(&head_left) + width_of(&head_mid) + width_of(&when) + 1);
-            lines.push(Line::from(vec![
+            let pad = width.saturating_sub(width_of(&head_left) + width_of(&head_mid) + width_of(&when) + 1 + buttons);
+            let button = Style::new().bg(bubbles::BUTTON_BG).fg(Color::Rgb(225, 225, 225));
+            let mut head = vec![
                 Span::styled(head_left, base.add_modifier(Modifier::BOLD)),
                 Span::styled(head_mid, base.fg(Color::Rgb(150, 150, 150))),
                 Span::styled(" ".repeat(pad), base),
                 Span::styled(format!("{when} "), when_st),
-            ]));
+            ];
+            let y0 = list.y + ((n - first) * CARD) as u16;
+            let mut bx = list.x + (width - buttons) as u16;
+            if !r.is_done() {
+                head.push(Span::styled(" ✓ ", button.fg(Color::Rgb(120, 190, 120))));
+                head.push(Span::styled(" ", base));
+                done_at.push((bx, y0, n));
+                bx += 4;
+            }
+            head.push(Span::styled(" ⋯ ", button));
+            head.push(Span::styled(" ", base));
+            more_at.push((bx, y0, n));
+            lines.push(Line::from(head));
             let text = r.preview.clone().unwrap_or_else(|| "(no preview)".into());
             let mut wrapped = crate::util::wrap(&text, width.saturating_sub(3));
             if wrapped.len() > 2 {
@@ -324,12 +366,58 @@ impl App {
                 lines.push(Line::from(vec![Span::styled(format!("  {l}"), base), Span::styled(" ".repeat(pad), base)]));
             }
             lines.push(Line::from(""));
-            let y0 = list.y + ((n - first) * CARD) as u16;
             hits.push((y0, y0 + CARD as u16 - 1, n));
         }
         self.reminders_hits = hits;
+        self.reminders_done = done_at;
+        self.reminders_more = more_at;
         f.render_widget(Paragraph::new(lines), list);
+        // the ⋯ menu, over the list
+        let floor = Rect::new(inner.x, inner.bottom() + 1, inner.width, 1);
+        self.draw_popup(f, floor, inner);
     }
+}
+
+impl App {
+    /// The hidden ones, from the cache.
+    pub(super) fn load_hidden_reminders(&mut self) {
+        let list = self.backend.cache.as_ref().and_then(|c| c.meta(HIDDEN_KEY).ok().flatten());
+        self.reminders_hidden = list.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    }
+
+    /// A done reminder Teams keeps listing but has nothing left of (its
+    /// remove answers "Rcm not found"): hidden from now on, here only.
+    pub(super) fn reminder_gone(&mut self, r: ReminderRef) {
+        self.reminders_hidden.insert(hidden_key(&r));
+        self.reminders.retain(|x| !(x.conversation == r.conversation && x.message_id == r.message_id && x.is_done()));
+        if let Some(c) = self.backend.cache.as_ref() {
+            let list: Vec<&String> = self.reminders_hidden.iter().collect();
+            let _ = c.set_meta(HIDDEN_KEY, &serde_json::to_string(&list).unwrap_or_default());
+        }
+        self.status = "reminder removed (Teams had only its record left)".into();
+    }
+}
+
+const HIDDEN_KEY: &str = "reminders_hidden";
+
+fn hidden_key(r: &ReminderRef) -> String {
+    format!("{}|{}", r.conversation, r.message_id)
+}
+
+/// After a change: its error said, or the gone case handled; then the
+/// list again, as the stream has it a moment later.
+async fn reminder_result(tx: &mpsc::UnboundedSender<Msg>, r: &ReminderRef, what: RemAct, res: Result<()>) {
+    match res {
+        Err(e) if what == RemAct::Remove && format!("{e:#}").contains("RcmNotFound") => {
+            let _ = tx.send(Msg::ReminderGone(r.clone()));
+        }
+        Err(e) => {
+            let _ = tx.send(Msg::Status(format!("reminder: {e:#}")));
+        }
+        Ok(()) => {}
+    }
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let _ = tx.send(Msg::ReloadReminders);
 }
 
 /// What a key does to the selected reminder.

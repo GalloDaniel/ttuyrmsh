@@ -143,7 +143,7 @@ const DIM: Color = Color::Rgb(150, 150, 150);
 /// keys in the action bar
 const MARKER: Color = Color::Cyan;
 /// action bar buttons
-const BUTTON_BG: Color = Color::Rgb(52, 56, 66);
+pub const BUTTON_BG: Color = Color::Rgb(52, 56, 66);
 /// a button (action bar, header): gray box, the key in the accent, the label
 pub const BUTTON: Style = Style::new().bg(BUTTON_BG);
 pub const BUTTON_KEY: Style = BUTTON.fg(MARKER).add_modifier(Modifier::BOLD);
