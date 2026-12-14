@@ -455,7 +455,7 @@ to be confirmed with `inventory`):
   - [x] day separators (Today, Yesterday, the date)
   - [x] a click on a reply's quote goes to the quoted message (older pages load until it shows)
   - [x] previous / next chat and "go to chat" from anywhere: `Alt+↑↓` (headers skipped), `Ctrl+Alt+G` as Teams web
-  - [ ] who reacted (a click on a reaction chip)
+  - [x] who reacted: right-click a reaction chip (the left button toggles it, as in Teams) or `w` on a selected message; names in the status line. Not on hover: every mouse move would redraw
   - [ ] search in this chat
   - [ ] "new messages" line, opening at the first unread
   - [ ] the chat's menu in the list and the header's ⋯: mark unread, move

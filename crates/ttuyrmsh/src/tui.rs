@@ -3110,6 +3110,39 @@ impl App {
             .unwrap_or_default()
     }
 
+    /// Who reacted to message `key` (only with `only` when given), in the
+    /// status line, as Teams shows it over a reaction.
+    fn who_reacted(&mut self, key: &str, only: Option<&str>) {
+        let Some(m) = self.open.as_ref().and_then(|c| self.history.get(c)).and_then(|h| h.iter().find(|m| bubbles::key(m) == key)).cloned() else {
+            return;
+        };
+        let reactions: Vec<_> = m.reactions().into_iter().filter(|r| only.is_none_or(|k| r.key == k)).collect();
+        if reactions.is_empty() {
+            self.status = "no reactions".into();
+            return;
+        }
+        let unknown: Vec<String> = reactions.iter().flat_map(|r| r.users.iter()).filter(|u| **u != self.me && self.names.get(u).is_none()).cloned().collect();
+        let parts: Vec<String> = reactions
+            .iter()
+            .map(|r| {
+                let mut names: Vec<String> = r
+                    .users
+                    .iter()
+                    .filter(|u| **u != self.me)
+                    .map(|u| self.names.get(u).unwrap_or("someone").to_string())
+                    .collect();
+                if r.users.iter().any(|u| *u == self.me) {
+                    names.push("you".into());
+                }
+                format!("{} {}", ttuyrmsh_core::reactions::emoji_for(&r.key), names.join(", "))
+            })
+            .collect();
+        self.status = parts.join(" · ");
+        if !unknown.is_empty() {
+            self.resolve_mris(unknown);
+        }
+    }
+
     fn selected_message(&self) -> Option<Message> {
         let key = self.selected_msg.as_ref()?;
         self.history
@@ -3202,6 +3235,11 @@ impl App {
             KeyCode::Char('s') => self.toggle_save(),
             KeyCode::Char('e') => self.edit_selected(),
             KeyCode::Char('h') => self.open_history(),
+            KeyCode::Char('w') => {
+                if let Some(k) = self.selected_msg.clone() {
+                    self.who_reacted(&k, None);
+                }
+            }
             KeyCode::Char('+') => self.open_picker(),
             KeyCode::Char('d') | KeyCode::Delete => self.delete_selected(),
             KeyCode::Char('u') => self.mark_unread(),
@@ -3302,6 +3340,13 @@ impl App {
                 } else if self.click_box(x, y) {
                 } else if inside(self.chat_area) {
                     self.drag = Some(((x, y), (x, y)));
+                }
+            }
+            // on a reaction chip: who reacted (the left button toggles it)
+            MouseEventKind::Down(MouseButton::Right) => {
+                let hit = self.hits.iter().rev().find(|h| h.y == y && (h.x0..h.x1).contains(&x)).map(|h| h.target.clone());
+                if let Some(bubbles::Target::React { msg, key }) = hit {
+                    self.who_reacted(&msg, Some(&key));
                 }
             }
             MouseEventKind::Drag(MouseButton::Left) if self.input_drag => self.drag_box(x, y),
@@ -4540,7 +4585,7 @@ impl App {
                 }
                 Focus::Messages if self.picker.is_some() => "type to search · ←↑↓→ pick · Enter react · Backspace · Esc close",
                 Focus::Messages if self.picking.is_some() => "FORWARD SEVERAL · ↑↓ move · Space pick · Enter choose the chat · Esc cancel",
-                Focus::Messages => "↑↓ select · Enter/r reply · e edit · m or ⋯ more · f forward (F several) · c copy link · y copy text · s save · u unread · d delete · 1-4 or + react · h history · Esc back",
+                Focus::Messages => "↑↓ select · Enter/r reply · e edit · m or ⋯ more · f forward (F several) · c copy link · y copy text · s save · u unread · d delete · 1-4 or + react · w who reacted (or right-click a reaction) · h history · Esc back",
             };
             (hints.to_string(), Style::new().fg(Color::DarkGray))
         };
