@@ -19,6 +19,7 @@ use ttuyrmsh_core::{browser, html, media};
 use crate::composer::{self, Composer};
 use crate::{diff, picker};
 
+mod chatfilter;
 mod msgbox;
 mod reminders;
 use msgbox::{Popup, Tool};
@@ -440,6 +441,10 @@ struct App {
     started_ms: u64,
     /// screen areas of the last frame
     list_area: Rect,
+    /// the chip on above the chat list
+    chat_filter: Option<chatfilter::ChatFilter>,
+    /// the chips on screen: (x0, x1, filter)
+    chat_chips: Vec<(u16, u16, chatfilter::ChatFilter)>,
     chat_area: Rect,
     input_area: Rect,
     /// clickable targets of the last frame, in screen coordinates
@@ -695,6 +700,8 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         backfill: None,
         started_ms: chrono::Utc::now().timestamp_millis() as u64,
         list_area: Rect::default(),
+        chat_filter: None,
+        chat_chips: Vec::new(),
         chat_area: Rect::default(),
         input_area: Rect::default(),
         hits: Vec::new(),
@@ -1505,9 +1512,9 @@ impl App {
     /// What the chat list shows: Saved, then the sections; a flat list
     /// while filtering or picking a forward target (or without sections).
     fn rows(&self) -> Vec<ListRow> {
-        let flat = !self.filter.is_empty() || self.forwarding.is_some() || self.folders.is_empty();
+        let flat = !self.filter.is_empty() || self.forwarding.is_some() || self.folders.is_empty() || self.chat_filter.is_some();
         let mut rows = Vec::new();
-        if self.forwarding.is_none() && self.filter.is_empty() {
+        if self.forwarding.is_none() && self.filter.is_empty() && self.chat_filter.is_none() {
             rows.push(ListRow::Saved);
             rows.push(ListRow::Reminders);
         }
@@ -1516,6 +1523,7 @@ impl App {
             rows.extend(
                 (0..self.convs.len())
                     .filter(|&i| f.is_empty() || self.title(&self.convs[i]).to_lowercase().contains(&f))
+                    .filter(|&i| self.forwarding.is_some() || self.chat_filter_keeps(&self.convs[i]))
                     .map(ListRow::Conv),
             );
             return rows;
@@ -2287,6 +2295,7 @@ impl App {
                 self.focus = Focus::NewChat;
             }
             KeyCode::Char('z') => self.compact = !self.compact,
+            KeyCode::Char('f') if self.forwarding.is_none() => self.cycle_chat_filter(),
             KeyCode::Char('r') => {
                 self.status = "reloading…".into();
                 self.load_convs();
@@ -3182,7 +3191,7 @@ impl App {
                     return self.open_members();
                 }
                 if inside(self.list_area) {
-                    self.click_list(y);
+                    self.click_list(x, y);
                 } else if self.click_pin_bar(x, y) {
                 } else if self.join_button.is_some_and(inside) {
                     self.open_in_browser();
@@ -3238,10 +3247,14 @@ impl App {
         }
     }
 
-    fn click_list(&mut self, y: u16) {
-        let Some(row) = y.checked_sub(self.list_area.y + 1) else { return };
+    fn click_list(&mut self, x: u16, y: u16) {
+        let chips = self.forwarding.is_none() as u16;
+        if chips == 1 && self.click_chat_chips(x, y) {
+            return;
+        }
+        let Some(row) = y.checked_sub(self.list_area.y + 1 + chips) else { return };
         let index = self.list_state.offset() + row as usize;
-        if index >= self.rows().len() || row + 2 > self.list_area.height {
+        if index >= self.rows().len() || row + 2 + chips > self.list_area.height {
             return;
         }
         self.list_state.select(Some(index));
@@ -3713,17 +3726,30 @@ impl App {
                 ]))
             })
             .collect();
-        let list = List::new(items)
-            .block(
-                Block::bordered()
-                    .title(title)
-                    .border_style(self.border(matches!(self.focus, Focus::List | Focus::Filter))),
-            )
-            .highlight_style(Style::new().bg(Color::Rgb(40, 44, 52)).add_modifier(Modifier::BOLD));
-        f.render_stateful_widget(list, area, &mut self.list_state);
+        let block = Block::bordered()
+            .title(title)
+            .border_style(self.border(matches!(self.focus, Focus::List | Focus::Filter)));
+        let framed = block.inner(area);
+        f.render_widget(block, area);
+        // the chips on top, as Teams' (not while picking where to forward)
+        let chips = self.forwarding.is_none() as u16;
+        let [chips_area, list_area] = Layout::vertical([Constraint::Length(chips), Constraint::Min(1)]).areas(framed);
+        if chips == 1 {
+            self.draw_chat_chips(f, chips_area);
+        }
+        let list = List::new(items).highlight_style(Style::new().bg(Color::Rgb(40, 44, 52)).add_modifier(Modifier::BOLD));
+        f.render_stateful_widget(list, list_area, &mut self.list_state);
+        if let Some(c) = self.chat_filter.filter(|_| self.rows().is_empty()) {
+            let text = match c {
+                chatfilter::ChatFilter::Unread => "  Nothing unread.",
+                chatfilter::ChatFilter::Chats => "  No chats.",
+                chatfilter::ChatFilter::Meetings => "  No meeting chats.",
+            };
+            f.render_widget(Paragraph::new(text).style(dim), list_area);
+        }
         // whose presence the list shows: asked for as soon as they scroll in
         let rows = self.rows();
-        let shown = rows.iter().skip(self.list_state.offset()).take(area.height.saturating_sub(2) as usize);
+        let shown = rows.iter().skip(self.list_state.offset()).take(list_area.height as usize);
         self.list_people = shown
             .filter_map(|r| match r {
                 ListRow::Conv(i) => Some(&self.convs[*i]),
@@ -4351,7 +4377,7 @@ impl App {
                 _ if self.forwarding.is_some() && self.focus != Focus::Input => {
                     "FORWARD · ↑↓ pick the chat · / filter · Enter send there · Esc cancel"
                 }
-                Focus::List => "↑↓/jk move · Enter open · / filter · n new chat · o meeting/web · r reload · z compact · q quit",
+                Focus::List => "↑↓/jk move · Enter open · / filter · f unread/chats/meetings · n new chat · o meeting/web · r reload · z compact · q quit",
                 Focus::Filter => "type to filter · Enter open · Esc clear",
                 Focus::Members => "↑↓ pick · Enter rename / add / chat with them / leave · Delete or x remove someone (twice) · Esc close",
                 Focus::Search => "type words · ↑↓ pick · Enter open the chat at that message · Ctrl+F (later) back to these results · Esc close",
