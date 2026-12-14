@@ -19,7 +19,7 @@ use ratatui::text::{Line, Span};
 use ttuyrmsh_core::html::style;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use crate::util::{message_time, wrap};
+use crate::util::{clock_time, day_label, day_of, wrap};
 
 pub struct Opts<'a> {
     pub me: &'a str,
@@ -50,6 +50,8 @@ pub struct Opts<'a> {
     pub typing: &'a [String],
     /// animation step of those dots (one per `TYPING_FRAME_MS`)
     pub frame: usize,
+    /// for the day separators ("Today", "Yesterday")
+    pub today: chrono::NaiveDate,
 }
 
 /// How long each step of the typing dots lasts.
@@ -1302,12 +1304,16 @@ pub fn render(history: &[Message], o: &Opts) -> Rendered {
     let mut events = events.into_iter().peekable();
     // whose messages are the last ones: their typing bubble joins them
     let mut last_sender: Option<String> = None;
+    let today = o.today;
+    let mut last_day = None;
 
     for (r, run) in runs.into_iter().enumerate() {
         while let Some((_, m, a)) = events.next_if(|e| e.0 <= r) {
+            day_line(&mut out, &mut last_day, m, today, o);
             activity_line(&mut out, m, &a, o);
         }
         let first = run[0];
+        day_line(&mut out, &mut last_day, first, today, o);
         let sender = first.sender_mri().unwrap_or("");
         last_sender = Some(sender.to_string());
         let mine = sender == o.me;
@@ -1320,7 +1326,7 @@ pub fn render(history: &[Message], o: &Opts) -> Rendered {
         if !out.lines.is_empty() {
             out.lines.push(Line::from(""));
         }
-        let time = format!("{}{}", message_time(first.time()), marks(first, o));
+        let time = format!("{}{}", clock_time(first.time()), marks(first, o));
         let dim = Style::new().fg(DIM);
         if mine {
             let pad = o.width.saturating_sub(width_of(&time) + 1);
@@ -1347,7 +1353,7 @@ pub fn render(history: &[Message], o: &Opts) -> Rendered {
             // says so by its own time, on a line of its own
             let mk = marks(m, o);
             if i > 0 && !mk.is_empty() {
-                let t = format!("{}{mk}", message_time(m.time()));
+                let t = format!("{}{mk}", clock_time(m.time()));
                 let pad = if mine { o.width.saturating_sub(width_of(&t) + 1) } else { 1 };
                 out.lines.push(Line::from(vec![Span::raw(" ".repeat(pad)), Span::styled(t, dim)]));
             }
@@ -1423,6 +1429,35 @@ fn typing_dots(frame: usize) -> [char; 3] {
     dots
 }
 
+/// "──── Today ────" before the first message of each day, as Teams
+/// separates them.
+fn day_line(out: &mut Rendered, last: &mut Option<chrono::NaiveDate>, m: &Message, today: chrono::NaiveDate, o: &Opts) {
+    let Some(day) = day_of(m.time()) else { return };
+    if *last == Some(day) {
+        return;
+    }
+    *last = Some(day);
+    let room = o.width.saturating_sub(2);
+    let mut label = format!(" {} ", day_label(day, today));
+    if width_of(&label) > room {
+        // narrow pane: "Wed, 17 Sep 2025", then cut
+        use chrono::Datelike;
+        let short = day.format(if day.year() == today.year() { "%a, %-d %b" } else { "%a, %-d %b %Y" });
+        label = crate::util::fit(&format!(" {short} "), room).trim_end().to_string();
+    }
+    let side = room.saturating_sub(width_of(&label)) / 2;
+    if !out.lines.is_empty() {
+        out.lines.push(Line::from(""));
+    }
+    let rule = Style::new().fg(Color::Rgb(70, 70, 70));
+    out.lines.push(Line::from(vec![
+        Span::raw(" "),
+        Span::styled("─".repeat(side), rule),
+        Span::styled(label.clone(), Style::new().fg(DIM)),
+        Span::styled("─".repeat(room.saturating_sub(side + width_of(&label))), rule),
+    ]));
+}
+
 /// A thread or call event: one dim, centered line, clickable when it has
 /// a link (recordings).
 fn activity_line(out: &mut Rendered, m: &Message, a: &Activity, o: &Opts) {
@@ -1430,7 +1465,7 @@ fn activity_line(out: &mut Rendered, m: &Message, a: &Activity, o: &Opts) {
     if text.is_empty() {
         return;
     }
-    let text = format!("{text} · {}", message_time(m.time()));
+    let text = format!("{text} · {}", clock_time(m.time()));
     let text = crate::util::fit(&text, o.width.saturating_sub(4)).trim_end().to_string();
     let w = width_of(&text);
     let pad = o.width.saturating_sub(w) / 2;
@@ -1572,6 +1607,7 @@ mod tests {
                 pinned: &pinned,
                 typing: &typing,
                 frame: 2,
+                today: chrono::NaiveDate::from_ymd_opt(2026, 12, 14).unwrap(),
                 saved: &saved,
                 reminded: &reminded,
             };
@@ -1669,6 +1705,7 @@ mod tests {
                     // someone typing, at different steps of the dots
                     typing: &typing,
                     frame: width,
+                    today: chrono::Local::now().date_naive(),
                 };
                 let out = render(&msgs, &o);
                 for l in out.lines.iter().filter(|l| l.width() > width) {

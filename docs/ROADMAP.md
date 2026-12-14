@@ -452,7 +452,7 @@ to be confirmed with `inventory`):
   order:
   - [x] draft per chat (today the text follows you to the next chat)
   - [x] "↓ N new" when scrolled up; a click goes to the end
-  - [ ] day separators (Today, Yesterday, the date)
+  - [x] day separators (Today, Yesterday, the date)
   - [ ] a click on a reply's quote goes to the quoted message
   - [ ] previous / next chat and "go to chat" from anywhere
   - [ ] who reacted (a click on a reaction chip)

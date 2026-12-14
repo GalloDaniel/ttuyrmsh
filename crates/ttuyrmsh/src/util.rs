@@ -35,6 +35,31 @@ pub fn compact_time(iso: Option<&str>) -> String {
     }
 }
 
+/// "14:29", whatever the day (the day separators say it).
+pub fn clock_time(iso: Option<&str>) -> String {
+    iso.and_then(local).map(|t| t.format("%H:%M").to_string()).unwrap_or_default()
+}
+
+/// The local day of a message's time.
+pub fn day_of(iso: Option<&str>) -> Option<chrono::NaiveDate> {
+    iso.and_then(local).map(|t| t.date_naive())
+}
+
+/// A day as Teams names it between messages: "Today", "Yesterday", the
+/// weekday within the week, else "Friday, 12 December" (and the year when
+/// not this one).
+pub fn day_label(day: chrono::NaiveDate, today: chrono::NaiveDate) -> String {
+    use chrono::Datelike;
+    let ago = (today - day).num_days();
+    match ago {
+        0 => "Today".into(),
+        1 => "Yesterday".into(),
+        2..=6 => day.format("%A").to_string(),
+        _ if day.year() == today.year() => day.format("%A, %-d %B").to_string(),
+        _ => day.format("%A, %-d %B %Y").to_string(),
+    }
+}
+
 /// "14:29" today, "11/12 14:29" otherwise.
 pub fn message_time(iso: Option<&str>) -> String {
     let Some(t) = iso.and_then(local) else { return String::new() };

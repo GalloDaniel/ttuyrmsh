@@ -3918,6 +3918,7 @@ impl App {
             reminded: &reminded,
             typing: &typing,
             frame: (self.epoch.elapsed().as_millis() / bubbles::TYPING_FRAME_MS as u128) as usize,
+            today: chrono::Local::now().date_naive(),
         };
         let rendered = match self.history.get(&id) {
             Some(h) => bubbles::render(h, &opts),
