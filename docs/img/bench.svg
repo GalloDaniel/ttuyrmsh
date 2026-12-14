@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="430" viewBox="0 0 720 430" role="img" aria-label="ttuyrmsh against Teams web">
+<style>
+  .bg{fill:#ffffff} .t1{fill:#191919} .t2{fill:#666666} .grid{stroke:#e2e2e2}
+  .s1{fill:#257de0} .s2{fill:#f47230}
+  text{font-family:-apple-system,'Segoe UI',Helvetica,Arial,sans-serif}
+  @media (prefers-color-scheme: dark){
+    .bg{fill:#0d1117} .t1{fill:#efefef} .t2{fill:#9c9c9c} .grid{stroke:#30363d}
+    .s1{fill:#338ced} .s2{fill:#e76624}
+  }
+</style>
+<rect class="bg" width="720" height="430" rx="8"/>
+<rect class="s1" x="24" y="24" width="12" height="12" rx="3"/>
+<text class="t1" x="42" y="35" font-size="13">ttuyrmsh</text>
+<rect class="s2" x="134" y="24" width="12" height="12" rx="3"/>
+<text class="t1" x="152" y="35" font-size="13">Teams web (headless Chrome)</text>
+<text class="t1" x="24" y="72" font-size="14" font-weight="600">Start-up to a usable chat list</text>
+<text class="t2" x="696" y="72" font-size="13" text-anchor="end">39× faster</text>
+<line class="grid" x1="134" x2="134" y1="80" y2="130" stroke-width="1"/>
+<text class="t2" x="124" y="97" font-size="13" text-anchor="end">ttuyrmsh</text>
+<path class="s1" d="M134,84 h8.137142857142857 a4,4 0 0 1 4,4 v10 a4,4 0 0 1 -4,4 h-8.137142857142857 z"/>
+<text class="t1" x="154.13714285714286" y="97" font-size="13">0.09 s</text>
+<text class="t2" x="124" y="121" font-size="13" text-anchor="end">Teams web</text>
+<path class="s2" d="M134,108 h468.0 a4,4 0 0 1 4,4 v10 a4,4 0 0 1 -4,4 h-468.0 z"/>
+<text class="t1" x="614.0" y="121" font-size="13">3.50 s</text>
+<text class="t1" x="24" y="164" font-size="14" font-weight="600">Memory (PSS)</text>
+<text class="t2" x="696" y="164" font-size="13" text-anchor="end">24× less</text>
+<line class="grid" x1="134" x2="134" y1="172" y2="222" stroke-width="1"/>
+<text class="t2" x="124" y="189" font-size="13" text-anchor="end">ttuyrmsh</text>
+<path class="s1" d="M134,176 h15.762414800389482 a4,4 0 0 1 4,4 v10 a4,4 0 0 1 -4,4 h-15.762414800389482 z"/>
+<text class="t1" x="161.76241480038948" y="189" font-size="13">43 MB</text>
+<text class="t2" x="124" y="213" font-size="13" text-anchor="end">Teams web</text>
+<path class="s2" d="M134,200 h468.0 a4,4 0 0 1 4,4 v10 a4,4 0 0 1 -4,4 h-468.0 z"/>
+<text class="t1" x="614.0" y="213" font-size="13">1027 MB</text>
+<text class="t1" x="24" y="256" font-size="14" font-weight="600">CPU at rest (% of one core)</text>
+<text class="t2" x="696" y="256" font-size="13" text-anchor="end">42× less</text>
+<line class="grid" x1="134" x2="134" y1="264" y2="314" stroke-width="1"/>
+<text class="t2" x="124" y="281" font-size="13" text-anchor="end">ttuyrmsh</text>
+<path class="s1" d="M134,268 h7.105882352941178 a4,4 0 0 1 4,4 v10 a4,4 0 0 1 -4,4 h-7.105882352941178 z"/>
+<text class="t1" x="153.10588235294117" y="281" font-size="13">0.2%</text>
+<text class="t2" x="124" y="305" font-size="13" text-anchor="end">Teams web</text>
+<path class="s2" d="M134,292 h468.0 a4,4 0 0 1 4,4 v10 a4,4 0 0 1 -4,4 h-468.0 z"/>
+<text class="t1" x="614.0" y="305" font-size="13">8.5%</text>
+<text class="t1" x="24" y="348" font-size="14" font-weight="600">CPU while messages arrive</text>
+<text class="t2" x="696" y="348" font-size="13" text-anchor="end">99× less</text>
+<line class="grid" x1="134" x2="134" y1="356" y2="406" stroke-width="1"/>
+<text class="t2" x="124" y="373" font-size="13" text-anchor="end">ttuyrmsh</text>
+<path class="s1" d="M134,360 h2.383838383838384 a2.383838383838384,2.383838383838384 0 0 1 2.383838383838384,2.383838383838384 v13.232323232323232 a2.383838383838384,2.383838383838384 0 0 1 -2.383838383838384,2.383838383838384 h-2.383838383838384 z"/>
+<text class="t1" x="146.76767676767676" y="373" font-size="13">0.2%</text>
+<text class="t2" x="124" y="397" font-size="13" text-anchor="end">Teams web</text>
+<path class="s2" d="M134,384 h468.0 a4,4 0 0 1 4,4 v10 a4,4 0 0 1 -4,4 h-468.0 z"/>
+<text class="t1" x="614.0" y="397" font-size="13">19.8%</text>
+</svg>
