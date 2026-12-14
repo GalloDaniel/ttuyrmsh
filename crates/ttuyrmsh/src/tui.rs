@@ -440,6 +440,11 @@ struct App {
     bottom_seen: Option<(String, Option<String>, usize)>,
     /// messages that came in below while scrolled up
     new_below: usize,
+    /// (chat, read marker ms) of a chat opened with unread messages: the
+    /// "New messages" line goes after the marker until another chat opens
+    unread_from: Option<(String, u64)>,
+    /// scroll to that line at the next drawing
+    show_new_line: bool,
     /// the "↓ N new" button on screen
     jump_button: Option<Rect>,
     /// the 🔍 in the chat's header
@@ -763,6 +768,8 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         pin_idx: 0,
         bottom_seen: None,
         new_below: 0,
+        unread_from: None,
+        show_new_line: false,
         jump_button: None,
         search_button: None,
         box_hits: Vec::new(),
@@ -1688,6 +1695,16 @@ impl App {
             self.load_info(&id);
         }
         self.mentioned.remove(&id);
+        if self.unread_from.as_ref().is_some_and(|(c, _)| *c != id) {
+            self.unread_from = None;
+        }
+        if self.unread.contains(&id) {
+            let horizon = self.conv(&id).map_or(0, |c| c.read_horizon_ms());
+            if horizon > 0 {
+                self.unread_from = Some((id.clone(), horizon));
+                self.show_new_line = true;
+            }
+        }
         if self.unread.remove(&id) {
             if let Some(m) = self.conv(&id).and_then(|c| c.last_message.clone()) {
                 self.mark_read(&id, &m);
@@ -4037,6 +4054,7 @@ impl App {
             typing: &typing,
             frame: (self.epoch.elapsed().as_millis() / bubbles::TYPING_FRAME_MS as u128) as usize,
             today: chrono::Local::now().date_naive(),
+            read_up_to: self.unread_from.as_ref().filter(|(c, _)| *c == id).map(|(_, h)| *h),
         };
         let rendered = match self.history.get(&id) {
             Some(h) => bubbles::render(h, &opts),
@@ -4055,12 +4073,14 @@ impl App {
                 selected: None,
                 hits: Vec::new(),
                 picker_cols: 0,
+                new_line: None,
             },
         };
         self.picker_cols = rendered.picker_cols.max(1);
         let mut lines = rendered.lines;
         let mut rendered_hits = rendered.hits;
         let mut rendered_selected = rendered.selected;
+        let mut rendered_new = rendered.new_line;
         // top of the history: more is loading, or this is the start
         let top = if self.loading_older.contains(&id) {
             Some("⋯ loading older messages")
@@ -4076,6 +4096,11 @@ impl App {
                 h.line += 1;
             }
             rendered_selected = rendered_selected.map(|(a, b)| (a + 1, b + 1));
+            rendered_new = rendered_new.map(|l| l + 1);
+        }
+        // just opened with unread ones: the view starts at the line
+        if let (Some(l), true) = (rendered_new, std::mem::take(&mut self.show_new_line)) {
+            self.scroll = lines.len().saturating_sub(l + height);
         }
         self.drawn = (id.clone(), lines.len());
         // new messages below while scrolled up: the view stays, as in Teams,

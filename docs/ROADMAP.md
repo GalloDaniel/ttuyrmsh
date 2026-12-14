@@ -463,7 +463,7 @@ to be confirmed with `inventory`):
   - [x] previous / next chat and "go to chat" from anywhere: `Alt+↑↓` (headers skipped), `Ctrl+Alt+G` as Teams web
   - [x] who reacted: right-click a reaction chip (the left button toggles it, as in Teams) or `w` on a selected message; names in the status line. Not on hover: every mouse move would redraw
   - [x] search in this chat: `Ctrl+F` or the header's 🔍 start in the open chat, `Tab` widens to every chat
-  - [ ] "new messages" line, opening at the first unread
+  - [x] "new messages" line, opening at the first unread (from the read marker when opened; the line stays until another chat opens; unread past the first page: no line)
   - [ ] the chat's menu in the list and the header's ⋯: mark unread, move
         to section, remove from section, copy link, hide
   - [ ] the pinned bar's menu: unpin, all pinned

@@ -52,6 +52,9 @@ pub struct Opts<'a> {
     pub frame: usize,
     /// for the day separators ("Today", "Yesterday")
     pub today: chrono::NaiveDate,
+    /// the read marker when the chat was opened unread (ms): a "New
+    /// messages" line above what came after it
+    pub read_up_to: Option<u64>,
 }
 
 /// How long each step of the typing dots lasts.
@@ -137,6 +140,8 @@ pub struct Rendered {
     pub hits: Vec<Hit>,
     /// emoji per row in the open picker (its arrow keys move by this)
     pub picker_cols: usize,
+    /// the "New messages" line, when drawn
+    pub new_line: Option<usize>,
 }
 
 const MINE_BG: Color = Color::Rgb(54, 54, 96);
@@ -1281,7 +1286,9 @@ pub fn shown(m: &Message, me: &str) -> bool {
 }
 
 pub fn render(history: &[Message], o: &Opts) -> Rendered {
-    let mut out = Rendered { lines: Vec::new(), selected: None, hits: Vec::new(), picker_cols: 0 };
+    let mut out = Rendered { lines: Vec::new(), selected: None, hits: Vec::new(), picker_cols: 0, new_line: None };
+    // the first message past the read marker that is not yours
+    let unread = |m: &Message| o.read_up_to.is_some_and(|h| m.sort_key().0 > h) && m.sender_mri() != Some(o.me);
     // text columns inside a bubble: ~75% of the pane, minus 1 col padding each side
     let max_inner = (o.width * 3 / 4)
         .saturating_sub(2)
@@ -1303,6 +1310,8 @@ pub fn render(history: &[Message], o: &Opts) -> Rendered {
             && runs.last().and_then(|r| r.last()).is_some_and(|p| {
                 p.sender_mri() == m.sender_mri()
                     && m.sort_key().0.saturating_sub(p.sort_key().0) <= 5 * 60 * 1000
+                    // the new messages line goes between the two
+                    && unread(p) == unread(m)
             });
         if same {
             runs.last_mut().unwrap().push(m);
@@ -1323,6 +1332,9 @@ pub fn render(history: &[Message], o: &Opts) -> Rendered {
         }
         let first = run[0];
         day_line(&mut out, &mut last_day, first, today, o);
+        if out.new_line.is_none() && unread(first) {
+            new_line(&mut out, o);
+        }
         let sender = first.sender_mri().unwrap_or("");
         last_sender = Some(sender.to_string());
         let mine = sender == o.me;
@@ -1464,6 +1476,24 @@ fn day_line(out: &mut Rendered, last: &mut Option<chrono::NaiveDate>, m: &Messag
         Span::styled("─".repeat(side), rule),
         Span::styled(label.clone(), Style::new().fg(DIM)),
         Span::styled("─".repeat(room.saturating_sub(side + width_of(&label))), rule),
+    ]));
+}
+
+/// "──── New messages ────" above the first unread one, as Teams marks it.
+fn new_line(out: &mut Rendered, o: &Opts) {
+    let label = " New messages ";
+    let room = o.width.saturating_sub(2);
+    let side = room.saturating_sub(width_of(label)) / 2;
+    if !out.lines.is_empty() {
+        out.lines.push(Line::from(""));
+    }
+    let red = Style::new().fg(Color::Rgb(220, 90, 90));
+    out.new_line = Some(out.lines.len());
+    out.lines.push(Line::from(vec![
+        Span::raw(" "),
+        Span::styled("─".repeat(side), red),
+        Span::styled(label, red.add_modifier(Modifier::BOLD)),
+        Span::styled("─".repeat(room.saturating_sub(side + width_of(label))), red),
     ]));
 }
 
@@ -1617,6 +1647,8 @@ mod tests {
                 typing: &typing,
                 frame: 2,
                 today: chrono::NaiveDate::from_ymd_opt(2026, 12, 14).unwrap(),
+                // read up to the 3rd: "New messages" above Bia's
+                read_up_to: selected.is_none().then_some(3),
                 saved: &saved,
                 reminded: &reminded,
             };
@@ -1715,6 +1747,7 @@ mod tests {
                     typing: &typing,
                     frame: width,
                     today: chrono::Local::now().date_naive(),
+                    read_up_to: None,
                 };
                 let out = render(&msgs, &o);
                 for l in out.lines.iter().filter(|l| l.width() > width) {
