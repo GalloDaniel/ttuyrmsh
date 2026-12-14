@@ -246,7 +246,13 @@ to be confirmed with `inventory`):
    one question at a time, answers kept per query). **New
    chats and group management**: start a 1:1 or group chat (people
    search), rename a group, add and remove members, list members with
-   their role, leave a group.
+   their role, leave a group. Done: `n` in the list (organization
+   search); a 1:1 has a known id (`19:{a}_{b}@unq.gbl.spaces`, the two
+   object ids in order) and is made by its first message; a group is made
+   (`POST /v1/threads`, everyone Admin as Teams does) right before its
+   first message, so nothing exists until something is sent. Group
+   commands in the message box: `/rename`, `/add @…`, `/remove @…`,
+   `/members`, `/leave` (Enter twice). Not yet: roles in `/members`.
 8. **Search**: local first with SQLite FTS5 over the cache filled by the
    backfill (instant, no network, no new token), server search for what
    was never downloaded. **Adaptive cards** rendering.

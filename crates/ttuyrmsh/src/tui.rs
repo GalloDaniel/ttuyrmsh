@@ -105,6 +105,12 @@ enum Msg {
     Names(Names),
     /// the organization's people for a mention being typed: (query, found)
     People(String, Result<Vec<(String, String)>>),
+    /// a new group was made for its first message: (placeholder id, real id)
+    Created(String, String),
+    /// a group was changed (rename, members): reload what shows it
+    GroupChanged(String),
+    /// you left this chat
+    Left(String),
     Status(String),
     ReloadSaved,
     /// saving / un-saving this message id failed: drop the local change
@@ -148,6 +154,28 @@ enum Focus {
     Input,
     /// a message is selected in the conversation (reply, forward, react)
     Messages,
+    /// picking people for a new chat (`n`)
+    NewChat,
+}
+
+/// The new chat being set up: who, and the name being typed.
+#[derive(Default)]
+struct NewChat {
+    /// (mri, name)
+    picked: Vec<(String, String)>,
+    query: String,
+    sel: usize,
+}
+
+/// A chat made here that the service does not list yet.
+struct Fresh {
+    /// a group still to create with its first message: the people (you
+    /// not included); `None` for a 1:1 (the first message makes it)
+    members: Option<Vec<String>>,
+    /// the group is being made: hold further sends
+    creating: bool,
+    /// what the list shows for a group until it has a name
+    title: String,
 }
 
 struct App {
@@ -205,6 +233,11 @@ struct App {
     /// people search results by folded query, and the query being asked
     people_found: HashMap<String, Vec<(String, String)>>,
     people_asking: Option<String>,
+    new_chat: Option<NewChat>,
+    /// chats made here, by id, until the service lists them
+    fresh: HashMap<String, Fresh>,
+    /// `/leave` waits for a second Enter in this chat
+    leave_armed: Option<String>,
     /// one of your messages being edited in the input box
     editing: Option<Message>,
     /// a message's versions, open under it: (message key, entries)
@@ -477,6 +510,9 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         mention_closed: None,
         people_found: HashMap::new(),
         people_asking: None,
+        new_chat: None,
+        fresh: HashMap::new(),
+        leave_armed: None,
         editing: None,
         history_open: None,
         picker: None,
@@ -616,7 +652,7 @@ impl App {
     /// Header data: members and meeting details; for 1:1 chats the other
     /// person's presence and profile.
     fn load_info(&mut self, id: &str) {
-        if id == SAVED_ID || !self.info_loading.insert(id.to_string()) {
+        if id == SAVED_ID || self.fresh.contains_key(id) || !self.info_loading.insert(id.to_string()) {
             return;
         }
         let other = self
@@ -757,6 +793,10 @@ impl App {
     }
 
     fn load_history(&mut self, id: &str) {
+        if self.fresh.contains_key(id) {
+            self.history.entry(id.to_string()).or_default();
+            return;
+        }
         if !self.loading.insert(id.to_string()) {
             return;
         }
@@ -825,6 +865,22 @@ impl App {
         if text.is_empty() && self.attachments.is_empty() {
             return;
         }
+        if self.attachments.is_empty() && text.starts_with('/') && self.command(&conv, &text) {
+            return;
+        }
+        self.leave_armed = None;
+        // a new group: made with this message
+        let group = match self.fresh.get_mut(&conv) {
+            Some(f) if f.creating => {
+                self.status = "the group is still being made…".into();
+                return;
+            }
+            Some(f) => {
+                f.creating = f.members.is_some();
+                f.members.clone()
+            }
+            None => None,
+        };
         let (html, mentions) = html::with_mentions(&self.draft_html(&text), &self.mentions);
         // shown as image boxes until the server copy comes back
         let echo_html = self.with_image_boxes(&html);
@@ -849,10 +905,18 @@ impl App {
         merge(self.history.entry(conv.clone()).or_default(), vec![echo]);
         self.clear_input();
 
-        let (b, tx, name) = (self.backend.clone(), self.tx.clone(), self.display_name.clone());
+        let (b, tx, name, me) = (self.backend.clone(), self.tx.clone(), self.display_name.clone(), self.me.clone());
         tokio::spawn(async move {
+            let mut conv = conv;
             let result = async {
                 let client = b.client().await?;
+                if let Some(people) = &group {
+                    let mut all = vec![me];
+                    all.extend(people.iter().cloned());
+                    let id = client.create_group(&all, None).await?;
+                    let _ = tx.send(Msg::Created(conv.clone(), id.clone()));
+                    conv = id;
+                }
                 let mut html = html;
                 let mut files = Vec::new();
                 for (p, image) in &attachments {
@@ -877,6 +941,99 @@ impl App {
             b.wake.notify_one();
             let _ = tx.send(Msg::Sent { conv, cmid, result });
         });
+    }
+
+    /// `/rename`, `/add @…`, `/remove @…`, `/leave`, `/members` in a group
+    /// chat. False: not a command, send the text as it is.
+    fn command(&mut self, conv: &str, text: &str) -> bool {
+        let (cmd, arg) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+        let arg = arg.trim().to_string();
+        if !matches!(cmd, "/rename" | "/add" | "/remove" | "/leave" | "/members") {
+            return false;
+        }
+        let group = self.conv(conv).is_some_and(|c| c.kind() == ConversationKind::Group);
+        if !group || self.fresh.contains_key(conv) {
+            self.status = if group { "send a first message to make the group, then change it".into() } else { format!("{cmd} works in group chats") };
+            return true;
+        }
+        if cmd != "/leave" {
+            self.leave_armed = None;
+        }
+        // the people picked with @ in the command
+        let people: Vec<html::Mention> = self.mentions.iter().filter(|m| arg.contains(&format!("@{}", m.name))).cloned().collect();
+        let (b, tx, conv, me) = (self.backend.clone(), self.tx.clone(), conv.to_string(), self.me.clone());
+        let names = |p: &[html::Mention]| p.iter().map(|m| m.name.as_str()).collect::<Vec<_>>().join(", ");
+        match cmd {
+            "/members" => {
+                let members = self.info.get(&conv).map(|i| i.thread.members.clone()).unwrap_or_default();
+                let mut list: Vec<String> = members.iter().map(|m| if *m == self.me { "you".to_string() } else { self.names.get(m).unwrap_or("?").to_string() }).collect();
+                list.sort();
+                self.status = format!("{} members: {}", list.len(), list.join(", "));
+            }
+            "/rename" => {
+                self.status = if arg.is_empty() { "renaming back to the members' names…".into() } else { format!("renaming to {arg}…") };
+                tokio::spawn(async move {
+                    match async { b.client().await?.rename(&conv, &arg).await }.await {
+                        Ok(()) => {
+                            let _ = tx.send(Msg::Status("renamed".into()));
+                            let _ = tx.send(Msg::GroupChanged(conv));
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Msg::Status(format!("not renamed: {e:#}")));
+                        }
+                    }
+                });
+            }
+            "/add" | "/remove" if people.is_empty() => {
+                self.status = format!("{cmd}: type @ and pick the people");
+                return true;
+            }
+            "/add" | "/remove" => {
+                let add = cmd == "/add";
+                self.status = format!("{} {}…", if add { "adding" } else { "removing" }, names(&people));
+                let done = format!("{} {}", if add { "added" } else { "removed" }, names(&people));
+                tokio::spawn(async move {
+                    let res = async {
+                        let client = b.client().await?;
+                        for p in &people {
+                            if add {
+                                client.add_member(&conv, &p.mri).await?;
+                            } else {
+                                client.remove_member(&conv, &p.mri).await?;
+                            }
+                        }
+                        anyhow::Ok(())
+                    }
+                    .await;
+                    let _ = tx.send(Msg::Status(match res {
+                        Ok(()) => done,
+                        Err(e) => format!("{e:#}"),
+                    }));
+                    let _ = tx.send(Msg::GroupChanged(conv));
+                });
+            }
+            _ => {
+                // /leave: Enter twice
+                if self.leave_armed.as_deref() != Some(conv.as_str()) {
+                    self.leave_armed = Some(conv);
+                    self.status = "Enter again to leave this group (you stop getting its messages)".into();
+                    return true;
+                }
+                self.leave_armed = None;
+                tokio::spawn(async move {
+                    match async { b.client().await?.remove_member(&conv, &me).await }.await {
+                        Ok(()) => {
+                            let _ = tx.send(Msg::Left(conv));
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Msg::Status(format!("could not leave: {e:#}")));
+                        }
+                    }
+                });
+            }
+        }
+        self.clear_input();
+        true
     }
 
     /// The edited text replaces the message's (a reply keeps its quote);
@@ -1250,7 +1407,9 @@ impl App {
 
     fn sort_convs(&mut self) {
         let keep = self.selected_id();
-        self.convs.sort_by_key(|c| std::cmp::Reverse(c.last_message_ms()));
+        let fresh = &self.fresh;
+        self.convs
+            .sort_by_key(|c| std::cmp::Reverse(if fresh.contains_key(&c.id) { u64::MAX } else { c.last_message_ms() }));
         self.select_id(keep.as_deref());
     }
 
@@ -1436,6 +1595,14 @@ impl App {
             Msg::Convs(Ok(list)) => {
                 let keep = self.selected_id();
                 self.convs = list.into_iter().filter(Conversation::is_chat).collect();
+                // chats made here: listed now, or still kept by hand
+                let listed: HashSet<String> = self.convs.iter().map(|c| c.id.clone()).collect();
+                self.fresh.retain(|id, _| !listed.contains(id));
+                for id in self.fresh.keys() {
+                    if let Some(c) = self.fresh_conv(id) {
+                        self.convs.push(c);
+                    }
+                }
                 self.unread = self
                     .convs
                     .iter()
@@ -1518,6 +1685,35 @@ impl App {
             }
             Msg::Attach(Ok(path)) => self.attachments.push((path, true)),
             Msg::Attach(Err(e)) => self.status = format!("{e:#}"),
+            Msg::Created(old, new) => {
+                let title = self.fresh.remove(&old).map(|f| f.title).unwrap_or_default();
+                self.fresh.insert(new.clone(), Fresh { members: None, creating: true, title });
+                let c = self.fresh_conv(&new);
+                if let (Some(slot), Some(c)) = (self.convs.iter_mut().find(|c| c.id == old), c) {
+                    *slot = c;
+                }
+                if let Some(h) = self.history.remove(&old) {
+                    self.history.insert(new.clone(), h);
+                }
+                if self.open.as_deref() == Some(old.as_str()) {
+                    self.open = Some(new.clone());
+                }
+                self.select_id(Some(&new));
+            }
+            Msg::GroupChanged(id) => {
+                self.info.remove(&id);
+                self.load_info(&id);
+                self.load_convs();
+            }
+            Msg::Left(id) => {
+                self.convs.retain(|c| c.id != id);
+                if self.open.as_deref() == Some(id.as_str()) {
+                    self.open = None;
+                    self.focus = Focus::List;
+                    self.clear_input();
+                }
+                self.status = "you left the group".into();
+            }
             Msg::People(q, res) => {
                 self.people_asking = None;
                 let found = res.unwrap_or_default();
@@ -1580,6 +1776,9 @@ impl App {
             Msg::Synced(Err(e)) => self.status = format!("sync failed, retrying: {e:#}"),
             Msg::Sent { conv, cmid, result } => {
                 if let Err(e) = result {
+                    if let Some(f) = self.fresh.get_mut(&conv) {
+                        f.creating = false;
+                    }
                     self.status = format!("not sent: {e:#}");
                     if let Some(m) = self
                         .history
@@ -1613,6 +1812,7 @@ impl App {
         for ev in events {
             let conversation = ev.conversation().clone();
             let id = conversation.id.clone();
+            self.fresh.remove(&id);
             match self.convs.iter_mut().find(|c| c.id == id) {
                 Some(c) => *c = conversation.clone(),
                 None => {
@@ -1743,6 +1943,7 @@ impl App {
             Focus::Filter => self.key_filter(k),
             Focus::Input => self.key_input(k),
             Focus::Messages => self.key_messages(k),
+            Focus::NewChat => self.key_new_chat(k),
         }
     }
 
@@ -1779,6 +1980,10 @@ impl App {
                 self.select_id(keep.as_deref());
             }
             KeyCode::Char('o') => self.open_in_browser(),
+            KeyCode::Char('n') => {
+                self.new_chat = Some(NewChat::default());
+                self.focus = Focus::NewChat;
+            }
             KeyCode::Char('z') => self.compact = !self.compact,
             KeyCode::Char('r') => {
                 self.status = "reloading…".into();
@@ -1949,7 +2154,13 @@ impl App {
     /// Asks the organization for the @ being typed (2+ letters), one
     /// question at a time; answers are kept per query.
     fn search_people(&mut self) {
-        let Some((_, q)) = self.mention_query() else { return };
+        let q = match &self.new_chat {
+            Some(n) if self.focus == Focus::NewChat => n.query.clone(),
+            _ => match self.mention_query() {
+                Some((_, q)) => q,
+                None => return,
+            },
+        };
         let fq = fold(q.trim());
         if fq.chars().count() < 2 || self.people_found.contains_key(&fq) || self.people_asking.is_some() {
             return;
@@ -1966,6 +2177,121 @@ impl App {
             .await;
             let _ = tx.send(Msg::People(fq, res));
         });
+    }
+
+    /// People for the new chat box: known names, then the organization's
+    /// answer; not you, not who is picked already.
+    fn new_chat_matches(&self) -> Vec<(String, String)> {
+        let Some(n) = &self.new_chat else { return Vec::new() };
+        let words: Vec<String> = fold(&n.query).split_whitespace().map(str::to_string).collect();
+        if words.is_empty() {
+            return Vec::new();
+        }
+        let fits = |name: &str| {
+            let name_words: Vec<String> = fold(name).split_whitespace().map(str::to_string).collect();
+            words.iter().all(|w| name_words.iter().any(|x| x.starts_with(w.as_str())))
+        };
+        let mut out: Vec<(String, String)> = Vec::new();
+        let mut add = |m: &str, name: &str| {
+            if m != self.me && fits(name) && !out.iter().any(|(x, _)| x == m) && !n.picked.iter().any(|(x, _)| x == m) {
+                out.push((m.to_string(), name.to_string()));
+            }
+        };
+        let mut known: Vec<(&str, &str)> = self.names.iter().filter(|(m, _)| m.starts_with("8:orgid:")).collect();
+        known.sort_by_key(|(_, name)| fold(name));
+        for (m, name) in known {
+            add(m, name);
+        }
+        let fq = fold(n.query.trim());
+        let found = self.people_found.iter().filter(|(k, _)| fq.starts_with(k.as_str())).max_by_key(|(k, _)| k.len()).map(|(_, v)| v);
+        for (m, name) in found.into_iter().flatten() {
+            add(m, name);
+        }
+        out.truncate(10);
+        out
+    }
+
+    fn key_new_chat(&mut self, k: KeyEvent) {
+        let found = self.new_chat_matches();
+        let Some(n) = self.new_chat.as_mut() else {
+            self.focus = Focus::List;
+            return;
+        };
+        match k.code {
+            KeyCode::Esc => {
+                self.new_chat = None;
+                self.focus = Focus::List;
+            }
+            KeyCode::Down => n.sel = (n.sel + 1).min(found.len().saturating_sub(1)),
+            KeyCode::Up => n.sel = n.sel.saturating_sub(1),
+            KeyCode::Enter | KeyCode::Tab if !found.is_empty() => {
+                n.picked.push(found[n.sel.min(found.len() - 1)].clone());
+                n.query.clear();
+                n.sel = 0;
+            }
+            KeyCode::Enter if n.query.trim().is_empty() && !n.picked.is_empty() => self.start_new_chat(),
+            KeyCode::Backspace if n.query.is_empty() => {
+                n.picked.pop();
+            }
+            KeyCode::Backspace => {
+                n.query.pop();
+                n.sel = 0;
+            }
+            KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => {
+                n.query.push(c);
+                n.sel = 0;
+            }
+            _ => {}
+        }
+        self.search_people();
+    }
+
+    /// A chat made here, as the list shows it until the service has it.
+    fn fresh_conv(&self, id: &str) -> Option<Conversation> {
+        let f = self.fresh.get(id)?;
+        let topic = if f.members.is_some() || f.creating { f.title.clone() } else { String::new() };
+        serde_json::from_value(json!({
+            "id": id,
+            "threadProperties": if topic.is_empty() { json!({}) } else { json!({ "topic": topic }) },
+            "properties": {},
+        }))
+        .ok()
+    }
+
+    /// Enter in the new chat box: one person opens your 1:1 (made by its
+    /// first message when new), more make a group with the first message.
+    fn start_new_chat(&mut self) {
+        let Some(n) = self.new_chat.take() else { return };
+        for (m, name) in &n.picked {
+            if self.names.get(m).is_none() {
+                self.names.insert(m.clone(), name.clone());
+            }
+        }
+        let id = if let [(mri, _)] = n.picked.as_slice() {
+            let id = ttuyrmsh_core::chatsvc::one_on_one_id(&self.me, mri);
+            if self.conv(&id).is_none() {
+                self.fresh.insert(id.clone(), Fresh { members: None, creating: false, title: String::new() });
+            }
+            id
+        } else {
+            let id = format!("new:group:{}", chrono::Utc::now().timestamp_millis());
+            let title = n.picked.iter().map(|(_, name)| name.split_whitespace().next().unwrap_or(name).to_string()).collect::<Vec<_>>().join(", ");
+            let members = n.picked.iter().map(|(m, _)| m.clone()).collect();
+            self.fresh.insert(id.clone(), Fresh { members: Some(members), creating: false, title });
+            id
+        };
+        if self.conv(&id).is_none() {
+            if let Some(c) = self.fresh_conv(&id) {
+                self.convs.push(c);
+            }
+        }
+        self.filter.clear();
+        self.sort_convs();
+        self.select_id(Some(&id));
+        self.open_conv(&id);
+        if self.fresh.contains_key(&id) {
+            self.status = "new chat: nobody sees it until you send the first message".into();
+        }
     }
 
     /// Enter on a suggestion: "@Name " in place of what was typed.
@@ -2921,6 +3247,9 @@ impl App {
     }
 
     fn draw_chat(&mut self, f: &mut Frame, area: Rect) {
+        if self.focus == Focus::NewChat {
+            return self.draw_new_chat(f, area);
+        }
         let Some(id) = self.open.clone() else {
             let hint = Paragraph::new(vec![
                 Line::from(""),
@@ -3137,6 +3466,52 @@ impl App {
                 input_area.y + 1 + (cursor_pos.0 - offset) as u16,
             ));
         }
+    }
+
+    /// The new chat box: who is picked, the name being typed, and matches.
+    fn draw_new_chat(&mut self, f: &mut Frame, area: Rect) {
+        self.chat_area = Rect::default();
+        self.input_area = Rect::default();
+        let block = Block::bordered()
+            .title(Span::styled(" New chat ", Style::new().add_modifier(Modifier::BOLD)))
+            .border_style(self.border(true));
+        let inner = block.inner(area);
+        f.render_widget(block, area);
+        let Some(n) = &self.new_chat else { return };
+        let chip = Style::new().bg(Color::Rgb(50, 60, 90)).fg(Color::White);
+        let mut to = vec![Span::styled(" To: ", Style::new().fg(Color::DarkGray))];
+        for (_, name) in &n.picked {
+            to.push(Span::styled(format!(" {name} "), chip));
+            to.push(Span::raw(" "));
+        }
+        to.push(Span::raw(n.query.clone()));
+        let cursor_x = to.iter().map(|s| width_of(&s.content)).sum::<usize>();
+        let mut lines = vec![Line::from(""), Line::from(to), Line::from("")];
+        let found = self.new_chat_matches();
+        let asking = self.people_asking.is_some();
+        if n.query.trim().is_empty() {
+            let what = match n.picked.len() {
+                0 => "Type a name to find people in your organization.".to_string(),
+                1 => "Enter opens your chat with them; add more people for a group.".to_string(),
+                k => format!("Enter starts a group of {} (made when you send the first message).", k + 1),
+            };
+            lines.push(Line::styled(format!("  {what}"), Style::new().fg(Color::DarkGray)));
+        } else if found.is_empty() {
+            lines.push(Line::styled(if asking { "  searching…" } else { "  nobody found" }, Style::new().fg(Color::DarkGray)));
+        }
+        let sel = n.sel.min(found.len().saturating_sub(1));
+        for (i, (m, name)) in found.iter().enumerate() {
+            let st = if i == sel { Style::new().bg(Color::Rgb(70, 80, 120)).fg(Color::White) } else { Style::new() };
+            let chat = self.conv(&ttuyrmsh_core::chatsvc::one_on_one_id(&self.me, m)).is_some();
+            let mut spans = vec![Span::styled(format!("  {name}  "), st)];
+            if chat {
+                spans.push(Span::styled("· you have a chat", Style::new().fg(Color::DarkGray)));
+            }
+            lines.push(Line::from(spans));
+        }
+        f.render_widget(Paragraph::new(lines), inner);
+        let x = (inner.x as usize + cursor_x).min(inner.right().saturating_sub(1) as usize) as u16;
+        f.set_cursor_position((x, inner.y + 1));
     }
 
     /// One row of buttons above the message box: names when they fit,
@@ -3477,8 +3852,9 @@ impl App {
                 _ if self.forwarding.is_some() && self.focus != Focus::Input => {
                     "FORWARD · ↑↓ pick the chat · / filter · Enter send there · Esc cancel"
                 }
-                Focus::List => "↑↓/jk move · Enter open · / filter · o meeting/web · r reload · z compact · q quit",
+                Focus::List => "↑↓/jk move · Enter open · / filter · n new chat · o meeting/web · r reload · z compact · q quit",
                 Focus::Filter => "type to filter · Enter open · Esc clear",
+                Focus::NewChat => "type a name · ↑↓ pick · Enter/Tab add · Enter (nothing typed) open the chat · Backspace remove · Esc cancel",
                 Focus::Input if !self.mention_matches().is_empty() => "@ mention · Tab/↑↓ pick · Enter insert · Esc close · 🪪 not in this chat: sends their contact card",
                 Focus::Input if self.editing.is_some() => "Enter save the edit · Alt+Enter newline · Esc cancel the edit",
                 Focus::Input if self.reply_to.is_some() => "Enter send reply · Alt+Enter newline · Esc cancel reply",

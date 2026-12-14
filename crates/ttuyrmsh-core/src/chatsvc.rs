@@ -1,7 +1,7 @@
 //! The Teams chat service ("chatsvc", ex-Skype messaging API):
 //! `{chatService}/v1/users/ME/conversations/...`
 
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use rand::Rng;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -741,6 +741,66 @@ impl ChatClient {
         Ok(())
     }
 
+    // ---------- new chats and groups ----------
+
+    /// Makes a group chat of `members` (you included), everyone an admin as
+    /// Teams does; returns its id. Nobody sees it before a message.
+    pub async fn create_group(&self, members: &[String], topic: Option<&str>) -> Result<String> {
+        let members: Vec<Value> = members.iter().map(|m| json!({ "id": m, "role": "Admin" })).collect();
+        let mut props = json!({ "threadType": "chat", "fixedRoster": "false", "chatFilesIndexId": "2" });
+        if let Some(t) = topic.filter(|t| !t.trim().is_empty()) {
+            props["topic"] = json!(t.trim());
+        }
+        let resp = self
+            .req(reqwest::Method::POST, "/v1/threads")
+            .json(&json!({ "members": members, "properties": props }))
+            .send()
+            .await?;
+        let status = resp.status();
+        let location = resp
+            .headers()
+            .get("Location")
+            .and_then(|l| l.to_str().ok())
+            .map(str::to_string);
+        if !status.is_success() {
+            bail!("new group: HTTP {status}: {}", resp.text().await.unwrap_or_default());
+        }
+        // ".../v1/threads/19:…@thread.v2"
+        location
+            .as_deref()
+            .and_then(|l| l.rsplit('/').next())
+            .map(|id| url::form_urlencoded::parse(format!("x={id}").as_bytes()).next().map(|(_, v)| v.into_owned()).unwrap_or_default())
+            .filter(|id| id.starts_with("19:"))
+            .ok_or_else(|| anyhow!("new group: no id in the answer"))
+    }
+
+    /// Renames a group chat (empty: back to the members' names).
+    pub async fn rename(&self, conv_id: &str, topic: &str) -> Result<()> {
+        let path = format!("/v1/threads/{}/properties?name=topic", encode(conv_id));
+        self.ok(self.req(reqwest::Method::PUT, &path).json(&json!({ "topic": topic.trim() })), "rename").await
+    }
+
+    /// Adds someone to a group chat.
+    pub async fn add_member(&self, conv_id: &str, mri: &str) -> Result<()> {
+        let path = format!("/v1/threads/{}/members/{}", encode(conv_id), encode(mri));
+        self.ok(self.req(reqwest::Method::PUT, &path).json(&json!({ "role": "Admin" })), "add member").await
+    }
+
+    /// Takes someone out of a group chat; yourself: you leave it.
+    pub async fn remove_member(&self, conv_id: &str, mri: &str) -> Result<()> {
+        let path = format!("/v1/threads/{}/members/{}", encode(conv_id), encode(mri));
+        self.ok(self.req(reqwest::Method::DELETE, &path), "remove member").await
+    }
+
+    async fn ok(&self, req: reqwest::RequestBuilder, what: &str) -> Result<()> {
+        let resp = req.send().await?;
+        let status = resp.status();
+        if !status.is_success() {
+            bail!("{what}: HTTP {status}: {}", resp.text().await.unwrap_or_default());
+        }
+        Ok(())
+    }
+
     pub async fn send_html(
         &self,
         conv_id: &str,
@@ -828,6 +888,14 @@ impl ChatClient {
         }
         Ok(())
     }
+}
+
+/// The id of the 1:1 chat between two people: both object ids, in order.
+/// The chat service makes it with its first message.
+pub fn one_on_one_id(a: &str, b: &str) -> String {
+    let (a, b) = (a.rsplit(':').next().unwrap_or(a), b.rsplit(':').next().unwrap_or(b));
+    let (x, y) = if a <= b { (a, b) } else { (b, a) };
+    format!("19:{x}_{y}@unq.gbl.spaces")
 }
 
 fn encode(s: &str) -> String {
