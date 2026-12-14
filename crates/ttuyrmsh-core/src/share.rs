@@ -167,13 +167,28 @@ pub async fn download(http: &Client, token: &str, url: &str, name: &str, dir: &s
     let from = item["@microsoft.graph.downloadUrl"]
         .as_str()
         .ok_or_else(|| anyhow!("{name}: no download address (a folder, or no access)"))?;
-    let resp = http.get(from).send().await.context("downloading")?;
+    let mut resp = http.get(from).send().await.context("downloading")?;
     if !resp.status().is_success() {
         bail!("downloading {name}: {}", resp.status());
     }
-    let bytes = resp.bytes().await.context("downloading")?;
+    // to disk as it comes: a big file never sits in memory
     let path = free_path(dir, name);
-    std::fs::write(&path, &bytes).with_context(|| format!("writing {}", path.display()))?;
+    let partial = path.with_file_name(format!(".{}.part", path.file_name().and_then(|n| n.to_str()).unwrap_or("download")));
+    let written = async {
+        use std::io::Write;
+        let mut out = std::io::BufWriter::new(std::fs::File::create(&partial)?);
+        while let Some(chunk) = resp.chunk().await.context("downloading")? {
+            out.write_all(&chunk)?;
+        }
+        out.flush()?;
+        anyhow::Ok(())
+    }
+    .await;
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&partial);
+        return Err(e.context(format!("writing {}", path.display())));
+    }
+    std::fs::rename(&partial, &path).with_context(|| format!("writing {}", path.display()))?;
     Ok(path)
 }
 

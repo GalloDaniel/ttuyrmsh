@@ -186,7 +186,11 @@ to be confirmed with `inventory`):
      the share link in the signed-in browser window.
    - Download streamed to disk with a SharePoint token
      (`Session::token_for`), same rules as `media.rs`: the token only goes
-     to Microsoft hosts. Opening in the browser is the fallback.
+     to Microsoft hosts. Opening in the browser is the fallback. Done
+     (`share::download`, the ⤓ on a file and `d` in Shared): a Graph token
+     finds the item, the bytes come from its pre-signed address with no
+     token, written to Downloads as they arrive (a `.part` file renamed at
+     the end); checked byte for byte with a 300 KB file in Notes.
    - Whatever the inventory confirms: importance, missed calls, activity
      lines, policy blocks, received mentions. Done: activity lines (members,
      topic, picture, pins, apps), calls started/ended/missed, recordings
