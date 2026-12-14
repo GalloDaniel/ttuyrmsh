@@ -480,6 +480,11 @@ impl Cache {
     /// Messages whose text has every word of `query` (each as a word start,
     /// accents and case ignored), newest first, with their conversation.
     pub fn search(&self, query: &str, limit: u32) -> Result<Vec<(String, Message)>> {
+        self.search_in(query, None, limit)
+    }
+
+    /// `search`, in one conversation when `conv` is given.
+    pub fn search_in(&self, query: &str, conv: Option<&str>, limit: u32) -> Result<Vec<(String, Message)>> {
         let words: Vec<String> = query
             .split(|c: char| !c.is_alphanumeric())
             .filter(|w| !w.is_empty())
@@ -491,9 +496,9 @@ impl Cache {
         let conn = self.conn();
         let mut q = conn.prepare_cached(
             "SELECT c.id, m.raw FROM search JOIN messages m ON m.rowid = search.rowid JOIN convs c ON c.n = m.conv
-             WHERE search MATCH ?1 ORDER BY m.id DESC LIMIT ?2",
+             WHERE search MATCH ?1 AND (?3 IS NULL OR c.id = ?3) ORDER BY m.id DESC LIMIT ?2",
         )?;
-        let rows = q.query_map(params![words.join(" "), limit], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)))?;
+        let rows = q.query_map(params![words.join(" "), limit, conv], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)))?;
         let mut out = Vec::new();
         for row in rows {
             let (conv, raw) = row?;

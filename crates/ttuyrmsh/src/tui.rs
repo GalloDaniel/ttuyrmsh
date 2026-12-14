@@ -258,6 +258,8 @@ struct Search {
     sel: usize,
     /// where Esc goes back to
     back: Option<Focus>,
+    /// only this chat (Teams' search in the chat's header); Tab widens
+    scope: Option<String>,
 }
 
 /// The new chat being set up: who, and the name being typed.
@@ -440,6 +442,8 @@ struct App {
     new_below: usize,
     /// the "↓ N new" button on screen
     jump_button: Option<Rect>,
+    /// the 🔍 in the chat's header
+    search_button: Option<Rect>,
     /// the message box's buttons on screen
     box_hits: Vec<(Rect, Tool)>,
     /// the open popup's items on screen (item number), and the popup
@@ -760,6 +764,7 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         bottom_seen: None,
         new_below: 0,
         jump_button: None,
+        search_button: None,
         box_hits: Vec::new(),
         popup_hits: Vec::new(),
         popup_area: None,
@@ -2279,17 +2284,7 @@ impl App {
             return self.open_members();
         }
         if ctrl && k.code == KeyCode::Char('f') && self.focus != Focus::Search {
-            if self.backend.cache.is_none() {
-                self.status = "search needs the cache (it could not be opened)".into();
-                return;
-            }
-            // the last results again, after opening one of them
-            let back = Some(self.focus);
-            let mut st = self.search.take().unwrap_or_default();
-            st.back = back;
-            self.search = Some(st);
-            self.focus = Focus::Search;
-            return;
+            return self.open_search();
         }
         match k.code {
             KeyCode::F(2) => {
@@ -2920,6 +2915,14 @@ impl App {
             KeyCode::PageDown => st.sel = (st.sel + 10).min(st.found.len().saturating_sub(1)),
             KeyCode::PageUp => st.sel = st.sel.saturating_sub(10),
             KeyCode::Enter => return self.open_search_result(),
+            // this chat / every chat
+            KeyCode::Tab => {
+                st.scope = match st.scope.take() {
+                    Some(_) => None,
+                    None => self.open.clone().filter(|id| !is_panel(id)),
+                };
+                changed = true;
+            }
             KeyCode::Backspace => changed = st.query.pop().is_some(),
             KeyCode::Char('u') if k.modifiers.contains(KeyModifiers::CONTROL) => {
                 st.query.clear();
@@ -2935,7 +2938,7 @@ impl App {
             let q = st.query.clone();
             st.sel = 0;
             st.found = match &self.backend.cache {
-                Some(cache) if q.trim().chars().count() >= 2 => cache.search(&q, 200).unwrap_or_default(),
+                Some(cache) if q.trim().chars().count() >= 2 => cache.search_in(&q, st.scope.as_deref(), 200).unwrap_or_default(),
                 _ => Vec::new(),
             };
         }
@@ -2978,9 +2981,13 @@ impl App {
             200 => " · the newest 200 ".into(),
             n => format!(" · {n} found "),
         };
+        let title = match st.scope.as_deref().and_then(|id| self.conv(id)) {
+            Some(c) => format!(" Search in {} ", fit(&self.title(c), 40).trim_end()),
+            None => " Search messages ".into(),
+        };
         let block = Block::bordered()
             .title(Line::from(vec![
-                Span::styled(" Search messages ", Style::new().add_modifier(Modifier::BOLD)),
+                Span::styled(title, Style::new().add_modifier(Modifier::BOLD)),
                 Span::styled(count, Style::new().fg(Color::DarkGray)),
             ]))
             .border_style(self.border(true));
@@ -2993,7 +3000,8 @@ impl App {
             Line::styled("─".repeat(width), Style::new().fg(Color::Rgb(60, 60, 60))),
         ];
         if st.query.trim().chars().count() < 2 {
-            lines.push(Line::styled("  Type words to find messages in every chat (2+ letters; accents and case don't matter).", dim));
+            let what = if st.scope.is_some() { "in this chat (Tab: every chat)" } else { "in every chat (Tab: just the open one)" };
+            lines.push(Line::styled(format!("  Type words to find messages {what}; 2+ letters, accents and case don't matter."), dim));
             lines.push(Line::styled("  It searches what is on this computer: chats the history download has reached.", dim));
         }
         let words: Vec<String> = fold(&st.query).split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect();
@@ -3141,6 +3149,22 @@ impl App {
         if !unknown.is_empty() {
             self.resolve_mris(unknown);
         }
+    }
+
+    /// Ctrl+F or the 🔍 in a chat's header: the search panel; the last
+    /// results again after opening one of them.
+    fn open_search(&mut self) {
+        if self.backend.cache.is_none() {
+            self.status = "search needs the cache (it could not be opened)".into();
+            return;
+        }
+        let back = Some(self.focus);
+        // a new search starts in the open chat, as Teams' 🔍 in its header
+        let here = self.open.clone().filter(|id| !is_panel(id));
+        let mut st = self.search.take().unwrap_or_else(|| Search { scope: here, ..Search::default() });
+        st.back = back;
+        self.search = Some(st);
+        self.focus = Focus::Search;
     }
 
     fn selected_message(&self) -> Option<Message> {
@@ -3318,6 +3342,9 @@ impl App {
                 }
                 if self.people_button.is_some_and(inside) {
                     return self.open_members();
+                }
+                if self.search_button.is_some_and(inside) {
+                    return self.open_search();
                 }
                 if self.jump_button.is_some_and(inside) {
                     self.scroll = 0;
@@ -3717,6 +3744,7 @@ impl App {
         self.input_area = Rect::default();
         self.hits.clear();
         self.jump_button = None;
+        self.search_button = None;
         self.draw_list(f, left);
         self.draw_chat(f, right);
         self.draw_status(f, status);
@@ -3963,9 +3991,16 @@ impl App {
         if pinned_n > 0 {
             self.draw_pin_bar(f, bar, &id, pinned_n);
         }
+        self.search_button = None;
         if let Some(c) = &conv {
-            let (lines, buttons) = self.header_lines(c, &title, head.width as usize);
+            // room on the right for 🔍, as Teams' header has it
+            let (lines, buttons) = self.header_lines(c, &title, head.width.saturating_sub(5) as usize);
             f.render_widget(Paragraph::new(lines), head);
+            if head.width > 20 {
+                let at = Rect::new(head.right() - 4, head.y, 4, 1);
+                f.render_widget(Paragraph::new(" 🔍 ").style(Style::new().bg(bubbles::BUTTON_BG)), at);
+                self.search_button = Some(at);
+            }
             let at = |(x0, x1): (usize, usize)| Rect::new(head.x + x0 as u16, head.y, (x1 - x0) as u16, 1);
             self.people_button = buttons.people.map(at);
             self.join_button = buttons.join.map(at);

@@ -63,6 +63,12 @@ hidden by the type filter: `RichText/Media_Card` (bot cards),
 **Fixed:** file-only messages and bot cards are bubbles now, and the
 events are quiet lines between them (`crates/ttuyrmsh-core/src/activity.rs`).
 
+To check (2026-12-14): a few Notes messages (test ones of 13 and 14/12)
+still show in the TUI and in Teams web, but the service lists them with
+`deletetime` (`ttuyrmsh read 48:notes` skips them, the cache holds them
+as deleted, search can't find them). Find where the TUI's bubbles come
+from for those and which side is right.
+
 ## Message JSON: what we read and what we ignore
 
 Read today: `id`, `messagetype`, `content`, `from`, `imdisplayname`,
@@ -456,7 +462,7 @@ to be confirmed with `inventory`):
   - [x] a click on a reply's quote goes to the quoted message (older pages load until it shows)
   - [x] previous / next chat and "go to chat" from anywhere: `Alt+↑↓` (headers skipped), `Ctrl+Alt+G` as Teams web
   - [x] who reacted: right-click a reaction chip (the left button toggles it, as in Teams) or `w` on a selected message; names in the status line. Not on hover: every mouse move would redraw
-  - [ ] search in this chat
+  - [x] search in this chat: `Ctrl+F` or the header's 🔍 start in the open chat, `Tab` widens to every chat
   - [ ] "new messages" line, opening at the first unread
   - [ ] the chat's menu in the list and the header's ⋯: mark unread, move
         to section, remove from section, copy link, hide
