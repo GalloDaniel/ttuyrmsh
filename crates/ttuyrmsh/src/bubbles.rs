@@ -687,6 +687,10 @@ fn under_bubble(out: &mut Rendered, m: &Message, left: usize, selected: bool, bg
         } else {
             Style::new().bg(bg).fg(Color::Rgb(225, 225, 225))
         };
+        // a custom emoji with no picture shows its :name:, which can be
+        // wider than a narrow pane
+        let room = o.width.saturating_sub(8).max(3);
+        let emoji = if width_of(&emoji) > room { crate::util::fit(&emoji, room).trim_end().to_string() } else { emoji };
         let e = Span::styled(emoji.clone(), heart(&emoji, st));
         vec![Span::styled(" ", st), e, Span::styled(format!(" {n} "), st)]
     };
@@ -763,10 +767,12 @@ const PANEL_BG: Color = Color::Rgb(40, 43, 52);
 /// (columns from the panel's inner left edge).
 type PanelRow = (Vec<Span<'static>>, Vec<(usize, usize, Target)>);
 
-/// The picker or the history of the selected message, as a box of rows
-/// starting at the bubble's left edge, padded to one width.
+/// Narrowest a panel is (when the pane allows): under a short message it
+/// grows to the left.
 const PANEL_MIN: usize = 40;
 
+/// The picker or the history of the selected message, as a box of rows
+/// starting at the bubble's left edge, padded to one width.
 fn panels(out: &mut Rendered, m: &Message, left: usize, o: &Opts) {
     let k = key(m);
     // at least PANEL_MIN wide, moved left when the message is short
