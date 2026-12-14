@@ -859,6 +859,14 @@ impl ChatClient {
         self.put_ok(&path, &json!({ "alerts": if muted { "false" } else { "true" } }), "mute").await
     }
 
+    /// How far each member has read (`consumptionhorizons`): (mri, id of
+    /// the last message read, in ms). Members who turned read receipts off
+    /// are not there.
+    pub async fn read_horizons(&self, conv_id: &str) -> Result<Vec<(String, u64)>> {
+        let v = self.get_json(&format!("/v1/threads/{}/consumptionhorizons", encode(conv_id))).await?;
+        Ok(parse_horizons(&v))
+    }
+
     /// Undoes `hide_chat`: both marks back to 0 (the service takes no
     /// property away), so the chat and its history show again.
     pub async fn unhide_chat(&self, conv_id: &str) -> Result<()> {
@@ -1176,6 +1184,19 @@ fn reminders_from(page: &Value) -> Vec<ReminderRef> {
     out
 }
 
+fn parse_horizons(v: &Value) -> Vec<(String, u64)> {
+    v["consumptionhorizons"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|h| {
+            let id = h["id"].as_str()?;
+            let read = h["consumptionhorizon"].as_str()?.split(';').next()?.parse().ok()?;
+            Some((id.to_string(), read))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1213,6 +1234,20 @@ mod tests {
         let id = "19:aaa_bbb@unq.gbl.spaces";
         assert_eq!(one_on_one_id("8:orgid:bbb", "8:orgid:aaa"), id);
         assert_eq!(one_on_one_id("8:orgid:aaa", "8:orgid:bbb"), id);
+    }
+
+    #[test]
+    fn read_horizons_per_member() {
+        let v = json!({
+            "id": "19:x@thread.v2",
+            "version": "1797000000000",
+            "consumptionhorizons": [
+                { "id": "8:orgid:ana", "consumptionhorizon": "1797000000500;1797000000600;77", "messageVisibilityTime": 1 },
+                { "id": "8:orgid:bia", "consumptionhorizon": "0;0;0", "messageVisibilityTime": 1 },
+                { "id": "8:orgid:caio" },
+            ],
+        });
+        assert_eq!(parse_horizons(&v), vec![("8:orgid:ana".into(), 1797000000500), ("8:orgid:bia".into(), 0)]);
     }
 
     #[test]

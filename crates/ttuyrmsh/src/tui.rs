@@ -161,6 +161,8 @@ type Tx = mpsc::UnboundedSender<Msg>;
 
 /// Pinned messages fetched with a chat's header (the bar cycles through them).
 const PINNED_SHOWN: usize = 5;
+/// Teams shows read receipts in chats of up to 20 people.
+const SEEN_MAX_MEMBERS: usize = 20;
 const PIN_BAR_BG: Color = Color::Rgb(34, 36, 42);
 
 /// What the conversation header shows.
@@ -171,6 +173,9 @@ struct ConvInfo {
     profile: Option<ShortProfile>,
     /// the first pinned messages, for the bar under the header
     pinned_msgs: HashMap<String, Message>,
+    /// how far each member has read (chats of up to 20, as Teams shows
+    /// read receipts), for "Seen"
+    horizons: Vec<(String, u64)>,
     fetched: std::time::Instant,
 }
 
@@ -837,6 +842,18 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
     result
 }
 
+/// "Seen" when everyone else has read up to message `id`, "Seen by 2 of
+/// 4" when some have; None when nobody has (or receipts are off).
+fn seen_by(horizons: &[(String, u64)], me: &str, id: u64) -> Option<String> {
+    let others: Vec<u64> = horizons.iter().filter(|(m, _)| m != me).map(|(_, h)| *h).collect();
+    let read = others.iter().filter(|&&h| h >= id).count();
+    match read {
+        0 => None,
+        n if n == others.len() => Some("Seen".into()),
+        n => Some(format!("Seen by {n} of {}", others.len())),
+    }
+}
+
 /// xterm's "save the title" and "put it back" (VTE, kitty, foot, tmux
 /// and others know them; the rest ignore them).
 const TITLE_PUSH: &str = "\x1b[22;0t";
@@ -926,6 +943,11 @@ impl App {
             let res = async {
                 let client = b.client().await?;
                 let thread = client.thread_info(&id).await.unwrap_or_default();
+                let horizons = if thread.members.len() <= SEEN_MAX_MEMBERS && !id.starts_with("48:") {
+                    client.read_horizons(&id).await.unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
                 let mut pinned_msgs = HashMap::new();
                 for mid in thread.pinned.iter().take(PINNED_SHOWN) {
                     if let Ok(m) = client.message(&id, mid).await {
@@ -947,7 +969,7 @@ impl App {
                     }
                     None => (None, None),
                 };
-                Ok(ConvInfo { thread, presence, profile, pinned_msgs, fetched: std::time::Instant::now() })
+                Ok(ConvInfo { thread, presence, profile, pinned_msgs, horizons, fetched: std::time::Instant::now() })
             }
             .await;
             let _ = tx.send(Msg::Info(id, res.map(Box::new)));
@@ -1670,6 +1692,17 @@ impl App {
         let fallback = self.list_state.selected().unwrap_or(0).min(rows.len().saturating_sub(1));
         self.list_state
             .select(if rows.is_empty() { None } else { Some(pos.unwrap_or(fallback)) });
+    }
+
+    /// Teams' "Seen" under your last message, when it is the chat's
+    /// newest: read by all the others, or by some of them in a group.
+    fn seen_label(&self, conv: &str) -> Option<String> {
+        let info = self.info.get(conv)?;
+        let last = self.history.get(conv)?.iter().rev().find(|m| m.is_chat())?;
+        if last.sender_mri() != Some(self.me.as_str()) || last.properties.get("ttuyrmsh").is_some() {
+            return None;
+        }
+        seen_by(&info.horizons, &self.me, last.sort_key().0)
     }
 
     /// Chats with something unread, for the terminal's title (hidden and
@@ -4118,6 +4151,7 @@ impl App {
         let typing = self.typing_now(&id);
         let reminded: HashSet<String> = self.reminders.iter().filter(|r| !r.is_done() && r.conversation == id).map(|r| r.message_id.clone()).collect();
         self.animating.store(!typing.is_empty(), std::sync::atomic::Ordering::Relaxed);
+        let seen = self.seen_label(&id);
         let opts = bubbles::Opts {
             me: &self.me,
             me_name: &self.display_name,
@@ -4136,6 +4170,7 @@ impl App {
             frame: (self.epoch.elapsed().as_millis() / bubbles::TYPING_FRAME_MS as u128) as usize,
             today: chrono::Local::now().date_naive(),
             read_up_to: self.unread_from.as_ref().filter(|(c, _)| *c == id).map(|(_, h)| *h),
+            seen: seen.as_deref(),
         };
         let rendered = match self.history.get(&id) {
             Some(h) => bubbles::render(h, &opts),
@@ -5076,6 +5111,17 @@ fn message_link(conv: &str, id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seen_by_the_others() {
+        let h = |v: &[(&str, u64)]| v.iter().map(|(m, x)| (m.to_string(), *x)).collect::<Vec<_>>();
+        let me = "8:orgid:me";
+        // my own horizon does not count
+        assert_eq!(seen_by(&h(&[(me, 100), ("8:orgid:ana", 100)]), me, 100), Some("Seen".into()));
+        assert_eq!(seen_by(&h(&[(me, 100), ("8:orgid:ana", 99)]), me, 100), None);
+        assert_eq!(seen_by(&h(&[("8:orgid:ana", 150), ("8:orgid:bia", 50), ("8:orgid:caio", 100)]), me, 100), Some("Seen by 2 of 3".into()));
+        assert_eq!(seen_by(&[], me, 100), None);
+    }
 
     #[test]
     fn title_counts_unread() {

@@ -55,6 +55,8 @@ pub struct Opts<'a> {
     /// the read marker when the chat was opened unread (ms): a "New
     /// messages" line above what came after it
     pub read_up_to: Option<u64>,
+    /// "Seen" (or "Seen by 2 of 4") under your message when it is the last
+    pub seen: Option<&'a str>,
 }
 
 /// How long each step of the typing dots lasts.
@@ -1393,6 +1395,12 @@ pub fn render(history: &[Message], o: &Opts) -> Rendered {
             }
         }
     }
+    // read receipts, when yours is the last word
+    if let (Some(seen), true) = (o.seen, last_sender.as_deref() == Some(o.me) && events.peek().is_none()) {
+        let t = format!("👁 {seen}");
+        let pad = o.width.saturating_sub(width_of(&t) + 1);
+        out.lines.push(Line::from(vec![Span::raw(" ".repeat(pad)), Span::styled(t, Style::new().fg(DIM))]));
+    }
     for (_, m, a) in events {
         activity_line(&mut out, m, &a, o);
         last_sender = None;
@@ -1630,8 +1638,11 @@ mod tests {
         let pinned = vec!["2".to_string()];
         let typing = vec![bia.to_string()];
         let mut out = String::new();
-        // as it is, and with Ana's first message selected (the bar)
-        for selected in [None, Some("1")] {
+        // as it is, and with Ana's first message selected (the bar); then
+        // up to my reply, which Ana and Bia have seen
+        for (selected, upto, seen) in [(None, 5, None), (Some("1"), 5, None), (None, 3, Some("Seen"))] {
+            let msgs = &msgs[..upto];
+            let typing: &[String] = if seen.is_some() { &[] } else { &typing };
             let o = Opts {
                 me,
                 me_name: "Eu",
@@ -1644,16 +1655,17 @@ mod tests {
                 history: None,
                 picked: None,
                 pinned: &pinned,
-                typing: &typing,
+                typing,
                 frame: 2,
                 today: chrono::NaiveDate::from_ymd_opt(2026, 12, 14).unwrap(),
                 // read up to the 3rd: "New messages" above Bia's
-                read_up_to: selected.is_none().then_some(3),
+                read_up_to: (selected.is_none() && seen.is_none()).then_some(3),
+                seen,
                 saved: &saved,
                 reminded: &reminded,
             };
-            out.push_str(&format!("── selected: {selected:?}\n"));
-            for l in render(&msgs, &o).lines {
+            out.push_str(&format!("── selected: {selected:?}{}\n", if seen.is_some() { ", up to my reply, seen" } else { "" }));
+            for l in render(msgs, &o).lines {
                 let t: String = l.spans.iter().map(|s| s.content.as_ref()).collect();
                 out.push_str(t.trim_end());
                 out.push('\n');
@@ -1748,6 +1760,7 @@ mod tests {
                     frame: width,
                     today: chrono::Local::now().date_naive(),
                     read_up_to: None,
+                    seen: None,
                 };
                 let out = render(&msgs, &o);
                 for l in out.lines.iter().filter(|l| l.width() > width) {

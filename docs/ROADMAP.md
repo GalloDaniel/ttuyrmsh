@@ -490,7 +490,12 @@ to be confirmed with `inventory`):
         no desktop notification but for an @ to you, out of the title's
         count. Not on Notes, which the service won't mute; a real chat is
         left to the user (Open questions)
-  - [ ] "Seen" on your last message (`consumptionhorizons`)
+  - [x] "Seen" on your last message (`consumptionhorizons`): "👁 Seen" when
+        everyone else has read it, "Seen by 2 of 4" in a group, under your
+        message when it is the chat's last; chats of up to 20, as Teams.
+        Read with the chat's details, so on opening and every 30 s, not
+        live. Checked by reading real horizons and with fake ones; the line
+        on a real chat is left to the user's eye
   - [ ] profile card on the author's name
   - [ ] "Shared" tab: files and links of the chat, from the cache
   - [ ] your status and status message
