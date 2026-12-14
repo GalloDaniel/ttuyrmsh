@@ -49,9 +49,9 @@ ttuyrmsh logout
 |-------------|------|
 | chat list   | `↑↓`/`jk` move · `Enter` open · `/` filter · `n` new chat (search people in the organization; one person opens your 1:1, more make a group, created with its first message) · `o` join meeting / open in Teams web · `r` reload · `z` compact bubbles · `q` quit |
 | message box | as in Teams: one line until you format, then a toolbar on top · one line: `Enter` send, `Alt+Enter` new line; formatting open: `Enter` new line, `Alt+Enter` (or `Ctrl+Enter`) send · buttons at the right: `Alt+X` format (opens the toolbar), `Alt+E` emoji, `Alt+A` attach (choose files, or paste an image), ➤ send · `↑` (empty box) select messages · `Esc` closes a menu, else back to the list · `Ctrl+O` join meeting / open in Teams web · `Ctrl`/`Alt`+`←→` move by word · `Ctrl`/`Alt`+`Backspace`/`Delete` delete a word · `Shift`+arrows (`Ctrl`+`Shift` by word) or a mouse drag select · `Ctrl+A` select all · `Ctrl+C`/`Ctrl+X` copy/cut · `Ctrl+Z`/`Ctrl+Y` undo/redo · `Ctrl+B` bold · `Alt+I` italic · `Alt+U` underline · `Alt+S` strike · `Ctrl+E` code · `Alt+C` font color · `Alt+H` highlight · `Alt+L`/`Alt+N`/`Alt+Q` list / numbered / quote · `Tab`/`Shift+Tab` indent (in a table: next / previous cell) · `Alt+K` link · `Alt+T` table · `Alt+M` more (paragraph styles, code block, clear formatting, rule, table rows and columns, undo) · `@` + a name: mention someone (this chat's people first, then everyone known, then a search of the whole organization; `Tab`/`↑↓` pick, `Enter` insert; someone outside the chat, marked 🪪, goes as their contact card, as Teams does) · `Alt+V` attach the clipboard's image · drop files on the terminal to attach them (images show in the message; other files go to OneDrive, shared with your organization) · `Backspace` (empty box) removes the last attachment |
-| group chat people | `Ctrl+G` or the header's `👥 N people ▾`: the people panel, as in Teams (presence of each, ✎ rename, + add people with search, `Enter` on someone opens your chat with them, `Delete`/`x` twice removes them, ↩ leave with `Enter` twice) |
+| group and meeting chat people | `Ctrl+G` or the header's `👥 N people ▾` (`👥 N ▾` in a meeting chat): the people panel, as in Teams (presence of each, ✎ rename, + add people with search, `Enter` on someone opens your chat with them, `Delete`/`x` twice removes them, ↩ leave with `Enter` twice) |
 | group chat commands | the same in the message box: `/rename Name` (empty: back to the members' names) · `/add @Ana` · `/remove @Ana` (pick with `@`) · `/members` · `/leave` (`Enter` twice) |
-| selected message | a bar under it, as in Teams: 👍 ❤️ 😆 😮, ☺+ (every emoji), ❝ reply (✎ edit on yours) and ⋯ more · `↑↓` move · `Enter`/`r` reply · `e` edit (yours) · `m` (or ⋯) the menu: forward, copy link, copy text, save, remind me (Teams reminds you: in 20 min, 1 h, 3 h, tomorrow or next Monday at 9:00), delete, pin / unpin for everyone (pinned messages show a 📌), mark as unread (until you open the chat again), history; in it, each item's letter picks it · `f` forward (then pick the chat) · `F` forward several: `Space` picks messages (☑, as many as you like: they go 5 to a message, as Teams sends them), `Enter` goes on to the chat · `c` copy Teams' link to the message · `y` copy text · `s` save / un-save · `p` pin / unpin · `u` mark as unread · `d` (or `Delete`) delete (yours; twice) · `h` history of an edited or deleted message (opens under it) · `+` react: every emoji, type to search, `Enter` reacts · `1`–`6` quick 👍 ❤️ 😆 😮 😢 😠 · `Esc` back |
+| selected message | a bar under it, as in Teams: 👍 ❤️ 😆 😮, ☺+ (every emoji), ❝ reply (✎ edit on yours) and ⋯ more · `↑↓` move · `Enter`/`r` reply · `e` edit (yours) · `m` (or ⋯) the menu: forward, copy link, copy text, save, remind me (Teams reminds you: in 20 min, 1 h, 3 h, tomorrow or next Monday at 9:00; once set, remove reminder), delete, pin / unpin for everyone (pinned messages show a 📌; saved ones a 🔖 and those with a reminder a ⏰, by their time), mark as unread (until you open the chat again), history; in it, each item's letter picks it · `f` forward (then pick the chat) · `F` forward several: `Space` picks messages (☑, as many as you like: they go 5 to a message, as Teams sends them), `Enter` goes on to the chat · `c` copy Teams' link to the message · `y` copy text · `s` save / un-save · `p` pin / unpin · `u` mark as unread · `d` (or `Delete`) delete (yours; twice) · `h` history of an edited or deleted message (opens under it) · `+` react: every emoji, type to search, `Enter` reacts · `1`–`6` quick 👍 ❤️ 😆 😮 😢 😠 · `Esc` back |
 | anywhere    | `Ctrl+F` search messages (every chat on this computer; words as you type, accents ignored; `Enter` opens the chat at the message; `Ctrl+F` again brings the results back) · `PgUp`/`PgDn` scroll the conversation · `F2` mouse on/off · `Ctrl+C` quit |
 
 ### Mouse
@@ -105,8 +105,13 @@ their name and a bubble of bouncing dots show at the end of the chat.
 
 The chat list follows your Teams sections (VIPs and your own folders, in
 your order, collapsed or not; `Enter` or a click on a section folds it),
-with everything else under "Chats". At the top, **★ Saved** lists the
-messages you saved: `Enter` opens the chat at that message. The `@` of a
+with everything else under "Chats". At the top, **🔖 Saved** lists the
+messages you saved: `Enter` opens the chat at that message. Under it,
+**⏰ Reminders** is Teams' Reminders panel (the count: those still open):
+the messages Teams will remind you of, the soonest first, with chips to
+filter as Teams does (Overdue, Upcoming, Done; `f` or a click); `Enter`
+opens the message, `x` marks it done, `1`–`5` moves it (20 min, 1 h, 3 h,
+tomorrow or next week at 9:00), `d` removes it. The `@` of a
 1:1 chat takes the person's presence color: green available, red busy,
 yellow away, pink out of office, gray offline (asked only for the chats on
 screen, when they scroll in and then every minute). In a chat,
@@ -115,7 +120,9 @@ screen, when they scroll in and then every minute). In a chat,
 Above each conversation, a header says who or what it is: for a 1:1 chat
 the person's presence (Available, Busy, In a meeting…), status message,
 job title and email; for a group its members; for a meeting its time,
-organizer and a Join button.
+organizer, a people button (the same panel as in groups) and a Join
+button. When a reply quote names its author "Display Name" (some Teams
+clients send that), the name comes from the author's account.
 
 Scrolling up past the oldest message loads the history before it, all the
 way to the start of the conversation.

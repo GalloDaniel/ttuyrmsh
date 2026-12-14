@@ -150,18 +150,6 @@ async fn main() -> Result<()> {
             println!("session removed");
             Ok(())
         }
-        Cmd::Whoami if std::env::var("TMP_CLEAN").is_ok() => {
-            let s = load(&http).await?;
-            let c = ChatClient::new(http.clone(), &s);
-            let now = chrono::Utc::now().timestamp_millis() as u64;
-            let page = c.latest_page("48:notes", 60).await?;
-            for m in page.messages.iter().filter(|m| m.is_chat() && !m.is_deleted() && m.properties.get("forwardTemplateId").is_some() && now.saturating_sub(m.sort_key().0) < 10 * 60 * 1000) {
-                let quotes = m.content.as_deref().unwrap_or("").matches("schema.skype.com/Forward").count();
-                c.delete("48:notes", m.id.as_deref().unwrap()).await?;
-                println!("deleted a forward with {quotes} quotes, {} s old", now.saturating_sub(m.sort_key().0) / 1000);
-            }
-            Ok(())
-        }
         Cmd::Whoami => {
             let s = load(&http).await?;
             println!("{} ({})", s.display_name, s.me);

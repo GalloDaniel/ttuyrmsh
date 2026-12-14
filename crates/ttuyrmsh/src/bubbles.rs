@@ -23,6 +23,8 @@ use crate::util::{message_time, wrap};
 
 pub struct Opts<'a> {
     pub me: &'a str,
+    /// your own display name
+    pub me_name: &'a str,
     pub names: &'a Names,
     /// columns available
     pub width: usize,
@@ -40,6 +42,10 @@ pub struct Opts<'a> {
     pub picked: Option<&'a std::collections::HashSet<String>>,
     /// ids of the chat's pinned messages (a 📌 under each)
     pub pinned: &'a [String],
+    /// ids of saved messages (🔖 by their time) and of messages with an
+    /// open reminder (⏰)
+    pub saved: &'a std::collections::HashSet<String>,
+    pub reminded: &'a std::collections::HashSet<String>,
     /// MRIs of who is typing now: a bubble of bouncing dots for each
     pub typing: &'a [String],
     /// animation step of those dots (one per `TYPING_FRAME_MS`)
@@ -48,6 +54,13 @@ pub struct Opts<'a> {
 
 /// How long each step of the typing dots lasts.
 pub const TYPING_FRAME_MS: u64 = 220;
+
+/// A reply quote's author that is not a name: some Teams clients send the
+/// literal "Display Name".
+pub fn placeholder_author(author: &str) -> bool {
+    let a = author.trim();
+    a.is_empty() || a.eq_ignore_ascii_case("display name")
+}
 
 /// A link to a person (`person:<mri>`): a click opens your chat with them.
 pub const PERSON_LINK: &str = "person:";
@@ -589,7 +602,16 @@ fn message_rows(m: &Message, o: &Opts, bg: Color, accent: Color, max_inner: usiz
     let card = m.card_html();
     let content = card.as_deref().or(m.content.as_deref()).unwrap_or("");
     let body = match html::split_reply(content) {
-        Some((quote, rest)) => {
+        Some((mut quote, rest)) => {
+            // some clients send "Display Name" for the author: the name
+            // comes from their MRI then
+            if placeholder_author(&quote.author) {
+                quote.author = match quote.author_mri.as_deref() {
+                    Some(m) if m == o.me && !o.me_name.is_empty() => o.me_name.to_string(),
+                    Some(m) => o.names.get(m).unwrap_or("someone").to_string(),
+                    None => "someone".to_string(),
+                };
+            }
             rows.extend(reply_rows(&quote, bg, accent, max_inner));
             rows.push(Row::default());
             rest
@@ -639,14 +661,41 @@ fn message_rows(m: &Message, o: &Opts, bg: Color, accent: Color, max_inner: usiz
     if rows.is_empty() {
         rows.push(Row::default());
     }
+    // "(edited)", and for a message saved or with a reminder its time with
+    // 🔖 / ⏰, as Teams marks them by the time
+    let id = m.id.as_deref().unwrap_or("");
+    let mut marks = Vec::new();
+    if o.saved.contains(id) {
+        marks.push("🔖");
+    }
+    if o.reminded.contains(id) {
+        marks.push("⏰");
+    }
+    let mut tail = Vec::new();
     if m.is_edited() {
+        tail.push("(edited)".to_string());
+    }
+    if !marks.is_empty() {
+        tail.push(format!("{} {}", message_time(m.time()), marks.join(" ")));
+    }
+    if !tail.is_empty() {
+        let t = tail.join(" · ");
+        let w = width_of(&t);
         match rows.last_mut() {
-            // on the last line when it fits, else on its own
-            Some(last) if last.width + 9 <= max_inner && !last.rule => {
-                last.spans.push(Span::styled(" (edited)", dim));
-                last.width += 9;
+            // on the last line when it fits, else on its own; in a narrow
+            // pane one line each, cut to the bubble
+            Some(last) if last.width + w + 1 <= max_inner && !last.rule && !last.pre => {
+                last.spans.push(Span::styled(format!(" {t}"), dim));
+                last.width += w + 1;
             }
-            _ => rows.push(Row::new(vec![Span::styled("(edited)", dim)], 8)),
+            _ if w <= max_inner => rows.push(Row::new(vec![Span::styled(t, dim)], w)),
+            _ => {
+                for part in tail {
+                    let part = crate::util::fit(&part, max_inner).trim_end().to_string();
+                    let w = width_of(&part);
+                    rows.push(Row::new(vec![Span::styled(part, dim)], w));
+                }
+            }
         }
     }
     if state == Some("failed") {
@@ -1464,10 +1513,13 @@ mod tests {
             let picked: std::collections::HashSet<String> = msgs.iter().step_by(2).map(key).collect();
             // a few pinned (a 📌 chip before the reactions)
             let pinned: Vec<String> = msgs.iter().step_by(7).filter_map(|m| m.id.clone()).collect();
+            // some saved and reminded (🔖 ⏰ by their time)
+            let marked: std::collections::HashSet<String> = msgs.iter().step_by(5).filter_map(|m| m.id.clone()).collect();
             let typing: Vec<String> = msgs.iter().rev().filter_map(|m| m.sender_mri().map(str::to_string)).take(1).chain(["8:orgid:someone".to_string()]).collect();
             for (width, sel) in [30, 60, 120].into_iter().flat_map(|w| [(w, None), (w, last.as_deref()), (w, edited.as_deref())]) {
                 let o = Opts {
                     me: "8:orgid:nobody",
+                    me_name: "Nobody",
                     names: &names,
                     width,
                     selected: sel,
@@ -1478,6 +1530,8 @@ mod tests {
                     // with no selection, the pick boxes
                     picked: sel.is_none().then_some(&picked),
                     pinned: &pinned,
+                    saved: &marked,
+                    reminded: &marked,
                     // someone typing, at different steps of the dots
                     typing: &typing,
                     frame: width,

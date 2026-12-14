@@ -358,6 +358,54 @@ pub struct Page {
     pub older: Option<String>,
 }
 
+/// A Teams reminder ("Remind me") on a message, from the `48:reminders`
+/// stream: one per message, kept up to date there.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReminderRef {
+    pub conversation: String,
+    pub message_id: String,
+    /// topic of the chat, when it has one
+    pub topic: Option<String>,
+    /// who wrote the message, and its start
+    pub sender: Option<String>,
+    pub preview: Option<String>,
+    /// when Teams reminds you (ms)
+    pub due_ms: i64,
+    /// when you marked it done (ms); 0 while open
+    pub done_ms: i64,
+}
+
+impl ReminderRef {
+    pub fn is_done(&self) -> bool {
+        self.done_ms > 0
+    }
+
+    /// Past its time and not done ("Vencimento" in Teams).
+    pub fn is_overdue(&self, now_ms: i64) -> bool {
+        !self.is_done() && self.due_ms <= now_ms
+    }
+
+    fn from_activity(m: &Value) -> Option<Self> {
+        let a = &m["properties"]["activity"];
+        if a["activityType"] != "reminder" {
+            return None;
+        }
+        let num = |v: &Value| v.as_i64().or_else(|| v.as_str().and_then(|t| t.parse().ok()));
+        let text = |v: &Value| v.as_str().filter(|t| !t.is_empty()).map(str::to_string);
+        let conversation = a["sourceThreadId"].as_str()?.to_string();
+        let message_id = num(&a["sourceMessageId"])?.to_string();
+        Some(ReminderRef {
+            conversation,
+            message_id,
+            topic: text(&a["sourceThreadTopic"]),
+            sender: text(&a["sourceUserImDisplayName"]),
+            preview: text(&a["messagePreview"]),
+            due_ms: num(&m["properties"]["duedate"]).unwrap_or(0),
+            done_ms: num(&m["properties"]["completeddate"]).unwrap_or(0),
+        })
+    }
+}
+
 /// A message saved for later (Teams' "Saved"): where it lives.
 #[derive(Debug, Clone)]
 pub struct SavedRef {
@@ -644,6 +692,15 @@ impl ChatClient {
         Ok(out)
     }
 
+    /// Your reminders, the soonest first; done ones after, the latest done
+    /// first.
+    pub async fn reminders(&self) -> Result<Vec<ReminderRef>> {
+        let v = self
+            .get_json("/v1/users/ME/conversations/48%3Areminders/messages?view=msnp24Equivalent|supportsMessageProperties&pageSize=200&startTime=1")
+            .await?;
+        Ok(reminders_from(&v))
+    }
+
     /// Members, topic and meeting details of a conversation.
     pub async fn thread_info(&self, conv_id: &str) -> Result<ThreadInfo> {
         // Notes has a thread (its pins live there); other 48: streams not
@@ -707,11 +764,24 @@ impl ChatClient {
     }
 
     /// Teams' "Remind me": Teams reminds you of the message at `at_ms`
-    /// (in its activity feed, on every device).
+    /// (in its activity feed, on every device); again on one it reminds of
+    /// moves it; 0 marks it done.
     pub async fn remind(&self, conv_id: &str, message_id: &str, at_ms: i64) -> Result<()> {
         let mid: u64 = message_id.parse().context("reminders need a server message id")?;
         let path = format!("/v1/users/ME/conversations/{}/rcmetadata/{mid}", encode(conv_id));
         self.put_ok(&path, &json!({ "r": at_ms, "mid": mid }), "remind").await
+    }
+
+    /// Teams' "Mark as completed" on a reminder.
+    pub async fn complete_reminder(&self, conv_id: &str, message_id: &str) -> Result<()> {
+        self.remind(conv_id, message_id, 0).await
+    }
+
+    /// Teams' "Remove reminder".
+    pub async fn remove_reminder(&self, conv_id: &str, message_id: &str) -> Result<()> {
+        let mid: u64 = message_id.parse().context("reminders need a server message id")?;
+        let path = format!("/v1/users/ME/conversations/{}/rcmetadata/{mid}", encode(conv_id));
+        self.put_ok(&path, &json!({ "dr": true, "mid": mid }), "remove reminder").await
     }
 
     /// Teams' "Mark as unread": the chat shows unread from `message` on,
@@ -1025,9 +1095,55 @@ fn encode(s: &str) -> String {
     url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }
 
+/// The reminders in a `48:reminders` page: one per message (the stream's
+/// newest entry for it), the open ones soonest first, then the done ones.
+fn reminders_from(page: &Value) -> Vec<ReminderRef> {
+    let mut entries: Vec<(&Value, ReminderRef)> = page["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| Some((m, ReminderRef::from_activity(m)?)))
+        .collect();
+    let order = |m: &Value| m["version"].as_str().and_then(|v| v.parse::<u64>().ok()).or_else(|| m["id"].as_str()?.parse().ok()).unwrap_or(0);
+    entries.sort_by_key(|(m, _)| std::cmp::Reverse(order(m)));
+    let mut out: Vec<ReminderRef> = Vec::new();
+    for (_, r) in entries {
+        if !out.iter().any(|o| o.message_id == r.message_id && o.conversation == r.conversation) {
+            out.push(r);
+        }
+    }
+    out.sort_by_key(|r| if r.is_done() { (1, -r.done_ms) } else { (0, r.due_ms) });
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reminders_one_per_message() {
+        let item = |version: &str, mid: u64, sub: &str, due: i64, done: i64| json!({
+            "id": version, "version": version,
+            "properties": {
+                "duedate": due, "completeddate": done,
+                "activity": { "activityType": "reminder", "activitySubtype": sub, "sourceThreadId": "19:a@thread.v2",
+                              "sourceMessageId": mid, "messagePreview": "oi", "sourceUserImDisplayName": "Ana", "sourceThreadTopic": "" }
+            }
+        });
+        let page = json!({ "messages": [
+            item("5", 1, "completeReminder", 900, 950),
+            item("3", 1, "reminder", 900, 0),
+            item("4", 2, "reminder", 2000, 0),
+            item("2", 3, "reminder", 1000, 0),
+            { "id": "6", "properties": { "activity": { "activityType": "savedMessage" } } },
+        ]});
+        let r = reminders_from(&page);
+        let ids: Vec<&str> = r.iter().map(|r| r.message_id.as_str()).collect();
+        assert_eq!(ids, ["3", "2", "1"]);
+        assert!(r[2].is_done() && !r[0].is_done());
+        assert!(r[0].is_overdue(1500) && !r[1].is_overdue(1500) && !r[2].is_overdue(5000));
+        assert_eq!((r[0].sender.as_deref(), r[0].preview.as_deref(), r[0].topic.as_deref()), (Some("Ana"), Some("oi"), None));
+    }
 
     #[test]
     fn one_on_one_ids_sort_the_ids() {

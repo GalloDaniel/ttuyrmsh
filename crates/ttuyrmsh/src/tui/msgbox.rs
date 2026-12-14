@@ -107,6 +107,8 @@ enum MsgAct {
     Save,
     /// which of `REMIND` (when)
     Remind(u8),
+    /// its open reminder: removed
+    RemoveReminder,
     Delete,
     Pin,
     Unread,
@@ -265,12 +267,20 @@ impl App {
                 item("This message", "F", Act::Msg(MsgAct::ForwardOne), true),
                 item("Several messages…", "", Act::Msg(MsgAct::ForwardMany), true),
             ],
-            Menu::Remind => (0..REMIND.len() as u8)
-                .map(|n| {
-                    let (label, at) = remind_at(n, chrono::Local::now());
-                    Item { label: format!("{label} ({})", at.format("%a %H:%M")), ..item("", "", Act::Msg(MsgAct::Remind(n)), true) }
-                })
-                .collect(),
+            Menu::Remind => {
+                let mut v: Vec<Item> = (0..REMIND.len() as u8)
+                    .map(|n| {
+                        let (label, at) = remind_at(n, chrono::Local::now());
+                        Item { label: format!("{label} ({})", at.format("%a %H:%M")), ..item("", "", Act::Msg(MsgAct::Remind(n)), true) }
+                    })
+                    .collect();
+                // one already set: it can go, as in Teams
+                if self.selected_reminder_of_message().is_some() {
+                    v.push(sep());
+                    v.push(item("Remove reminder", "", Act::Msg(MsgAct::RemoveReminder), true));
+                }
+                v
+            }
             Menu::Highlights => std::iter::once(item("No highlight", "", Act::Highlight(0), true))
                 .chain(HIGHLIGHTS.iter().enumerate().map(|(i, (name, _))| Item {
                     swatch: Some(composer::highlight_of(i as u8 + 1)),
@@ -388,6 +398,7 @@ impl App {
             MsgAct::History => self.open_history(),
             MsgAct::Unread => self.mark_unread(),
             MsgAct::Remind(n) => self.remind_selected(n),
+            MsgAct::RemoveReminder => self.remove_reminder_of_message(),
             MsgAct::Pin => self.pin_selected(),
         }
     }

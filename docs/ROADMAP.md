@@ -48,9 +48,7 @@ screen lives in memory.
 
 ## Open questions
 
-- **Removing a reminder**: in the reminder HAR, editing one first set `r`
-  to the current time, maybe how Teams removes it. Not offered until
-  confirmed (it might fire the reminder at once).
+- None right now.
 
 ## Known issue to check first
 
@@ -232,6 +230,14 @@ to be confirmed with `inventory`):
      - remind me: `PUT /v1/users/ME/conversations/{id}/rcmetadata/{msg}`
        `{"r": <when, ms>, "mid": <msg>}`; Teams reminds in its activity
        feed (the `48:reminders` stream).
+     - reminders panel (HAR of 2026-12-14): the same PUT moves one (`r`
+       again), `{"r": 0}` marks it done, `{"dr": true}` removes it. The
+       list is `GET /v1/users/ME/conversations/48:reminders/messages`:
+       one `reminder` activity per message (`sourceThreadId`,
+       `sourceMessageId`, `messagePreview`, `sourceUserImDisplayName`),
+       `properties.duedate` and `completeddate` (0 while open); removed
+       ones leave it. In the panel: Overdue, Upcoming, Done as Teams'
+       chips. Done.
      - mark as unread: not the read marker (moving it back is ignored) but
        `consumptionHorizonBookmark` = "<msg id - 1>;<now>;<cmid>"; cleared
        to "0;<now>;0" when the chat is opened (we do it too: the read

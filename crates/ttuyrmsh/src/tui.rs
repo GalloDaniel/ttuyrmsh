@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use ttuyrmsh_core::chatsvc::{
-    new_client_message_id, ChatClient, Conversation, ConversationKind, Message, Page, SavedRef, ThreadInfo,
+    new_client_message_id, ChatClient, Conversation, ConversationKind, Message, Page, ReminderRef, SavedRef, ThreadInfo,
 };
 use ttuyrmsh_core::profiles::{fetch_short_profiles, ShortProfile};
 use ttuyrmsh_core::teams::{self, Folder, FolderKind, FolderSort, Presence};
@@ -20,6 +20,7 @@ use crate::composer::{self, Composer};
 use crate::{diff, picker};
 
 mod msgbox;
+mod reminders;
 use msgbox::{Popup, Tool};
 use ttuyrmsh_core::profiles::Names;
 use ttuyrmsh_core::reqwest::Client;
@@ -64,6 +65,19 @@ const HISTORY_PAGE: u32 = 60;
 const LIST_WIDTH: u16 = 36;
 /// The pseudo-conversation of saved messages.
 const SAVED_ID: &str = "48:saved";
+/// the reminders panel, in place of a chat
+const REMINDERS_ID: &str = "48:reminders";
+
+/// Columns of the header's buttons.
+struct HeaderButtons {
+    people: Option<(usize, usize)>,
+    join: Option<(usize, usize)>,
+}
+
+/// Saved or Reminders: panels, not chats (nothing to send, no header).
+fn is_panel(id: &str) -> bool {
+    id == SAVED_ID || id == REMINDERS_ID
+}
 
 struct Backend {
     http: Client,
@@ -109,6 +123,9 @@ enum Msg {
     /// files from the file chooser (`None`: cancelled): (path, is an image)
     Chosen(Result<Option<Vec<(std::path::PathBuf, bool)>>>),
     Saved(Result<(Vec<SavedRef>, HashMap<String, Message>)>),
+    Reminders(Result<Vec<ReminderRef>>),
+    /// read the reminders again (after a change)
+    ReloadReminders,
     Synced(Result<Vec<Event>>),
     Sent {
         conv: String,
@@ -153,6 +170,7 @@ struct ConvInfo {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum ListRow {
     Saved,
+    Reminders,
     /// a section header (index into `App::sections()`)
     Header(usize),
     /// a chat (index into `App::convs`)
@@ -258,6 +276,8 @@ struct App {
     unread: HashSet<String>,
     names: Names,
     names_pending: bool,
+    /// names asked for while a lookup ran: looked up when it ends
+    names_queued: HashSet<String>,
     filter: String,
     list_state: ListState,
 
@@ -372,6 +392,13 @@ struct App {
     /// saves / un-saves the server's list may not show yet: message id ->
     /// (saved?, its card when saved, when). They win over a stale reload.
     saved_pending: HashMap<String, (bool, Option<SavedRef>, std::time::Instant)>,
+    /// Teams' reminders, the panel's filter, selection, and screen spots
+    reminders: Vec<ReminderRef>,
+    reminders_loading: bool,
+    reminders_filter: Option<reminders::RemFilter>,
+    reminders_sel: usize,
+    reminders_hits: Vec<(u16, u16, usize)>,
+    reminders_chips: Vec<(u16, u16, reminders::RemFilter)>,
     /// a reload was asked for while one was running: run another after it
     saved_reload: bool,
     /// link to the page before the oldest loaded one; `None` inside = start reached
@@ -600,6 +627,7 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         unread: HashSet::new(),
         names: Names::load(),
         names_pending: false,
+        names_queued: HashSet::new(),
         filter: String::new(),
         list_state: ListState::default(),
         open: None,
@@ -676,6 +704,12 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         saved_hits: Vec::new(),
         saved_pending: HashMap::new(),
         saved_reload: false,
+        reminders: Vec::new(),
+        reminders_loading: false,
+        reminders_filter: None,
+        reminders_sel: 0,
+        reminders_hits: Vec::new(),
+        reminders_chips: Vec::new(),
         older: HashMap::new(),
         loading_older: HashSet::new(),
         drawn: (String::new(), 0),
@@ -694,6 +728,7 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
     }
     app.load_convs();
     app.load_saved();
+    app.load_reminders();
     // the search index, for messages stored before it existed: in steps,
     // so the cache stays free for the screen
     if let Some(cache) = app.backend.cache.clone() {
@@ -787,7 +822,7 @@ impl App {
     /// Header data: members and meeting details; for 1:1 chats the other
     /// person's presence and profile.
     fn load_info(&mut self, id: &str) {
-        if id == SAVED_ID || self.fresh.contains_key(id) || !self.info_loading.insert(id.to_string()) {
+        if is_panel(id) || self.fresh.contains_key(id) || !self.info_loading.insert(id.to_string()) {
             return;
         }
         let other = self
@@ -888,7 +923,7 @@ impl App {
     /// At the top of the conversation with more history: fetch it.
     fn maybe_load_older(&mut self) {
         let Some(id) = self.open.clone() else { return };
-        if id == SAVED_ID || !self.history.contains_key(&id) || self.drawn.0 != id {
+        if is_panel(&id) || !self.history.contains_key(&id) || self.drawn.0 != id {
             return;
         }
         if self.scroll + self.view_height >= self.drawn.1 {
@@ -967,14 +1002,16 @@ impl App {
     }
 
     fn resolve_mris(&mut self, wanted: Vec<String>) {
-        if self.names_pending {
-            return;
-        }
         let wanted: Vec<String> = wanted
             .into_iter()
             .filter(|m| self.names.get(m).is_none() && *m != self.me)
             .collect();
         if wanted.is_empty() {
+            return;
+        }
+        if self.names_pending {
+            // after the running lookup, not lost
+            self.names_queued.extend(wanted);
             return;
         }
         self.names_pending = true;
@@ -989,7 +1026,7 @@ impl App {
     fn send(&mut self) {
         let text = self.compose.plain().trim().to_string();
         let blank = self.compose.d.is_blank();
-        let Some(conv) = self.open.clone().filter(|c| c != SAVED_ID) else { return };
+        let Some(conv) = self.open.clone().filter(|c| !is_panel(c)) else { return };
         if let Some(old) = self.editing.take() {
             if blank {
                 self.editing = Some(old);
@@ -1448,6 +1485,7 @@ impl App {
         let mut rows = Vec::new();
         if self.forwarding.is_none() && self.filter.is_empty() {
             rows.push(ListRow::Saved);
+            rows.push(ListRow::Reminders);
         }
         if flat {
             let f = self.filter.to_lowercase();
@@ -1480,6 +1518,7 @@ impl App {
         match self.selected_row()? {
             ListRow::Conv(i) => Some(self.convs[i].id.clone()),
             ListRow::Saved => Some(SAVED_ID.to_string()),
+            ListRow::Reminders => Some(REMINDERS_ID.to_string()),
             ListRow::Header(_) => None,
         }
     }
@@ -1490,6 +1529,7 @@ impl App {
             rows.iter().position(|r| match r {
                 ListRow::Conv(i) => self.convs[*i].id == id,
                 ListRow::Saved => id == SAVED_ID,
+                ListRow::Reminders => id == REMINDERS_ID,
                 ListRow::Header(_) => false,
             })
         });
@@ -1520,6 +1560,7 @@ impl App {
                 }
             }
             Some(ListRow::Saved) => self.open_saved(),
+            Some(ListRow::Reminders) => self.open_reminders(),
             Some(ListRow::Conv(i)) => {
                 let id = self.convs[i].id.clone();
                 self.open_conv(&id);
@@ -1604,8 +1645,7 @@ impl App {
 
     /// Names to look up for forwarded messages and thread/call events.
     fn remember_people(&mut self, msgs: &[Message]) {
-        let mut people: Vec<String> = msgs.iter().flat_map(Message::forwarded_senders).filter(|m| !m.is_empty()).collect();
-        people.extend(msgs.iter().filter_map(Message::activity).flat_map(|a| a.people()));
+        let people = people_in(msgs);
         if !people.is_empty() {
             self.resolve_mris(people);
         }
@@ -1794,10 +1834,7 @@ impl App {
                 }
                 match res {
                     Ok(page) => {
-                        let mut forwarded: Vec<String> =
-                            page.messages.iter().flat_map(Message::forwarded_senders).filter(|m| !m.is_empty()).collect();
-                        // people named by thread and call events
-                        forwarded.extend(page.messages.iter().filter_map(Message::activity).flat_map(|a| a.people()));
+                        let forwarded = people_in(&page.messages);
                         merge(self.history.entry(id.clone()).or_default(), page.messages);
                         // a refresh of the latest page must not forget how far
                         // back we already are
@@ -1912,6 +1949,8 @@ impl App {
                 self.presences.extend(found);
             }
             Msg::ReloadSaved => self.load_saved(),
+            Msg::Reminders(res) => self.on_reminders(res),
+            Msg::ReloadReminders => self.load_reminders(),
             Msg::Saved(res) => {
                 self.saved_loading = false;
                 match res {
@@ -1945,6 +1984,7 @@ impl App {
                     self.last_refresh = std::time::Instant::now();
                     match self.open.clone() {
                         Some(id) if id == SAVED_ID => self.load_saved(),
+                        Some(id) if id == REMINDERS_ID => self.load_reminders(),
                         // presence changes: refresh the header now and then
                         Some(id) => self.load_info(&id),
                         None => {}
@@ -1977,6 +2017,8 @@ impl App {
             Msg::Names(n) => {
                 self.names = n;
                 self.names_pending = false;
+                let queued: Vec<String> = self.names_queued.drain().collect();
+                self.resolve_mris(queued);
             }
         }
     }
@@ -2006,9 +2048,7 @@ impl App {
                     if let Some(h) = self.history.get_mut(&id) {
                         merge(h, vec![message.clone()]);
                     }
-                    if let Some(a) = message.activity() {
-                        mentioned.extend(a.people());
-                    }
+                    mentioned.extend(people_in(std::slice::from_ref(&message)));
                     // thread and call events are lines, not news
                     if message.sender_mri() == Some(self.me.as_str()) || !message.is_chat() {
                         continue;
@@ -2075,7 +2115,7 @@ impl App {
         let here = self
             .open
             .clone()
-            .filter(|c| c != SAVED_ID && !self.fresh.contains_key(c) && self.editing.is_none());
+            .filter(|c| !is_panel(c) && !self.fresh.contains_key(c) && self.editing.is_none());
         let draft = self.compose.text().iter().find(|c| !c.is_whitespace()).is_some_and(|&c| c != '/');
         let changed = before.is_some_and(|b| b != self.compose.text());
         if let Some((conv, at)) = self.my_typing.clone() {
@@ -2204,7 +2244,7 @@ impl App {
             KeyCode::Enter if self.forwarding.is_some() => self.forward_to_selected(),
             KeyCode::Esc if self.forwarding.is_some() => self.cancel_forward(),
             KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') => self.open_selected(),
-            KeyCode::Tab if self.open.as_deref() == Some(SAVED_ID) => self.focus = Focus::Messages,
+            KeyCode::Tab if self.open.as_deref().is_some_and(is_panel) => self.focus = Focus::Messages,
             KeyCode::Tab if self.open.is_some() => self.focus = Focus::Input,
             KeyCode::Char('/') => {
                 self.focus = Focus::Filter;
@@ -2471,8 +2511,8 @@ impl App {
     /// The people panel of the open group chat.
     fn open_members(&mut self) {
         let Some(conv) = self.open.clone() else { return };
-        if self.conv(&conv).is_none_or(|c| c.kind() != ConversationKind::Group) {
-            self.status = "the people panel is for group chats".into();
+        if self.conv(&conv).is_none_or(|c| !matches!(c.kind(), ConversationKind::Group | ConversationKind::Meeting)) {
+            self.status = "the people panel is for group and meeting chats".into();
             return;
         }
         if self.fresh.contains_key(&conv) {
@@ -2990,6 +3030,9 @@ impl App {
         if self.open.as_deref() == Some(SAVED_ID) {
             return self.key_saved(k);
         }
+        if self.open.as_deref() == Some(REMINDERS_ID) {
+            return self.key_reminders(k);
+        }
         if self.picker.as_ref().is_some_and(|p| Some(&p.msg) == self.selected_msg.as_ref()) {
             return self.key_picker(k);
         }
@@ -3074,6 +3117,8 @@ impl App {
                 let up = m.kind == MouseEventKind::ScrollUp;
                 if inside(self.list_area) {
                     self.move_selection(if up { -3 } else { 3 });
+                } else if inside(self.chat_area) && self.open.as_deref() == Some(REMINDERS_ID) {
+                    self.scroll_reminders(up);
                 } else if inside(self.chat_area) && self.open.as_deref() == Some(SAVED_ID) {
                     let last = self.saved.len().saturating_sub(1);
                     self.saved_sel = if up { self.saved_sel.saturating_sub(1) } else { (self.saved_sel + 1).min(last) };
@@ -3115,6 +3160,8 @@ impl App {
                     self.click_list(y);
                 } else if self.join_button.is_some_and(inside) {
                     self.open_in_browser();
+                } else if self.open.as_deref() == Some(REMINDERS_ID) && inside(self.chat_area) {
+                    self.click_reminders(x, y);
                 } else if self.open.as_deref() == Some(SAVED_ID) && inside(self.chat_area) {
                     if let Some(&(_, _, n)) = self.saved_hits.iter().find(|(y0, y1, _)| (*y0..=*y1).contains(&y)) {
                         self.saved_sel = n;
@@ -3409,6 +3456,8 @@ impl App {
             if let Err(e) = async { b.client().await?.remind(&conv, &id, at.timestamp_millis()).await }.await {
                 let _ = tx.send(Msg::Status(format!("reminder failed: {e:#}")));
             }
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            let _ = tx.send(Msg::ReloadReminders);
         });
     }
 
@@ -3588,8 +3637,17 @@ impl App {
                         let count = if self.saved.is_empty() { String::new() } else { self.saved.len().to_string() };
                         return ListItem::new(Line::from(vec![
                             Span::raw("  "),
-                            Span::styled("★ Saved", Style::new().fg(bubbles::SAVED_FG)),
-                            Span::styled(format!("{count:>w$}", w = inner.saturating_sub(9)), dim),
+                            Span::styled("🔖 Saved", Style::new().fg(bubbles::SAVED_FG)),
+                            Span::styled(format!("{count:>w$}", w = inner.saturating_sub(10)), dim),
+                        ]));
+                    }
+                    ListRow::Reminders => {
+                        let open = self.open_reminders_count();
+                        let count = if open == 0 { String::new() } else { open.to_string() };
+                        return ListItem::new(Line::from(vec![
+                            Span::raw("  "),
+                            Span::styled("⏰ Reminders", Style::new().fg(bubbles::SAVED_FG)),
+                            Span::styled(format!("{count:>w$}", w = inner.saturating_sub(14)), dim),
                         ]));
                     }
                     ListRow::Header(n) => {
@@ -3675,6 +3733,9 @@ impl App {
         if id == SAVED_ID {
             return self.draw_saved(f, area);
         }
+        if id == REMINDERS_ID {
+            return self.draw_reminders(f, area);
+        }
 
         let boxed = self.box_layout(area.width);
         // mention suggestions in a row above the box
@@ -3699,16 +3760,11 @@ impl App {
         ])
         .areas(framed);
         if let Some(c) = &conv {
-            let (lines, join) = self.header_lines(c, &title, head.width as usize);
+            let (lines, buttons) = self.header_lines(c, &title, head.width as usize);
             f.render_widget(Paragraph::new(lines), head);
-            if let Some((x0, x1)) = join {
-                let r = Rect::new(head.x + x0 as u16, head.y, (x1 - x0) as u16, 1);
-                if c.kind() == ConversationKind::Group {
-                    self.people_button = Some(r);
-                } else {
-                    self.join_button = Some(r);
-                }
-            }
+            let at = |(x0, x1): (usize, usize)| Rect::new(head.x + x0 as u16, head.y, (x1 - x0) as u16, 1);
+            self.people_button = buttons.people.map(at);
+            self.join_button = buttons.join.map(at);
         }
         f.render_widget(
             Paragraph::new("─".repeat(rule.width as usize)).style(Style::new().fg(Color::Rgb(60, 60, 60))),
@@ -3723,9 +3779,11 @@ impl App {
             _ => None,
         };
         let typing = self.typing_now(&id);
+        let reminded: HashSet<String> = self.reminders.iter().filter(|r| !r.is_done() && r.conversation == id).map(|r| r.message_id.clone()).collect();
         self.animating.store(!typing.is_empty(), std::sync::atomic::Ordering::Relaxed);
         let opts = bubbles::Opts {
             me: &self.me,
+            me_name: &self.display_name,
             names: &self.names,
             width,
             selected,
@@ -3735,6 +3793,8 @@ impl App {
             history: self.history_open.as_ref().map(|(k, e)| (k.as_str(), e.as_slice())),
             picked: self.picking.as_ref(),
             pinned: self.info.get(&id).map_or(&[][..], |i| i.thread.pinned.as_slice()),
+            saved: &self.saved_ids,
+            reminded: &reminded,
             typing: &typing,
             frame: (self.epoch.elapsed().as_millis() / bubbles::TYPING_FRAME_MS as u128) as usize,
         };
@@ -3895,7 +3955,7 @@ impl App {
         let block = Block::bordered()
             .title(Line::from(vec![
                 Span::raw(" "),
-                Span::styled("★ Saved", Style::new().fg(bubbles::SAVED_FG).add_modifier(Modifier::BOLD)),
+                Span::styled("🔖 Saved", Style::new().fg(bubbles::SAVED_FG).add_modifier(Modifier::BOLD)),
                 Span::raw(" "),
             ]))
             .border_style(self.border(focused));
@@ -3911,7 +3971,7 @@ impl App {
                 let middle = Rect::new(inner.x, inner.y + inner.height / 2, inner.width, 1.min(inner.height));
                 f.render_widget(Paragraph::new("loading…").style(dim).alignment(Alignment::Center), middle);
             } else {
-                let text = "  Nothing saved. Select a message in a chat and press s (or click ★ save).";
+                let text = "  Nothing saved. Select a message in a chat and press s (or ⋯ → Save).";
                 f.render_widget(Paragraph::new(text).style(dim), inner);
             }
             return;
@@ -4056,7 +4116,7 @@ impl App {
         }
         self.saved_pending.insert(id.clone(), (save, card, std::time::Instant::now()));
         self.apply_saved_pending();
-        self.status = if save { "saved ★".into() } else { "removed from saved".into() };
+        self.status = if save { "saved 🔖".into() } else { "removed from saved".into() };
         self.set_saved_remote(conv, id, save);
     }
 
@@ -4076,8 +4136,9 @@ impl App {
         });
     }
 
-    /// Two header lines and, for meetings, the join button's columns.
-    fn header_lines(&self, c: &Conversation, title: &str, width: usize) -> (Vec<Line<'static>>, Option<(usize, usize)>) {
+    /// Two header lines and the columns of its buttons: people (groups
+    /// and meetings), join (meetings).
+    fn header_lines(&self, c: &Conversation, title: &str, width: usize) -> (Vec<Line<'static>>, HeaderButtons) {
         let dim = Style::new().fg(Color::Rgb(150, 150, 150));
         let bold = Style::new().add_modifier(Modifier::BOLD);
         let info = self.info.get(&c.id);
@@ -4093,6 +4154,7 @@ impl App {
                 .unwrap_or_default()
         };
         let mut join = None;
+        let mut people_at = None;
         let (line1, line2): (Vec<Span<'static>>, String) = match c.kind() {
             _ if c.id == ttuyrmsh_core::chatsvc::NOTES_ID => (
                 vec![Span::styled(" 📝 ", dim), Span::styled(title.to_string(), bold)],
@@ -4125,15 +4187,24 @@ impl App {
                 let m = info.and_then(|i| i.thread.meeting.as_ref());
                 let subject = m.and_then(|m| m.subject.clone()).unwrap_or_else(|| title.to_string());
                 let button = " o join ";
-                let room = width.saturating_sub(width_of(button) + 6);
+                // the people panel, as in group chats, then join
+                let n = info.map_or(0, |i| i.thread.members.len());
+                let people_button = format!(" 👥 {n} ▾ ");
+                let buttons = width_of(&people_button) + 1 + width_of(button);
+                let room = width.saturating_sub(buttons + 6);
                 let subject = fit(&subject, room).trim_end().to_string();
                 let used = 4 + width_of(&subject);
-                let gap = width.saturating_sub(used + width_of(button) + 1).max(1);
-                join = Some((used + gap, used + gap + width_of(button)));
+                let gap = width.saturating_sub(used + buttons + 1).max(1);
+                let p0 = used + gap;
+                people_at = Some((p0, p0 + width_of(&people_button)));
+                let j0 = p0 + width_of(&people_button) + 1;
+                join = Some((j0, j0 + width_of(button)));
                 let l1 = vec![
                     Span::styled(" 📅 ", dim),
                     Span::styled(subject, bold),
                     Span::raw(" ".repeat(gap)),
+                    Span::styled(people_button, bubbles::BUTTON_LABEL.patch(bubbles::BUTTON)),
+                    Span::raw(" "),
                     Span::styled(" ", bubbles::BUTTON),
                     Span::styled("o", bubbles::BUTTON_KEY),
                     Span::styled(" join ", bubbles::BUTTON_LABEL),
@@ -4169,7 +4240,7 @@ impl App {
                 let t = fit(title, room).trim_end().to_string();
                 let used = 4 + width_of(&t);
                 let gap = width.saturating_sub(used + width_of(&button) + 1).max(1);
-                join = Some((used + gap, used + gap + width_of(&button)));
+                people_at = Some((used + gap, used + gap + width_of(&button)));
                 (
                     vec![
                         Span::styled(" 👥 ", dim),
@@ -4181,7 +4252,7 @@ impl App {
                 )
             }
         };
-        (vec![Line::from(line1), Line::styled(fit(&line2, width).trim_end().to_string(), dim)], join)
+        (vec![Line::from(line1), Line::styled(fit(&line2, width).trim_end().to_string(), dim)], HeaderButtons { people: people_at, join })
     }
 
     fn draw_status(&self, f: &mut Frame, area: Rect) {
@@ -4204,6 +4275,9 @@ impl App {
                 Focus::Input if self.compose.selection().is_some() => "selected: Ctrl+B bold · Alt+I/U/S italic/underline/strike · Ctrl+E code · Alt+C/H color/highlight · Alt+L/N/Q list/numbered/quote · Alt+K link · Ctrl+C copy · Ctrl+X cut · typing replaces · Esc unselect",
                 Focus::Input if self.formatting => "Enter new line · Alt+Enter send · Ctrl+B bold · Alt+I/U/S italic/underline/strike · Ctrl+E code · Alt+L/N/Q list/numbered/quote · Tab indent · Alt+K link · Alt+C/H color/highlight · Alt+T table · Alt+M more · Alt+X close · Ctrl+Z/Y undo",
                 Focus::Input => "Enter send · Alt+Enter new line · Alt+X format · Alt+E emoji · Alt+A attach · Alt+V paste image · Ctrl+B bold · Shift+arrows select · Ctrl+Z/Y undo · ↑ messages · Esc chats",
+                Focus::Messages if self.open.as_deref() == Some(REMINDERS_ID) => {
+                    "↑↓ pick · Enter go to the message · x done · 1-5 move · d remove · f filter · r refresh · Esc chats"
+                }
                 Focus::Messages if self.open.as_deref() == Some(SAVED_ID) => {
                     "↑↓ pick · Enter go to the message · s un-save · y copy · r refresh · Esc chats"
                 }
@@ -4297,6 +4371,19 @@ fn fold(s: &str) -> String {
             c => c,
         })
         .collect()
+}
+
+/// People whose names messages show but do not carry: who wrote what was
+/// forwarded, who thread and call events name, and the authors of reply
+/// quotes some clients send as "Display Name".
+fn people_in(msgs: &[Message]) -> Vec<String> {
+    let mut people: Vec<String> = msgs.iter().flat_map(Message::forwarded_senders).filter(|m| !m.is_empty()).collect();
+    people.extend(msgs.iter().filter_map(Message::activity).flat_map(|a| a.people()));
+    people.extend(msgs.iter().filter_map(|m| {
+        let (q, _) = html::split_reply(m.content.as_deref()?)?;
+        q.author_mri.filter(|_| bubbles::placeholder_author(&q.author))
+    }));
+    people
 }
 
 /// The people a message mentions, as its mentions are (Teams may split a
