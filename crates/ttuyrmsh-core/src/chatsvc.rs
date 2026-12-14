@@ -381,6 +381,10 @@ pub struct ThreadInfo {
     pub pinned: Vec<String>,
 }
 
+/// Messages one forward can carry: the server allows 6 with a comment and
+/// fails (500) on a 6th message without one; Teams lets you pick 5.
+pub const FORWARD_MAX: usize = 5;
+
 pub struct ChatClient {
     http: reqwest::Client,
     base: String,
@@ -948,27 +952,34 @@ impl ChatClient {
         Ok(())
     }
 
-    /// Forwards `message` to `target_id`.
-    ///
-    /// Teams' own forward also attaches `originalMessageContext` (original
-    /// sender, time, thread), but the send endpoint rejects that property
-    /// ("not allowed in send message request"), so Teams must use another API
-    /// we haven't mapped yet. Until then: the template id plus the original
-    /// content inside the Forward quote block, which Teams accepts.
-    pub async fn forward(
-        &self,
-        target_id: &str,
-        message: &Message,
-        display_name: &str,
-        client_message_id: &str,
-    ) -> Result<Option<String>> {
-        let props = json!({ "forwardTemplateId": "basic_forward_message_template" });
-        let content = format!(
-            r#"<blockquote itemtype="http://schema.skype.com/Forward">{}</blockquote>"#,
-            message.content.as_deref().unwrap_or("")
-        );
-        self.send_with_properties(target_id, &content, display_name, client_message_id, props)
-            .await
+    /// Forwards messages of `source_id` (ids, any order) to `targets` as
+    /// Teams does: one message per target, each forwarded message a quote
+    /// in it, oldest first. Returns the new message ids. At most
+    /// `FORWARD_MAX` messages a call.
+    pub async fn forward_many(&self, source_id: &str, message_ids: &[String], targets: &[String]) -> Result<Vec<String>> {
+        let mut ids: Vec<&String> = message_ids.iter().collect();
+        ids.sort_by_key(|i| i.parse::<u64>().unwrap_or(0));
+        let body = json!({
+            "targetThreadIds": targets,
+            "messageIds": ids,
+            "templateId": "basic_forward_message_template",
+        });
+        let path = format!("/v1/users/ME/conversations/{}/messages/forward", encode(source_id));
+        let resp = self.req(reqwest::Method::POST, &path).json(&body).send().await?;
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            bail!("forward: HTTP {status}: {text}");
+        }
+        let results: Vec<Value> = serde_json::from_str(&text).unwrap_or_default();
+        let mut out = Vec::new();
+        for r in &results {
+            match r["statusCode"].as_u64() {
+                Some(200..=299) => out.extend(r["messageId"].as_str().map(str::to_string)),
+                code => bail!("forward to a chat failed: status {}", code.map_or("?".into(), |c| c.to_string())),
+            }
+        }
+        Ok(out)
     }
 
     /// Adds (`add`) or removes our reaction `key` on a message.
@@ -1032,3 +1043,4 @@ mod tests {
         assert!(!c.marked_unread());
     }
 }
+

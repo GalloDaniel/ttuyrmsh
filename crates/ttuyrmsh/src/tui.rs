@@ -1165,6 +1165,11 @@ impl App {
             None => body,
         };
         let Some(id) = old.id.clone() else { return };
+        // the text before this edit, for its history (the sync may never
+        // have seen it, when the edit comes right after sending)
+        if let Some(cache) = &self.backend.cache {
+            let _ = cache.keep_version(&conv, &old);
+        }
         let mut new = old.clone();
         new.content = Some(html.clone());
         if let Some(p) = new.properties.as_object_mut() {
@@ -2869,7 +2874,7 @@ impl App {
         self.open
             .as_ref()
             .and_then(|id| self.history.get(id))
-            .map(|h| h.iter().filter(|m| m.is_chat() || m.is_removed()).map(bubbles::key).collect())
+            .map(|h| h.iter().filter(|m| bubbles::shown(m, &self.me)).map(bubbles::key).collect())
             .unwrap_or_default()
     }
 
@@ -2936,9 +2941,9 @@ impl App {
             self.status.clear();
         }
         // a deleted message: only its history
-        let acts = matches!(k.code, KeyCode::Enter | KeyCode::Delete | KeyCode::Char('r' | 'q' | 'f' | 'y' | 'c' | 's' | 'e' | 'd' | 'u' | 'p' | 'm' | '.' | '+' | '1'..='6'));
+        let acts = matches!(k.code, KeyCode::Enter | KeyCode::Delete | KeyCode::Char('r' | 'q' | 'f' | 'F' | 'y' | 'c' | 's' | 'e' | 'd' | 'u' | 'p' | '+' | '1'..='6'));
         if acts && self.selected_message().is_some_and(|m| m.is_removed()) {
-            self.status = "this message was deleted · h shows what it said".into();
+            self.status = "this message was deleted · h or ⋯ shows what it said".into();
             return;
         }
         match k.code {
@@ -3126,7 +3131,7 @@ impl App {
         };
         use bubbles::Target as T;
         let msg = match &target {
-            T::Message(k) | T::Reply(k) | T::Edit(k) | T::More(k) | T::History(k) | T::ReactMenu(k) => k.clone(),
+            T::Message(k) | T::Reply(k) | T::Edit(k) | T::More(k) | T::ReactMenu(k) => k.clone(),
             T::React { msg, .. } => msg.clone(),
             T::Link(url) if self.picking.is_none() => return self.open_link(url.clone()),
             T::Image(url) if self.picking.is_none() => return self.open_image(url.clone()),
@@ -3152,7 +3157,6 @@ impl App {
                 let at = self.hits.iter().find(|h| h.target == target).map_or((x, y), |h| (h.x0, h.y));
                 self.open_message_menu(at.0, at.1);
             }
-            T::History(_) => self.open_history(),
             T::ReactMenu(_) => self.open_picker(),
             T::React { key, .. } => {
                 self.picker = None;
@@ -3365,22 +3369,31 @@ impl App {
 
     fn forward_to_selected(&mut self) {
         let Some(target) = self.selected_id() else { return };
-        let Some((_source, messages)) = self.forwarding.take() else { return };
+        let Some((source, messages)) = self.forwarding.take() else { return };
         let target_title = self.conv(&target).map(|c| self.title(c)).unwrap_or_default();
         self.filter.clear();
         self.focus = Focus::Input;
         self.select_id(self.open.clone().as_deref());
-        let (b, tx, name) = (self.backend.clone(), self.tx.clone(), self.display_name.clone());
+        // only what reached the server can be forwarded
+        let ids: Vec<String> = messages.iter().filter(|m| m.properties.get("ttuyrmsh").is_none()).filter_map(|m| m.id.clone()).collect();
+        if ids.len() < messages.len() {
+            self.status = "wait for your messages to reach the server first".into();
+            return;
+        }
+        let (b, tx) = (self.backend.clone(), self.tx.clone());
         tokio::spawn(async move {
-            let n = messages.len();
-            // one by one, in order: a failure stops the rest
+            let n = ids.len();
+            // as Teams: up to FORWARD_MAX in one message; more go in order
+            // as further messages, a failure stops the rest
             let res = async {
                 let client = b.client().await?;
-                for (i, message) in messages.iter().enumerate() {
+                let mut done = 0;
+                for batch in ids.chunks(ttuyrmsh_core::chatsvc::FORWARD_MAX) {
                     client
-                        .forward(&target, message, &name, &new_client_message_id())
+                        .forward_many(&source, batch, std::slice::from_ref(&target))
                         .await
-                        .map_err(|e| e.context(format!("after {i} of {n}")))?;
+                        .map_err(|e| e.context(format!("after {done} of {n}")))?;
+                    done += batch.len();
                 }
                 anyhow::Ok(())
             }

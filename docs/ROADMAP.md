@@ -48,9 +48,6 @@ screen lives in memory.
 
 ## Open questions
 
-- **Forwarding several messages** sends one forward per message, in order.
-  Whether Teams sends them as one message instead is not known (a HAR of
-  Teams web forwarding several would tell).
 - **Removing a reminder**: in the reminder HAR, editing one first set `r`
   to the current time, maybe how Teams removes it. Not offered until
   confirmed (it might fire the reminder at once).
@@ -206,7 +203,11 @@ to be confirmed with `inventory`):
      computed on demand for that one message. Deleted messages show
      "message deleted" and open the same history. Done: `h` (or the
      button) opens the versions under the message; versions that only
-     changed reactions are skipped; text the sync never saw says so.
+     changed reactions are skipped; text the sync never saw says so. An
+     edit made here keeps the text before it (`Cache::keep_version`), so
+     editing right after sending, before the sync saw the message, still
+     has its history. Your own deleted messages are hidden (others' stay
+     as "message deleted", their history in the ⋯ menu).
    - **Reactions:** one "+ react" button opens every emoji under the
      message, searchable by name. Keys sent: a Teams name seen in real
      reactions, else a code point key seen, else `<code points>_<name>`
@@ -235,6 +236,14 @@ to be confirmed with `inventory`):
        `consumptionHorizonBookmark` = "<msg id - 1>;<now>;<cmid>"; cleared
        to "0;<now>;0" when the chat is opened (we do it too: the read
        marker alone does not move when already at the last message).
+     - forward: `POST /v1/users/ME/conversations/{source}/messages/forward`
+       `{"targetThreadIds", "messageIds", "templateId":
+       "basic_forward_message_template"}` (optional `additionalMessage`,
+       a comment). One new message per target, a Forward quote per message
+       and `originalMessageContext{,1,2…}` set by the server, so the
+       original sender shows as in Teams. At most 5 messages a call (6
+       with a comment; a 6th without one fails with 500): more are sent in
+       batches of 5, in order, as Teams' 5-message limit would not let.
    - **Rich text message box, as in Teams.** One line until you format;
      the format button (`Alt+X`) opens a toolbar on top (B I U S, lists,
      highlight, font color, quote, link, code block, ⋯ more, 🗑 discard).

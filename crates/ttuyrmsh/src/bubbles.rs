@@ -60,8 +60,6 @@ pub enum Target {
     Edit(String),
     /// the ⋯ menu: forward, copy link, save, delete, mark unread…
     More(String),
-    /// earlier versions of a deleted message
-    History(String),
     /// open the emoji picker on a message
     ReactMenu(String),
     /// toggle reaction `key` on message `msg`
@@ -741,8 +739,9 @@ fn under_bubble(out: &mut Rendered, m: &Message, left: usize, selected: bool, bg
             items.push((v, target));
         };
         if m.is_removed() {
-            push(vec![Span::styled("h", key_st), Span::styled(" history", label)], Target::History(msg.clone()));
-            return finish_under(out, items, left, o);
+            // only its history is left: in the ⋯ menu, as for the others
+            push(vec![Span::styled("⋯", key_st)], Target::More(msg.clone()));
+            return finish_under(out, items, left, !o.compact, o);
         }
         // one bar: the quick reactions, then the buttons
         let mut bar: Vec<Span<'static>> = Vec::new();
@@ -774,11 +773,13 @@ fn under_bubble(out: &mut Rendered, m: &Message, left: usize, selected: bool, bg
         add(&mut bar, vec![Span::styled(" ⋯ ", key_st), Span::styled(" ", button)], Some(Target::More(msg.clone())));
         items.push((bar, Target::Bar(targets)));
     }
-    finish_under(out, items, left, o);
+    finish_under(out, items, left, selected && !o.compact, o);
 }
 
 /// Lays out the items under a bubble: one line, wrapped when needed.
-fn finish_under(out: &mut Rendered, items: Vec<(Vec<Span<'static>>, Target)>, left: usize, o: &Opts) {
+/// `padded`: half a row of each item's background above and below it
+/// (▄ / ▀), as the bubbles have, so a bar does not hug its text.
+fn finish_under(out: &mut Rendered, items: Vec<(Vec<Span<'static>>, Target)>, left: usize, padded: bool, o: &Opts) {
     if items.is_empty() {
         return;
     }
@@ -789,12 +790,15 @@ fn finish_under(out: &mut Rendered, items: Vec<(Vec<Span<'static>>, Target)>, le
     // the pane's right edge, the items go on on the next line
     let start = left.min(o.width.saturating_sub(width + 1)).max(1);
     let end = o.width.saturating_sub(1);
+    // rows of (spans, hits as (x0, x1, target))
+    let mut rows: Vec<(Vec<Span<'static>>, Vec<(usize, usize, Target)>)> = Vec::new();
     let mut x = start;
     let mut spans = vec![Span::raw(" ".repeat(x))];
+    let mut hits = Vec::new();
     for (item, target) in items {
         let w = width_of_item(&item);
         if x > start && x + gap + w > end {
-            out.lines.push(Line::from(std::mem::take(&mut spans)));
+            rows.push((std::mem::take(&mut spans), std::mem::take(&mut hits)));
             x = start;
             spans.push(Span::raw(" ".repeat(x)));
         } else if x > start {
@@ -803,17 +807,38 @@ fn finish_under(out: &mut Rendered, items: Vec<(Vec<Span<'static>>, Target)>, le
         }
         match target {
             // a bar: one hit per button
-            Target::Bar(parts) => {
-                for (a, b, t) in parts {
-                    out.hits.push(Hit { line: out.lines.len(), x0: x + a, x1: x + b, target: t });
-                }
-            }
-            target => out.hits.push(Hit { line: out.lines.len(), x0: x, x1: x + w, target }),
+            Target::Bar(parts) => hits.extend(parts.into_iter().map(|(a, b, t)| (x + a, x + b, t))),
+            target => hits.push((x, x + w, target)),
         }
         x += w;
         spans.extend(item);
     }
-    out.lines.push(Line::from(spans));
+    rows.push((spans, hits));
+    // the same columns in half blocks of each span's background
+    let edge = |spans: &[Span<'static>], block: &str| -> Line<'static> {
+        Line::from(
+            spans
+                .iter()
+                .map(|s| {
+                    let w = width_of(&s.content);
+                    match s.style.bg {
+                        Some(bg) => Span::styled(block.repeat(w), Style::new().fg(bg)),
+                        None => Span::raw(" ".repeat(w)),
+                    }
+                })
+                .collect::<Vec<_>>(),
+        )
+    };
+    for (spans, hits) in rows {
+        if padded {
+            out.lines.push(edge(&spans, "▄"));
+        }
+        let line = out.lines.len();
+        out.hits.extend(hits.into_iter().map(|(x0, x1, target)| Hit { line, x0, x1, target }));
+        let bottom = padded.then(|| edge(&spans, "▀"));
+        out.lines.push(Line::from(spans));
+        out.lines.extend(bottom);
+    }
 }
 
 const PANEL_BG: Color = Color::Rgb(40, 43, 52);
@@ -993,6 +1018,15 @@ pub fn is_own(m: &Message, me: &str) -> bool {
 
 /// Renders the conversation: lines, the selected message's range and
 /// the clickable targets.
+/// A chat message drawn as a bubble: deleted ones stay as "message
+/// deleted" for others' messages only (yours just go, as clutter).
+pub fn shown(m: &Message, me: &str) -> bool {
+    if m.is_removed() {
+        return m.sender_mri() != Some(me);
+    }
+    m.is_chat()
+}
+
 pub fn render(history: &[Message], o: &Opts) -> Rendered {
     let mut out = Rendered { lines: Vec::new(), selected: None, hits: Vec::new(), picker_cols: 0 };
     // text columns inside a bubble: ~75% of the pane, minus 1 col padding each side
@@ -1009,7 +1043,7 @@ pub fn render(history: &[Message], o: &Opts) -> Rendered {
             events.push((runs.len(), m, a));
             continue;
         }
-        if !m.is_chat() && !m.is_removed() {
+        if !shown(m, o.me) {
             continue;
         }
         let same = events.last().is_none_or(|e| e.0 < runs.len())

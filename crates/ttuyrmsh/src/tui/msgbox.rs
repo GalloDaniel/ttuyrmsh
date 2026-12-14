@@ -232,6 +232,9 @@ impl App {
                 .collect(),
             Menu::Message => {
                 let Some(m) = self.selected_message() else { return Vec::new() };
+                if m.is_removed() {
+                    return vec![item("Edit history", "H", Act::Msg(MsgAct::History), true)];
+                }
                 let own = bubbles::is_own(&m, &self.me);
                 let saved = self.saved_ids.contains(&bubbles::key(&m));
                 let mut v = Vec::new();

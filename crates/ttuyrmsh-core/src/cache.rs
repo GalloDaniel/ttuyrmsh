@@ -371,6 +371,41 @@ impl Cache {
         Ok(out)
     }
 
+    /// Keeps `m` (as this client shows it) among the earlier versions of
+    /// its message: an edit made before the sync saw the message would
+    /// otherwise have no history. A version already kept is left alone.
+    pub fn keep_version(&self, conv: &str, m: &crate::chatsvc::Message) -> Result<()> {
+        let Some(id) = m.id.as_deref().and_then(|i| i.parse::<i64>().ok()) else { return Ok(()) };
+        let prop = |k: &str| m.properties.get(k).and_then(|v| v.as_str()).and_then(|v| v.parse::<i64>().ok());
+        // a local edit keeps the version it was made from: its edit time
+        // tells the versions apart
+        let version = prop("edittime").or_else(|| m.version.as_deref().and_then(|v| v.parse().ok())).unwrap_or(id);
+        let mut properties = m.properties.clone();
+        if let Some(p) = properties.as_object_mut() {
+            p.remove("ttuyrmsh");
+        }
+        let raw = serde_json::json!({
+            "id": id.to_string(),
+            "conversationid": conv,
+            "version": version.to_string(),
+            "messagetype": m.messagetype,
+            "content": m.content,
+            "from": m.from,
+            "imdisplayname": m.imdisplayname,
+            "originalarrivaltime": m.originalarrivaltime,
+            "composetime": m.composetime,
+            "clientmessageid": m.clientmessageid,
+            "properties": properties,
+        });
+        let conn = self.conn();
+        let Some(conv) = self.num(&conn, conv, true)? else { return Ok(()) };
+        conn.execute(
+            "INSERT OR IGNORE INTO message_versions (conv, id, version, raw) VALUES (?1, ?2, ?3, ?4)",
+            params![conv, id, version, pack(&raw)],
+        )?;
+        Ok(())
+    }
+
     /// Id of the newest stored message of `conv`.
     pub fn newest_id(&self, conv: &str) -> Result<Option<u64>> {
         let conn = self.conn();
@@ -648,6 +683,22 @@ mod tests {
         c.put_messages(&[raw("a", 1, 5, "edited")]).unwrap();
         assert_eq!(texts(&c.messages_before("a", None, 10).unwrap()), ["edited"]);
         assert_eq!(texts(&c.versions("a", 1).unwrap()), ["first"]);
+    }
+
+    #[test]
+    fn edits_made_before_the_sync_keep_history() {
+        let c = Cache::in_memory().unwrap();
+        // what this client sent and shows; the sync never saw it
+        let sent: crate::chatsvc::Message = serde_json::from_value(raw("19:a", 1000, 1000, "first")).unwrap();
+        c.keep_version("19:a", &sent).unwrap();
+        // the edited copy arrives from the server
+        c.put_messages(&[raw("19:a", 1000, 2000, "second")]).unwrap();
+        let v = c.versions("19:a", 1000).unwrap();
+        assert_eq!(v.len(), 1);
+        assert!(v[0].content.as_deref().unwrap().contains("first"));
+        // kept twice, or seen by the sync too: still one
+        c.keep_version("19:a", &sent).unwrap();
+        assert_eq!(c.versions("19:a", 1000).unwrap().len(), 1);
     }
 
     #[test]
