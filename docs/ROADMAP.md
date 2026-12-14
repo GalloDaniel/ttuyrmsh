@@ -473,7 +473,10 @@ to be confirmed with `inventory`):
         `unpinnedTime` and `historyHiddenTime` properties. Left out:
         "New section", reordering inside a section, and hiding the history
         before `historyHiddenTime` as Teams web does
-  - [ ] the pinned bar's menu: unpin, all pinned
+  - [x] the pinned bar's menu: its ⋯ has Teams' "Show in chat", "Unpin for
+        everyone" and "See all"; all pinned is a list (also `Alt+P`) where
+        Enter goes to the message and `u` unpins. Teams web shows them in the
+        chat's details pane; here a popup
   - [ ] unread count in the terminal title
   - [ ] mute a chat
   - [ ] "Seen" on your last message (`consumptionhorizons`)

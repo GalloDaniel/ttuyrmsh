@@ -433,7 +433,7 @@ struct App {
     jump_to: Option<(String, String, u32)>,
     join_button: Option<Rect>,
     /// the pinned bar: its text (goes to the message) and its "1/3" (next one)
-    pin_bar: Option<(Rect, Option<Rect>)>,
+    pin_bar: Option<(Rect, Option<Rect>, Rect)>,
     /// which pinned message the bar shows
     pin_idx: usize,
     /// the last drawn conversation's newest message and line count: new
@@ -2297,6 +2297,10 @@ impl App {
             self.list_state.select(Some(0));
             return;
         }
+        // Alt+P: every pinned message of the open chat
+        if alt && matches!(k.code, KeyCode::Char('p' | 'P')) && self.open.as_deref().is_some_and(|c| !is_panel(c)) {
+            return self.open_pinned_list();
+        }
         // Alt+↑/↓: the chat above or below in the list, from anywhere
         if alt && matches!(k.code, KeyCode::Up | KeyCode::Down) && self.forwarding.is_none() && !matches!(self.focus, Focus::NewChat | Focus::Search | Focus::Members) {
             return self.open_neighbour(if k.code == KeyCode::Up { -1 } else { 1 });
@@ -3681,6 +3685,11 @@ impl App {
     fn pin_selected(&mut self) {
         let Some((conv, _, id)) = self.selected_on_server() else { return };
         let pin = !self.info.get(&conv).is_some_and(|i| i.thread.pinned.contains(&id));
+        self.set_pin(conv, id, pin);
+    }
+
+    /// Pins message `id` for everyone, or unpins it.
+    fn set_pin(&mut self, conv: String, id: String, pin: bool) {
         // shown at once; the server's list comes back with the next info
         if let Some(i) = self.info.get_mut(&conv) {
             i.thread.pinned.retain(|p| *p != id);
@@ -4285,14 +4294,13 @@ impl App {
     /// of the message.
     /// Teams' pinned bar: 📌 who · the text · when, and "1/3" when there
     /// are more (a click there shows the next one).
-    fn draw_pin_bar(&mut self, f: &mut Frame, area: Rect, conv: &str, n: usize) {
-        self.pin_idx %= n;
-        let Some(mid) = self.info.get(conv).and_then(|i| i.thread.pinned.get(self.pin_idx)).cloned() else { return };
+    /// A pinned message's author, text and time, as far as they are known.
+    fn pinned_summary(&self, conv: &str, mid: &str) -> (String, String, String) {
         let m = self
             .history
             .get(conv)
-            .and_then(|h| h.iter().rev().find(|m| m.id.as_deref() == Some(mid.as_str())))
-            .or_else(|| self.info.get(conv).and_then(|i| i.pinned_msgs.get(&mid)));
+            .and_then(|h| h.iter().rev().find(|m| m.id.as_deref() == Some(mid)))
+            .or_else(|| self.info.get(conv).and_then(|i| i.pinned_msgs.get(mid)));
         let who = m
             .and_then(|m| m.imdisplayname.clone())
             .filter(|n| !n.is_empty())
@@ -4300,12 +4308,21 @@ impl App {
             .unwrap_or_default();
         let text = m.map(|m| m.preview()).unwrap_or_else(|| "…".into());
         let when = m.map(|m| message_time(m.time())).unwrap_or_default();
+        (who, text, when)
+    }
+
+    fn draw_pin_bar(&mut self, f: &mut Frame, area: Rect, conv: &str, n: usize) {
+        self.pin_idx %= n;
+        let Some(mid) = self.info.get(conv).and_then(|i| i.thread.pinned.get(self.pin_idx)).cloned() else { return };
+        let (who, text, when) = self.pinned_summary(conv, &mid);
         let count = if n > 1 { format!(" {}/{n} › ", self.pin_idx + 1) } else { String::new() };
         let bg = Style::new().bg(PIN_BAR_BG);
         let width = area.width as usize;
         let head = format!(" 📌 {who}  ");
         let tail = format!("  {when} ");
-        let room = width.saturating_sub(width_of(&head) + width_of(&tail) + width_of(&count));
+        // ⋯ on the right, as Teams' "Pinned options"
+        let more = " ⋯ ";
+        let room = width.saturating_sub(width_of(&head) + width_of(&tail) + width_of(&count) + width_of(more));
         let body = fit(&text.replace('\n', " "), room);
         let line = Line::from(vec![
             Span::styled(head.clone(), bg.fg(Color::Rgb(150, 150, 150))),
@@ -4314,9 +4331,11 @@ impl App {
             Span::styled(count.clone(), bg.fg(Color::Rgb(150, 150, 150))),
         ]);
         f.render_widget(Paragraph::new(line).style(bg), area);
+        let more_at = Rect::new(area.right().saturating_sub(3), area.y, 3, 1);
+        f.render_widget(Paragraph::new(more).style(Style::new().bg(bubbles::BUTTON_BG)), more_at);
         let text_w = (width_of(&head) + width_of(&body) + width_of(&tail)) as u16;
         let count_at = (n > 1).then(|| Rect::new(area.x + text_w, area.y, width_of(&count) as u16, 1));
-        self.pin_bar = Some((Rect::new(area.x, area.y, text_w, 1), count_at));
+        self.pin_bar = Some((Rect::new(area.x, area.y, text_w, 1), count_at, more_at));
     }
 
     /// A click on a reply's quote: to the quoted message, as Teams does
@@ -4330,10 +4349,17 @@ impl App {
 
     /// A click on the pinned bar: the next one, or to the message.
     fn click_pin_bar(&mut self, x: u16, y: u16) -> bool {
-        let Some((text, count)) = self.pin_bar else { return false };
+        let Some((text, count, more)) = self.pin_bar else { return false };
         let inside = |r: Rect| r.contains(ratatui::layout::Position { x, y });
         if count.is_some_and(inside) {
             self.pin_idx += 1;
+            return true;
+        }
+        if inside(more) {
+            let Some(conv) = self.open.clone() else { return true };
+            if let Some(mid) = self.info.get(&conv).and_then(|i| i.thread.pinned.get(self.pin_idx)).cloned() {
+                self.open_pin_menu(conv, mid, more.right().saturating_sub(24), more.bottom());
+            }
             return true;
         }
         if !inside(text) {
@@ -4681,7 +4707,7 @@ impl App {
                 }
                 Focus::Messages if self.picker.is_some() => "type to search · ←↑↓→ pick · Enter react · Backspace · Esc close",
                 Focus::Messages if self.picking.is_some() => "FORWARD SEVERAL · ↑↓ move · Space pick · Enter choose the chat · Esc cancel",
-                Focus::Messages => "↑↓ select · Enter/r reply · e edit · m or ⋯ more · f forward (F several) · c copy link · y copy text · s save · u unread · d delete · 1-4 or + react · w who reacted (or right-click a reaction) · h history · Esc back",
+                Focus::Messages => "↑↓ select · Enter/r reply · e edit · m or ⋯ more · f forward (F several) · c copy link · y copy text · s save · u unread · d delete · 1-4 or + react · w who reacted (or right-click a reaction) · p pin · Alt+P all pinned · h history · Esc back",
             };
             (hints.to_string(), Style::new().fg(Color::DarkGray))
         };

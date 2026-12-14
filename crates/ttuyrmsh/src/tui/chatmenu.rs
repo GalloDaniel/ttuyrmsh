@@ -1,15 +1,27 @@
-//! A chat's menu, as Teams has it on the list's right-click and the
-//! header's ⋯: mark as read or unread, move to a section or out of it,
-//! copy its link, hide it (and show a hidden one again).
+//! A chat's menus, as Teams has them: the one on the list's right-click
+//! and the header's ⋯ (mark as read or unread, move to a section or out of
+//! it, copy its link, hide it, show a hidden one again), and the pinned
+//! bar's ⋯ (show in chat, unpin, see all pinned).
 
 use super::*;
 use ttuyrmsh_core::teams::FolderAction;
 
-/// The open menu: for which chat, at which cell, and its submenu of
-/// sections when `sub`.
+/// Which of the menus.
+#[derive(Clone, PartialEq, Debug)]
+enum Mode {
+    Chat,
+    /// the sections to move to
+    Sections,
+    /// the pinned bar's, on this message
+    Pin(String),
+    /// every pinned message
+    Pinned,
+}
+
+/// The open menu: for which chat, which one, at which cell.
 pub(super) struct ChatMenu {
     conv: String,
-    sub: bool,
+    mode: Mode,
     sel: usize,
     x: u16,
     y: u16,
@@ -31,6 +43,12 @@ enum ChatAct {
     CopyLink,
     Hide,
     Unhide,
+    /// to the message
+    Show(String),
+    /// unpinned for everyone
+    Unpin(String),
+    /// every pinned message
+    SeeAll,
 }
 
 struct Entry {
@@ -52,10 +70,31 @@ impl App {
             .find(|f| f.items.iter().any(|i| i == id))
     }
 
-    fn chat_menu_entries(&self, conv: &str, sub: bool) -> Vec<Entry> {
+    fn chat_menu_entries(&self, conv: &str, mode: &Mode) -> Vec<Entry> {
         let Some(c) = self.conv(conv) else { return Vec::new() };
         let here = self.section_of(conv).map(|f| f.id.clone());
-        if sub {
+        match mode {
+            Mode::Pin(id) => {
+                return vec![
+                    entry("Show in chat", "S", ChatAct::Show(id.clone())),
+                    entry("Unpin for everyone", "U", ChatAct::Unpin(id.clone())),
+                    entry("See all", "A", ChatAct::SeeAll),
+                ]
+            }
+            Mode::Pinned => {
+                let pinned = self.info.get(conv).map(|i| i.thread.pinned.clone()).unwrap_or_default();
+                return pinned
+                    .into_iter()
+                    .map(|id| {
+                        let (who, text, when) = self.pinned_summary(conv, &id);
+                        let line = format!("📌 {who}: {}", text.replace('\n', " "));
+                        Entry { label: format!("{}  {when}", fit(&line, 56)), key: "", act: ChatAct::Show(id) }
+                    })
+                    .collect();
+            }
+            Mode::Chat | Mode::Sections => {}
+        }
+        if *mode == Mode::Sections {
             return self
                 .folders
                 .iter()
@@ -85,7 +124,23 @@ impl App {
         if self.conv(&conv).is_none() {
             return;
         }
-        self.chat_menu = Some(ChatMenu { conv, sub: false, sel: 0, x, y, hits: Vec::new(), area: Rect::default() });
+        self.chat_menu = Some(ChatMenu { conv, mode: Mode::Chat, sel: 0, x, y, hits: Vec::new(), area: Rect::default() });
+    }
+
+    /// The pinned bar's menu, on message `id`.
+    pub(super) fn open_pin_menu(&mut self, conv: String, id: String, x: u16, y: u16) {
+        self.chat_menu = Some(ChatMenu { conv, mode: Mode::Pin(id), sel: 0, x, y, hits: Vec::new(), area: Rect::default() });
+    }
+
+    /// Every pinned message of the open chat (Alt+P, or "See all").
+    pub(super) fn open_pinned_list(&mut self) {
+        let Some(conv) = self.open.clone().filter(|c| self.info.get(c).is_some_and(|i| !i.thread.pinned.is_empty())) else {
+            self.status = "nothing pinned here".into();
+            return;
+        };
+        let (x, y) = self.pin_bar.map_or((self.chat_area.x + 2, self.chat_area.y + 4), |(r, _, _)| (r.x + 1, r.y + 1));
+        self.chat_menu = Some(ChatMenu { conv, mode: Mode::Pinned, sel: 0, x, y, hits: Vec::new(), area: Rect::default() });
+        self.status = "Enter goes to the message · u unpins for everyone · Esc closes".into();
     }
 
     /// The menu of the list's selected chat, by its row.
@@ -100,13 +155,18 @@ impl App {
     /// A key while the menu is open (all keys are its own).
     pub(super) fn key_chat_menu(&mut self, k: KeyEvent) {
         let Some(m) = &self.chat_menu else { return };
-        let (conv, sub) = (m.conv.clone(), m.sub);
-        let items = self.chat_menu_entries(&conv, sub);
+        let (conv, mode) = (m.conv.clone(), m.mode.clone());
+        let items = self.chat_menu_entries(&conv, &mode);
         if items.is_empty() {
             self.chat_menu = None;
             return;
         }
         let sel = m.sel.min(items.len() - 1);
+        if mode == Mode::Pinned && matches!(k.code, KeyCode::Char('u') | KeyCode::Delete) {
+            if let ChatAct::Show(id) = &items[sel].act {
+                return self.chat_act(&conv, ChatAct::Unpin(id.clone()));
+            }
+        }
         let letter = match k.code {
             KeyCode::Char(c) => Some(c.to_ascii_uppercase()),
             _ => None,
@@ -116,8 +176,8 @@ impl App {
         }
         let Some(m) = self.chat_menu.as_mut() else { return };
         match k.code {
-            KeyCode::Esc | KeyCode::Left if sub => {
-                m.sub = false;
+            KeyCode::Esc | KeyCode::Left if mode == Mode::Sections => {
+                m.mode = Mode::Chat;
                 m.sel = 0;
             }
             KeyCode::Esc | KeyCode::Left => self.chat_menu = None,
@@ -139,7 +199,7 @@ impl App {
             return;
         };
         let conv = m.conv.clone();
-        if let Some(it) = self.chat_menu_entries(&conv, m.sub).into_iter().nth(n) {
+        if let Some(it) = self.chat_menu_entries(&conv, &m.mode).into_iter().nth(n) {
             self.chat_act(&conv, it.act);
         }
     }
@@ -147,10 +207,13 @@ impl App {
     fn chat_act(&mut self, conv: &str, act: ChatAct) {
         if act == ChatAct::Sections {
             if let Some(m) = self.chat_menu.as_mut() {
-                m.sub = true;
+                m.mode = Mode::Sections;
                 m.sel = 0;
             }
             return;
+        }
+        if act == ChatAct::SeeAll {
+            return self.open_pinned_list();
         }
         self.chat_menu = None;
         let keep = self.selected_id();
@@ -180,7 +243,14 @@ impl App {
             }
             ChatAct::Hide => self.hide_chat(conv, true),
             ChatAct::Unhide => self.hide_chat(conv, false),
-            ChatAct::Sections => {}
+            ChatAct::Show(id) => {
+                self.focus = Focus::Messages;
+                self.jump_to = Some((conv.to_string(), id, 0));
+                self.try_jump();
+                return;
+            }
+            ChatAct::Unpin(id) => self.set_pin(conv.to_string(), id, false),
+            ChatAct::Sections | ChatAct::SeeAll => {}
         }
         self.select_id(keep.as_deref());
     }
@@ -280,7 +350,7 @@ impl App {
     /// The menu over everything, at its corner (kept on screen).
     pub(super) fn draw_chat_menu(&mut self, f: &mut Frame) {
         let Some(m) = &self.chat_menu else { return };
-        let items = self.chat_menu_entries(&m.conv, m.sub);
+        let items = self.chat_menu_entries(&m.conv, &m.mode);
         if items.is_empty() {
             self.chat_menu = None;
             return;
