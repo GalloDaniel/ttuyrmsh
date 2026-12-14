@@ -48,6 +48,11 @@ screen lives in memory.
 
 ## Open questions
 
+- **A message blocked by policy (the user, when one shows up).** None of
+  the 304,764 cached messages has a policy/DLP property, so its shape is
+  unknown. If one comes, `ttuyrmsh inventory` lists its fields (no
+  content) and the bubble can say "blocked by policy" instead of showing
+  it as a normal message.
 - **Your status, for real (the user).** Setting the status and the status
   message sends what Teams web's code sends (`PUT v1/me/forceavailability/`
   with `{availability}`, `PUT v1/me/publishnote` with `{message}`, on
@@ -195,6 +200,11 @@ to be confirmed with `inventory`):
      lines, policy blocks, received mentions. Done: activity lines (members,
      topic, picture, pins, apps), calls started/ended/missed, recordings
      (clickable) and transcripts; bot cards as text with their links.
+     Importance (❗ IMPORTANT, ❗❗ URGENT on the bubble) and received
+     mentions (`@` on the chat's row, a desktop notification even when
+     muted) were done with the inventory. Policy blocks: none in the
+     304,764 cached messages (no `policy`/`violation`/`dlp` property), so
+     their shape is unknown and nothing is drawn for them (Open questions).
    - Call history: the `48:calllogs` system conversation (hidden today as
      `ConversationKind::System`) plus `Event/Call` messages. Done: 📞 Calls
      under ⏰ Reminders lists the last 100 (each a `call-log` property:
