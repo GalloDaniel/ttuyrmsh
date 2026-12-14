@@ -36,6 +36,11 @@ impl Names {
         self.map.get(mri).map(String::as_str)
     }
 
+    /// Every (MRI, name) known.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.map.iter().map(|(k, v)| (k.as_str(), v.as_str()))
+    }
+
     pub fn insert(&mut self, mri: String, name: String) {
         if !name.is_empty() {
             self.map.insert(mri, name);

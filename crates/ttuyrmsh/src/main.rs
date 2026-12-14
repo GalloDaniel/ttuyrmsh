@@ -414,7 +414,7 @@ async fn edit(http: &Client, chat: &str, message: &str, text: &str) -> Result<()
     }
     let s = load(http).await?;
     let id = resolve_chat(chat)?;
-    client_for(http, &s).edit(&id, message, &html::from_markdown(text), &s.display_name).await?;
+    client_for(http, &s).edit(&id, message, &html::from_markdown(text), &s.display_name, "[]").await?;
     println!("edited");
     Ok(())
 }

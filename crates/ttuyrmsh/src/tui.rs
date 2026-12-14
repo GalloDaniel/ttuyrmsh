@@ -183,6 +183,13 @@ struct App {
     attachments: Vec<std::path::PathBuf>,
     /// the message box shows the Preview tab (Ctrl+P)
     preview: bool,
+    /// people picked with @ for the draft (sent as mentions while their
+    /// "@Name" is still in the text)
+    mentions: Vec<html::Mention>,
+    /// the suggestion picked among those for the @ being typed
+    mention_sel: usize,
+    /// where the @ is whose suggestions Esc closed
+    mention_closed: Option<usize>,
     /// one of your messages being edited in the input box
     editing: Option<Message>,
     /// a message's versions, open under it: (message key, entries)
@@ -446,6 +453,9 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         reply_to: None,
         attachments: Vec::new(),
         preview: false,
+        mentions: Vec::new(),
+        mention_sel: 0,
+        mention_closed: None,
         editing: None,
         history_open: None,
         picker: None,
@@ -794,7 +804,7 @@ impl App {
         if text.is_empty() && self.attachments.is_empty() {
             return;
         }
-        let html = self.draft_html(&text);
+        let (html, mentions) = html::with_mentions(&self.draft_html(&text), &self.mentions);
         // shown as image boxes until the server copy comes back
         let echo_html = self.with_image_boxes(&html);
         self.reply_to = None;
@@ -828,7 +838,8 @@ impl App {
                     let s = b.session.lock().await.clone();
                     html.push_str(&ttuyrmsh_core::upload::image(&b.http, &s, &conv, &file, bytes).await?);
                 }
-                client.send_html(&conv, &html, &name, &cmid).await.map(drop)
+                let props = json!({ "importance": "", "subject": "", "mentions": mentions });
+                client.send_with_properties(&conv, &html, &name, &cmid, props).await.map(drop)
             }
             .await;
             b.wake.notify_one();
@@ -840,7 +851,7 @@ impl App {
     /// shown at once, put back if the server says no.
     fn send_edit(&mut self, conv: String, old: Message, text: &str) {
         let original = old.content.clone().unwrap_or_default();
-        let body = html::from_markdown(text);
+        let (body, mentions) = html::with_mentions(&html::from_markdown(text), &self.mentions);
         let html = match html::reply_block(&original) {
             Some(quote) => format!("{quote}{body}"),
             None => body,
@@ -855,7 +866,7 @@ impl App {
         self.clear_input();
         let (b, tx, name) = (self.backend.clone(), self.tx.clone(), self.display_name.clone());
         tokio::spawn(async move {
-            let res = async { b.client().await?.edit(&conv, &id, &html, &name).await }.await;
+            let res = async { b.client().await?.edit(&conv, &id, &html, &name, &mentions).await }.await;
             b.wake.notify_one();
             if let Err(e) = res {
                 let _ = tx.send(Msg::ChangeFailed { conv, old: Box::new(old), error: format!("not edited: {e:#}") });
@@ -946,6 +957,8 @@ impl App {
     }
 
     fn clear_input(&mut self) {
+        self.mentions.clear();
+        self.mention_closed = None;
         self.input.clear();
         self.cursor = 0;
         self.scroll = 0;
@@ -968,6 +981,14 @@ impl App {
         self.input = md.text.chars().collect();
         self.cursor = self.input.len();
         self.reply_to = None;
+        // its mentions come back as @Name: keep them mentions
+        let text: String = self.input.iter().collect();
+        self.mentions = mentions_of(&m).into_iter().filter(|p| text.contains(&format!("@{}", p.name))).collect();
+        let mut lost = md.lost;
+        if self.mentions.len() == mentions_of(&m).len() {
+            lost.retain(|l| *l != "mentions");
+        }
+        let md = ttuyrmsh_core::tomd::Markdown { text: String::new(), lost };
         self.editing = Some(m);
         if !md.lost.is_empty() {
             self.status = format!("editing: {} will not survive this edit", md.lost.join(" and "));
@@ -1786,6 +1807,82 @@ impl App {
 
     /// Ctrl+B / Ctrl+E: wraps the word left of the cursor in `mark`
     /// (`**bold**`, `` `code` ``), or opens an empty pair when there is none.
+    /// The @ being typed before the cursor: (its index, what follows it).
+    /// Up to three words, so full names can be typed.
+    fn mention_query(&self) -> Option<(usize, String)> {
+        let mut i = self.cursor;
+        let mut spaces = 0;
+        while i > 0 {
+            let c = self.input[i - 1];
+            if c == '@' {
+                let at = i - 1;
+                let starts_word = at == 0 || self.input[at - 1].is_whitespace() || "([".contains(self.input[at - 1]);
+                let q: String = self.input[i..self.cursor].iter().collect();
+                return (starts_word && !q.is_empty() && !q.starts_with(' ') && self.mention_closed != Some(at)).then_some((at, q));
+            }
+            if c == '\n' || c == '`' {
+                return None;
+            }
+            if c == ' ' {
+                spaces += 1;
+                if spaces > 2 {
+                    return None;
+                }
+            }
+            i -= 1;
+        }
+        None
+    }
+
+    /// People for the @ being typed: this chat's members first, then
+    /// everyone else whose name is known; every typed word starts a word
+    /// of the name (accents and case ignored).
+    fn mention_matches(&self) -> Vec<html::Mention> {
+        let Some((_, q)) = self.mention_query() else { return Vec::new() };
+        let words: Vec<String> = fold(&q).split_whitespace().map(str::to_string).collect();
+        let fits = |name: &str| {
+            let name_words: Vec<String> = fold(name).split_whitespace().map(str::to_string).collect();
+            words.iter().all(|w| name_words.iter().any(|n| n.starts_with(w.as_str())))
+        };
+        let open = self.open.as_deref().unwrap_or("");
+        let mut members: Vec<String> = self.info.get(open).map(|i| i.thread.members.clone()).unwrap_or_default();
+        members.extend(self.conv(open).and_then(|c| c.other_member(&self.me)));
+        let mut out: Vec<html::Mention> = Vec::new();
+        let mut add = |mri: &str, name: &str| {
+            if mri != self.me && !name.is_empty() && fits(name) && !out.iter().any(|m| m.mri == mri) {
+                out.push(html::Mention { name: name.to_string(), mri: mri.to_string() });
+            }
+        };
+        for m in &members {
+            if let Some(n) = self.names.get(m) {
+                add(m, n);
+            }
+        }
+        let mut others: Vec<(&str, &str)> = self.names.iter().filter(|(m, _)| m.starts_with("8:orgid:")).collect();
+        others.sort_by_key(|(_, n)| fold(n));
+        for (m, n) in others {
+            add(m, n);
+        }
+        out.truncate(6);
+        out
+    }
+
+    /// Enter on a suggestion: "@Name " in place of what was typed.
+    fn pick_mention(&mut self) {
+        let found = self.mention_matches();
+        let (Some((at, _)), false) = (self.mention_query(), found.is_empty()) else { return };
+        let p = found[self.mention_sel % found.len()].clone();
+        self.checkpoint(Edit::None);
+        let text: Vec<char> = format!("@{} ", p.name).chars().collect();
+        let n = text.len();
+        self.input.splice(at..self.cursor, text);
+        self.cursor = at + n;
+        self.mention_sel = 0;
+        if !self.mentions.contains(&p) {
+            self.mentions.push(p);
+        }
+    }
+
     /// A toolbar button or its key: Markdown into the draft, where the
     /// cursor is.
     fn tool(&mut self, t: Tool) {
@@ -1884,7 +1981,15 @@ impl App {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let alt = k.modifiers.contains(KeyModifiers::ALT);
         let shift = k.modifiers.contains(KeyModifiers::SHIFT);
+        let suggesting = !self.mention_matches().is_empty();
         match k.code {
+            KeyCode::Tab | KeyCode::Down if suggesting => self.mention_sel += 1,
+            KeyCode::BackTab | KeyCode::Up if suggesting => {
+                let n = self.mention_matches().len();
+                self.mention_sel = (self.mention_sel + n - 1) % n;
+            }
+            KeyCode::Enter if suggesting && !alt && !shift => self.pick_mention(),
+            KeyCode::Esc if suggesting => self.mention_closed = self.mention_query().map(|(at, _)| at),
             KeyCode::Esc if self.editing.is_some() => {
                 self.editing = None;
                 self.clear_input();
@@ -2697,6 +2802,22 @@ impl App {
     /// else icons only.
     fn draw_toolbar(&mut self, f: &mut Frame, area: Rect) {
         self.toolbar_hits.clear();
+        let found = self.mention_matches();
+        if !found.is_empty() {
+            let sel = self.mention_sel % found.len();
+            let mut spans = vec![Span::styled(" @ ", Style::new().fg(Color::Rgb(250, 180, 80)).add_modifier(Modifier::BOLD))];
+            for (i, p) in found.iter().enumerate() {
+                let st = if i == sel {
+                    Style::new().bg(Color::Rgb(70, 80, 120)).fg(Color::White).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::new().bg(Color::Rgb(36, 40, 48)).fg(Color::Rgb(190, 195, 210))
+                };
+                spans.push(Span::styled(format!(" {} ", p.name), st));
+                spans.push(Span::raw(" "));
+            }
+            f.render_widget(Paragraph::new(Line::from(spans)), area);
+            return;
+        }
         let full: usize = TOOLS.iter().map(|(_, i, n, _)| width_of(i) + width_of(n) + 4).sum();
         let named = full <= area.width as usize;
         let mut spans = Vec::new();
@@ -3013,6 +3134,7 @@ impl App {
                 }
                 Focus::List => "↑↓/jk move · Enter open · / filter · o meeting/web · r reload · z compact · q quit",
                 Focus::Filter => "type to filter · Enter open · Esc clear",
+                Focus::Input if !self.mention_matches().is_empty() => "@ mention · Tab/↑↓ pick · Enter insert · Esc close · keep typing to narrow",
                 Focus::Input if self.editing.is_some() => "Enter save the edit · Alt+Enter newline · Esc cancel the edit",
                 Focus::Input if self.reply_to.is_some() => "Enter send reply · Alt+Enter newline · Esc cancel reply",
                 Focus::Input => "Enter send · Alt+Enter newline · toolbar: Ctrl+B bold · Alt+I italic · Alt+S strike · Ctrl+E code · Alt+L/N/Q list/numbered/quote · Alt+K link · Alt+T table · Alt+V image · Ctrl+P preview · drop image files · Ctrl+Z/Y undo · ↑ messages · Esc chats",
@@ -3047,6 +3169,44 @@ impl App {
 
 fn width_of(s: &str) -> usize {
     unicode_width::UnicodeWidthStr::width(s)
+}
+
+/// Lowercase without the accents of Latin letters, for name search.
+fn fold(s: &str) -> String {
+    s.to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'á' | 'à' | 'â' | 'ã' | 'ä' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'í' | 'ì' | 'î' | 'ï' => 'i',
+            'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o',
+            'ú' | 'ù' | 'û' | 'ü' => 'u',
+            'ç' => 'c',
+            'ñ' => 'n',
+            c => c,
+        })
+        .collect()
+}
+
+/// The people a message mentions, as its mentions are (Teams may split a
+/// name into one mention per word: "@Ana @Souza" when edited, each kept).
+fn mentions_of(m: &Message) -> Vec<html::Mention> {
+    let raw = &m.properties["mentions"];
+    use serde_json::Value;
+    let list: Vec<Value> = match raw {
+        Value::String(t) => serde_json::from_str(t).unwrap_or_default(),
+        Value::Array(a) => a.clone(),
+        _ => Vec::new(),
+    };
+    let mut out: Vec<html::Mention> = Vec::new();
+    for x in list {
+        let (Some(mri), Some(name)) = (x["mri"].as_str(), x["displayName"].as_str()) else { continue };
+        let p = html::Mention { name: name.to_string(), mri: mri.to_string() };
+        if !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    out
 }
 
 /// Teams' presence colors; out of office is pink whatever else it says.

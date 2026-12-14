@@ -231,7 +231,10 @@ to be confirmed with `inventory`):
 7. **Sending mentions** (with autocomplete in the message box), including
    people who are not in the chat: Teams allows it as a reference ("talk
    to @Ana"), shown with a badge and without adding them; autocomplete
-   searches the whole organization. **New
+   searches the whole organization. Done for people already known
+   (this chat's members first, then every name the cache has); editing
+   keeps a message's mentions. Not yet: searching the whole
+   organization. **New
    chats and group management**: start a 1:1 or group chat (people
    search), rename a group, add and remove members, list members with
    their role, leave a group.

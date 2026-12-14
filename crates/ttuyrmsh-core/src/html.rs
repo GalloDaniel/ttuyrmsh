@@ -701,6 +701,57 @@ pub fn from_plain(text: &str) -> String {
 }
 
 /// A reply: Teams' quote block pointing at the original, then the text.
+/// Someone mentioned in a message being written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mention {
+    pub name: String,
+    pub mri: String,
+}
+
+/// Turns the first "@Name" of each mention in sent HTML (outside tags and
+/// code) into a Teams mention, and gives the `mentions` property (a JSON
+/// string, as Teams sends it). Mentions whose text is gone are left out.
+pub fn with_mentions(html: &str, people: &[Mention]) -> (String, String) {
+    let mut out = html.to_string();
+    let mut list = Vec::new();
+    for p in people {
+        let needle = format!("@{}", escape(&p.name));
+        let Some(at) = find_in_text(&out, &needle) else { continue };
+        let id = list.len();
+        let span = format!(
+            r#"<span itemscope="" itemtype="http://schema.skype.com/Mention" itemid="{id}">{}</span>"#,
+            escape(&p.name)
+        );
+        out.replace_range(at..at + needle.len(), &span);
+        list.push(serde_json::json!({
+            "@type": "http://schema.skype.com/Mention",
+            "itemid": id.to_string(),
+            "mri": p.mri,
+            "mentionType": "person",
+            "displayName": p.name,
+        }));
+    }
+    (out, serde_json::Value::Array(list).to_string())
+}
+
+/// Where `needle` first sits in text: not inside a tag, not in code, not
+/// already in a mention, and not followed by more of a word.
+fn find_in_text(html: &str, needle: &str) -> Option<usize> {
+    let mut from = 0;
+    while let Some(i) = html[from..].find(needle).map(|i| i + from) {
+        from = i + needle.len();
+        let before = &html[..i];
+        let in_tag = before.rfind('<') > before.rfind('>');
+        let open = |t: &str| before.matches(&format!("<{t}")).count() > before.matches(&format!("</{t}")).count();
+        let in_mention = before.rfind("schema.skype.com/Mention").is_some_and(|m| before[m..].find("</span>").is_none());
+        let word_goes_on = html[from..].chars().next().is_some_and(|c| c.is_alphanumeric());
+        if !in_tag && !open("code") && !in_mention && !word_goes_on {
+            return Some(i);
+        }
+    }
+    None
+}
+
 pub fn reply_html(
     message_id: &str,
     sender_mri: &str,
@@ -895,6 +946,24 @@ mod tests {
             .collect();
         assert_eq!(plain, ["Name|Qty", "apple |3"]);
         assert_eq!(to_plain(html).lines().next(), Some("Name │ Qty"));
+    }
+
+    #[test]
+    fn sends_mentions() {
+        let ana = Mention { name: "Ana Souza".into(), mri: "8:orgid:a".into() };
+        let bo = Mention { name: "Bo".into(), mri: "8:orgid:b".into() };
+        let gone = Mention { name: "Cy".into(), mri: "8:orgid:c".into() };
+        let html = from_markdown("oi @Ana Souza e @Bo, `@Bo` @Bob");
+        let (h, m) = with_mentions(&html, &[ana, bo, gone]);
+        assert_eq!(
+            h,
+            r#"<p>oi <span itemscope="" itemtype="http://schema.skype.com/Mention" itemid="0">Ana Souza</span> e <span itemscope="" itemtype="http://schema.skype.com/Mention" itemid="1">Bo</span>, <code>@Bo</code> @Bob</p>"#
+        );
+        let m: serde_json::Value = serde_json::from_str(&m).unwrap();
+        assert_eq!(m[1]["mri"], "8:orgid:b");
+        assert_eq!(m[1]["itemid"], "1");
+        assert_eq!(m.as_array().unwrap().len(), 2);
+        assert_eq!(to_plain(&h), "oi @Ana Souza e @Bo, @Bo @Bob");
     }
 
     #[test]

@@ -706,14 +706,15 @@ impl ChatClient {
     /// Sends an HTML message. `client_message_id` (see `new_client_message_id`)
     /// comes back on the server copy, which lets a UI match its local echo.
     /// Replaces the text of one of your messages (Teams shows "edited").
-    pub async fn edit(&self, conv_id: &str, message_id: &str, html: &str, display_name: &str) -> Result<()> {
+    /// `mentions`: the `mentions` property (see `html::with_mentions`).
+    pub async fn edit(&self, conv_id: &str, message_id: &str, html: &str, display_name: &str, mentions: &str) -> Result<()> {
         let body = json!({
             "content": html,
             "messagetype": "RichText/Html",
             "contenttype": "text",
             "amsreferences": crate::upload::references(html),
             "imdisplayname": display_name,
-            "properties": { "importance": "", "subject": "" },
+            "properties": { "importance": "", "subject": "", "mentions": mentions },
         });
         let path = format!("/v1/users/ME/conversations/{}/messages/{}", encode(conv_id), encode(message_id));
         let resp = self.req(reqwest::Method::PUT, &path).json(&body).send().await?;
