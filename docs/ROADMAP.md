@@ -501,7 +501,12 @@ to be confirmed with `inventory`):
         department, company, guest, email (fetchShortProfile and presence).
         Enter opens your chat with them, `y` copies the address. Teams' card
         also has phone, office and local time, which this profile lacks
-  - [ ] "Shared" tab: files and links of the chat, from the cache
+  - [x] "Shared" tab: files and links of the chat, from the cache (the
+        header's 📎 or `Alt+O`, over the conversation): newest first, one per
+        address, as far back as the history was fetched (up to 500 items
+        from 20,000 messages); Enter opens, `d` downloads, `g` goes to the
+        message, `y` copies. Teams' tab also lists files the service knows
+        beyond the fetched history; this one does not ask it
   - [ ] your status and status message
 - **Inline image previews**, measured before deciding. Try
   `ratatui-image` with each protocol it picks (sixel, kitty graphics,

@@ -22,6 +22,7 @@ use crate::{diff, picker};
 mod chatfilter;
 mod chatmenu;
 mod profilecard;
+mod shared;
 mod msgbox;
 mod reminders;
 use msgbox::{Popup, Tool};
@@ -123,6 +124,8 @@ enum Msg {
     Presences(HashMap<String, Presence>),
     /// someone's card: their profile and presence
     Card(String, Option<ShortProfile>, Option<Presence>),
+    /// a chat's files and links, from the cache
+    Shared(String, Vec<shared::SharedItem>),
     /// an image from the clipboard, saved to a private file
     Attach(Result<std::path::PathBuf>),
     /// files from the file chooser (`None`: cancelled): (path, is an image)
@@ -486,6 +489,10 @@ struct App {
     card: Option<profilecard::Card>,
     /// what the cards know, by MRI
     cards: HashMap<String, profilecard::CardData>,
+    /// the open chat's Shared tab (files and links)
+    shared: Option<shared::Shared>,
+    /// the header's 📎 (Shared)
+    shared_button: Option<Rect>,
     /// the chips on screen: (x0, x1, filter)
     chat_chips: Vec<(u16, u16, chatfilter::ChatFilter)>,
     chat_area: Rect,
@@ -749,6 +756,8 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         more_button: None,
         card: None,
         cards: HashMap::new(),
+        shared: None,
+        shared_button: None,
         chat_chips: Vec::new(),
         chat_area: Rect::default(),
         input_area: Rect::default(),
@@ -1801,6 +1810,9 @@ impl App {
         }
         // read, and a "Mark as unread" gone, as in Teams
         self.mark_chat_read(&id);
+        if self.shared.as_ref().is_some_and(|s| !s.is_of(&id)) {
+            self.shared = None;
+        }
         if let Some(cache) = self.backend.cache.clone() {
             // memory holds the open conversation only; the rest is on disk
             self.history.retain(|k, _| *k == id);
@@ -2131,6 +2143,7 @@ impl App {
                 // the query moved on while this one was asked
                 self.search_people();
             }
+            Msg::Shared(conv, items) => self.shared_loaded(conv, items),
             Msg::Card(mri, profile, presence) => {
                 self.cards.insert(mri, Some((profile, presence)));
             }
@@ -2372,6 +2385,9 @@ impl App {
         if self.card.is_some() {
             return self.key_card(k);
         }
+        if self.shared.is_some() && !ctrl {
+            return self.key_shared(k);
+        }
         let alt = k.modifiers.contains(KeyModifiers::ALT);
         // Teams web's Ctrl+Alt+G: go to a chat by name, from anywhere
         if ctrl && alt && matches!(k.code, KeyCode::Char('g' | 'G')) && self.forwarding.is_none() {
@@ -2379,6 +2395,10 @@ impl App {
             self.filter.clear();
             self.list_state.select(Some(0));
             return;
+        }
+        // Alt+O: the open chat's files and links
+        if alt && matches!(k.code, KeyCode::Char('o' | 'O')) {
+            return self.open_shared();
         }
         // Alt+P: every pinned message of the open chat
         if alt && matches!(k.code, KeyCode::Char('p' | 'P')) && self.open.as_deref().is_some_and(|c| !is_panel(c)) {
@@ -3412,6 +3432,9 @@ impl App {
         let (x, y) = (m.column, m.row);
         let inside = |r: Rect| r.contains(ratatui::layout::Position { x, y });
         match m.kind {
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown if self.shared.is_some() && inside(self.chat_area) => {
+                self.scroll_shared(m.kind == MouseEventKind::ScrollUp);
+            }
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
                 let up = m.kind == MouseEventKind::ScrollUp;
                 if inside(self.list_area) {
@@ -3430,6 +3453,9 @@ impl App {
             }
             MouseEventKind::Down(MouseButton::Left | MouseButton::Right) if self.card.is_some() => {
                 self.click_card(x, y);
+            }
+            MouseEventKind::Down(MouseButton::Left) if self.shared.is_some() && !inside(self.list_area) => {
+                self.click_shared(x, y);
             }
             MouseEventKind::Down(MouseButton::Left) => {
                 self.status.clear();
@@ -3463,6 +3489,9 @@ impl App {
                 }
                 if self.search_button.is_some_and(inside) {
                     return self.open_search();
+                }
+                if self.shared_button.is_some_and(inside) {
+                    return self.open_shared();
                 }
                 if let (Some(b), Some(id)) = (self.more_button.filter(|b| inside(*b)), self.open.clone()) {
                     return self.open_chat_menu(id, b.x.saturating_sub(16), b.bottom());
@@ -3891,8 +3920,10 @@ impl App {
         self.jump_button = None;
         self.search_button = None;
         self.more_button = None;
+        self.shared_button = None;
         self.draw_list(f, left);
         self.draw_chat(f, right);
+        self.draw_shared(f);
         self.draw_status(f, status);
         self.draw_text_selection(f.buffer_mut());
         self.draw_chat_menu(f);
@@ -4142,8 +4173,8 @@ impl App {
         }
         self.search_button = None;
         if let Some(c) = &conv {
-            // room on the right for ⋯ and 🔍, as Teams' header has them
-            let (lines, buttons) = self.header_lines(c, &title, head.width.saturating_sub(9) as usize);
+            // room on the right for 📎, ⋯ and 🔍, as Teams' header has them
+            let (lines, buttons) = self.header_lines(c, &title, head.width.saturating_sub(14) as usize);
             f.render_widget(Paragraph::new(lines), head);
             if head.width > 24 {
                 let at = Rect::new(head.right() - 4, head.y, 4, 1);
@@ -4152,6 +4183,9 @@ impl App {
                 let at = Rect::new(head.right() - 8, head.y, 3, 1);
                 f.render_widget(Paragraph::new(" ⋯ ").style(Style::new().bg(bubbles::BUTTON_BG)), at);
                 self.more_button = Some(at);
+                let at = Rect::new(head.right() - 13, head.y, 4, 1);
+                f.render_widget(Paragraph::new(" 📎 ").style(Style::new().bg(if self.shared.is_some() { Color::Rgb(70, 66, 130) } else { bubbles::BUTTON_BG })), at);
+                self.shared_button = Some(at);
             }
             let at = |(x0, x1): (usize, usize)| Rect::new(head.x + x0 as u16, head.y, (x1 - x0) as u16, 1);
             self.people_button = buttons.people.map(at);
@@ -4799,7 +4833,7 @@ impl App {
                 }
                 Focus::Messages if self.picker.is_some() => "type to search · ←↑↓→ pick · Enter react · Backspace · Esc close",
                 Focus::Messages if self.picking.is_some() => "FORWARD SEVERAL · ↑↓ move · Space pick · Enter choose the chat · Esc cancel",
-                Focus::Messages => "↑↓ select · Enter/r reply · e edit · m or ⋯ more · f forward (F several) · c copy link · y copy text · s save · u unread · d delete · 1-4 or + react · w who reacted (or right-click a reaction) · p pin · Alt+P all pinned · a author's card (or click the name) · h history · Esc back",
+                Focus::Messages => "↑↓ select · Enter/r reply · e edit · m or ⋯ more · f forward (F several) · c copy link · y copy text · s save · u unread · d delete · 1-4 or + react · w who reacted (or right-click a reaction) · p pin · Alt+P all pinned · Alt+O files and links · a author's card (or click the name) · h history · Esc back",
             };
             (hints.to_string(), Style::new().fg(Color::DarkGray))
         };
