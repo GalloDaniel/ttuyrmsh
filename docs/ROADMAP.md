@@ -196,7 +196,12 @@ to be confirmed with `inventory`):
      topic, picture, pins, apps), calls started/ended/missed, recordings
      (clickable) and transcripts; bot cards as text with their links.
    - Call history: the `48:calllogs` system conversation (hidden today as
-     `ConversationKind::System`) plus `Event/Call` messages.
+     `ConversationKind::System`) plus `Event/Call` messages. Done: 📞 Calls
+     under ⏰ Reminders lists the last 100 (each a `call-log` property:
+     direction, state, two-party or group, start, connect and end): missed
+     in red, duration or "no answer", Enter opens the chat with them (or
+     the group's). The calls inside a chat were already its `Event/Call`
+     lines. Left out: calling back (calls are out for now).
    - **Tables drawn as tables.** Today each row is a line with cells split
      by `│`, so columns do not line up. Compute column widths, draw
      borders, fit the bubble width (wrap or cut cells that do not fit).

@@ -5,6 +5,7 @@ pub mod auth;
 pub mod backfill;
 pub mod browser;
 pub mod cache;
+pub mod calls;
 pub mod chatsvc;
 pub mod draft;
 pub mod html;

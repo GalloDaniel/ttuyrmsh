@@ -25,6 +25,7 @@ mod profilecard;
 mod shared;
 mod msgbox;
 mod reminders;
+mod calls;
 use msgbox::{Popup, Tool};
 use ttuyrmsh_core::profiles::Names;
 use ttuyrmsh_core::reqwest::Client;
@@ -80,7 +81,7 @@ struct HeaderButtons {
 
 /// Saved or Reminders: panels, not chats (nothing to send, no header).
 fn is_panel(id: &str) -> bool {
-    id == SAVED_ID || id == REMINDERS_ID
+    id == SAVED_ID || id == REMINDERS_ID || id == calls::CALLS_ID
 }
 
 struct Backend {
@@ -132,6 +133,7 @@ enum Msg {
     Chosen(Result<Option<Vec<(std::path::PathBuf, bool)>>>),
     Saved(Result<(Vec<SavedRef>, HashMap<String, Message>)>),
     Reminders(Result<Vec<ReminderRef>>),
+    Calls(Result<Vec<ttuyrmsh_core::calls::CallLog>>),
     /// read the reminders again (after a change)
     ReloadReminders,
     Synced(Result<Vec<Event>>),
@@ -198,6 +200,8 @@ struct Draft {
 enum ListRow {
     Saved,
     Reminders,
+    /// 📞 Calls
+    Calls,
     /// a section header (index into `App::sections()`)
     Header(usize),
     /// a chat (index into `App::convs`)
@@ -425,6 +429,8 @@ struct App {
     saved_pending: HashMap<String, (bool, Option<SavedRef>, std::time::Instant)>,
     /// Teams' reminders, the panel's filter, selection, and screen spots
     reminders: Vec<ReminderRef>,
+    /// 📞 Calls
+    calls: calls::CallsPanel,
     reminders_loading: bool,
     reminders_filter: Option<reminders::RemFilter>,
     reminders_sel: usize,
@@ -785,6 +791,7 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         saved_pending: HashMap::new(),
         saved_reload: false,
         reminders: Vec::new(),
+        calls: Default::default(),
         reminders_loading: false,
         reminders_filter: None,
         reminders_sel: 0,
@@ -1652,6 +1659,7 @@ impl App {
         if self.forwarding.is_none() && self.filter.is_empty() && self.chat_filter.is_none() {
             rows.push(ListRow::Saved);
             rows.push(ListRow::Reminders);
+            rows.push(ListRow::Calls);
         }
         if flat {
             let f = self.filter.to_lowercase();
@@ -1688,6 +1696,7 @@ impl App {
             ListRow::Conv(i) => Some(self.convs[i].id.clone()),
             ListRow::Saved => Some(SAVED_ID.to_string()),
             ListRow::Reminders => Some(REMINDERS_ID.to_string()),
+            ListRow::Calls => Some(calls::CALLS_ID.to_string()),
             ListRow::Header(_) => None,
         }
     }
@@ -1707,6 +1716,7 @@ impl App {
                 ListRow::Conv(i) => self.convs[*i].id == id,
                 ListRow::Saved => id == SAVED_ID,
                 ListRow::Reminders => id == REMINDERS_ID,
+                ListRow::Calls => id == calls::CALLS_ID,
                 ListRow::Header(_) => false,
             })
         });
@@ -1755,6 +1765,7 @@ impl App {
             }
             Some(ListRow::Saved) => self.open_saved(),
             Some(ListRow::Reminders) => self.open_reminders(),
+            Some(ListRow::Calls) => self.open_calls(),
             Some(ListRow::Conv(i)) => {
                 let id = self.convs[i].id.clone();
                 self.open_conv(&id);
@@ -2155,6 +2166,7 @@ impl App {
             }
             Msg::ReloadSaved => self.load_saved(),
             Msg::Reminders(res) => self.on_reminders(res),
+            Msg::Calls(res) => self.calls_loaded(res),
             Msg::ReloadReminders => self.load_reminders(),
             Msg::Saved(res) => {
                 self.saved_loading = false;
@@ -2458,6 +2470,7 @@ impl App {
             ListRow::Conv(i) => open.as_deref() == Some(self.convs[*i].id.as_str()),
             ListRow::Saved => open.as_deref() == Some(SAVED_ID),
             ListRow::Reminders => open.as_deref() == Some(REMINDERS_ID),
+            ListRow::Calls => open.as_deref() == Some(calls::CALLS_ID),
             ListRow::Header(_) => false,
         };
         let start = rows.iter().position(at).map(|p| p as isize).or(self.list_state.selected().map(|s| s as isize - delta));
@@ -3351,6 +3364,9 @@ impl App {
         if self.open.as_deref() == Some(REMINDERS_ID) {
             return self.key_reminders(k);
         }
+        if self.open.as_deref() == Some(calls::CALLS_ID) {
+            return self.key_calls(k);
+        }
         if self.picker.as_ref().is_some_and(|p| Some(&p.msg) == self.selected_msg.as_ref()) {
             return self.key_picker(k);
         }
@@ -3446,6 +3462,8 @@ impl App {
                     self.move_selection(if up { -3 } else { 3 });
                 } else if inside(self.chat_area) && self.open.as_deref() == Some(REMINDERS_ID) {
                     self.scroll_reminders(up);
+                } else if inside(self.chat_area) && self.open.as_deref() == Some(calls::CALLS_ID) {
+                    self.scroll_calls(up);
                 } else if inside(self.chat_area) && self.open.as_deref() == Some(SAVED_ID) {
                     let last = self.saved.len().saturating_sub(1);
                     self.saved_sel = if up { self.saved_sel.saturating_sub(1) } else { (self.saved_sel + 1).min(last) };
@@ -3516,6 +3534,8 @@ impl App {
                     self.open_in_browser();
                 } else if self.open.as_deref() == Some(REMINDERS_ID) && inside(self.chat_area) {
                     self.click_reminders(x, y);
+                } else if self.open.as_deref() == Some(calls::CALLS_ID) && inside(self.chat_area) {
+                    self.click_calls(y);
                 } else if self.open.as_deref() == Some(SAVED_ID) && inside(self.chat_area) {
                     if let Some(&(_, _, n)) = self.saved_hits.iter().find(|(y0, y1, _)| (*y0..=*y1).contains(&y)) {
                         self.saved_sel = n;
@@ -4047,6 +4067,9 @@ impl App {
                             Span::styled(format!("{count:>w$}", w = inner.saturating_sub(14)), dim),
                         ]));
                     }
+                    ListRow::Calls => {
+                        return ListItem::new(Line::from(vec![Span::raw("  "), Span::styled("📞 Calls", Style::new().fg(bubbles::SAVED_FG))]));
+                    }
                     ListRow::Header(n) => {
                         let Some(sec) = sections.get(n) else { return ListItem::new("") };
                         let open = !self.collapsed.contains(&sec.id);
@@ -4160,6 +4183,9 @@ impl App {
         }
         if id == REMINDERS_ID {
             return self.draw_reminders(f, area);
+        }
+        if id == calls::CALLS_ID {
+            return self.draw_calls(f, area);
         }
 
         let boxed = self.box_layout(area.width);
@@ -4847,6 +4873,7 @@ impl App {
                 Focus::Messages if self.open.as_deref() == Some(REMINDERS_ID) => {
                     "↑↓ pick · Enter go to the message · x done · d remove · m or ⋯ menu · 1-5 move · f filter · Esc chats"
                 }
+                Focus::Messages if self.open.as_deref() == Some(calls::CALLS_ID) => App::HINT,
                 Focus::Messages if self.open.as_deref() == Some(SAVED_ID) => {
                     "↑↓ pick · Enter go to the message · s un-save · y copy · r refresh · Esc chats"
                 }
