@@ -711,7 +711,7 @@ impl ChatClient {
             "content": html,
             "messagetype": "RichText/Html",
             "contenttype": "text",
-            "amsreferences": [],
+            "amsreferences": crate::upload::references(html),
             "imdisplayname": display_name,
             "properties": { "importance": "", "subject": "" },
         });
@@ -764,7 +764,7 @@ impl ChatClient {
             "content": html,
             "messagetype": "RichText/Html",
             "contenttype": "text",
-            "amsreferences": [],
+            "amsreferences": crate::upload::references(html),
             "clientmessageid": client_message_id,
             "imdisplayname": display_name,
             "properties": properties,

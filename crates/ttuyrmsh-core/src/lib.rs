@@ -14,6 +14,7 @@ pub mod session;
 pub mod sync;
 pub mod tomd;
 pub mod teams;
+pub mod upload;
 
 /// Re-exported so front-ends use the same HTTP client type.
 pub use reqwest;

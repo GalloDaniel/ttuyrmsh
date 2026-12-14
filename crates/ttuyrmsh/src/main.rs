@@ -110,7 +110,10 @@ enum Cmd {
     /// Send a text message to a chat (prints the new message's id)
     Send {
         chat: String,
-        #[arg(required = true, trailing_var_arg = true)]
+        /// Attach an image (PNG, JPEG, GIF, WebP); repeat for more
+        #[arg(long = "file", short = 'f')]
+        files: Vec<std::path::PathBuf>,
+        #[arg(trailing_var_arg = true)]
         text: Vec<String>,
     },
     /// Replace the text of one of your messages (id from `send` or `read`)
@@ -153,7 +156,7 @@ async fn main() -> Result<()> {
             notify,
         } => watch(&http, interval, since_minutes, notify).await,
         Cmd::Open { chat } => open(&http, &chat).await,
-        Cmd::Send { chat, text } => send(&http, &chat, &text.join(" ")).await,
+        Cmd::Send { chat, files, text } => send(&http, &chat, &text.join(" "), &files).await,
         Cmd::Edit { chat, message, text } => edit(&http, &chat, &message, &text.join(" ")).await,
         Cmd::Delete { chat, message } => delete(&http, &chat, &message).await,
         Cmd::Backfill => backfill(&http).await,
@@ -384,16 +387,20 @@ async fn read(http: &Client, chat: &str, limit: u32) -> Result<()> {
     Ok(())
 }
 
-async fn send(http: &Client, chat: &str, text: &str) -> Result<()> {
-    if text.trim().is_empty() {
+async fn send(http: &Client, chat: &str, text: &str, files: &[std::path::PathBuf]) -> Result<()> {
+    if text.trim().is_empty() && files.is_empty() {
         bail!("empty message");
     }
     let s = load(http).await?;
     let id = resolve_chat(chat)?;
+    let mut body = if text.trim().is_empty() { String::new() } else { html::from_markdown(text) };
+    for f in files {
+        let bytes = std::fs::read(f).with_context(|| format!("reading {}", f.display()))?;
+        let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "image".into());
+        body.push_str(&ttuyrmsh_core::upload::image(http, &s, &id, &name, bytes).await?);
+    }
     let client = client_for(http, &s);
-    let sent = client
-        .send_html(&id, &html::from_markdown(text), &s.display_name, &new_client_message_id())
-        .await?;
+    let sent = client.send_html(&id, &body, &s.display_name, &new_client_message_id()).await?;
     match sent {
         Some(mid) => println!("sent (message {mid})"),
         None => println!("sent"),

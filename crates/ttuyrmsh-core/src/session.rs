@@ -30,6 +30,9 @@ pub struct Session {
     pub access_expires_at: i64,
     #[serde(default)]
     pub middle_tier: Option<String>,
+    /// Teams' media service, where pasted images go
+    #[serde(default)]
+    pub ams: Option<String>,
     /// access tokens for other Teams services, by resource (memory only)
     #[serde(skip)]
     pub other_tokens: std::collections::HashMap<String, (String, i64)>,
@@ -119,6 +122,7 @@ impl Session {
             chat_service: st.chat_service,
             region: st.region,
             middle_tier: st.middle_tier,
+            ams: st.ams,
             me,
             display_name,
             access_expires_at: now() + tokens.expires_in as i64,
@@ -201,6 +205,7 @@ impl Session {
             self.chat_service = st.chat_service;
             self.region = st.region;
             self.middle_tier = st.middle_tier;
+            self.ams = st.ams;
         }
         self.save()?;
         Ok(true)
