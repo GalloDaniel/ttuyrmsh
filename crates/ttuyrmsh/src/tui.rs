@@ -1665,7 +1665,30 @@ impl App {
     /// Opens a link from a message. Teams and SharePoint/OneDrive links go
     /// to the ttuyrmsh browser window, which is signed in (a default browser may loop on Teams'
     /// sign-in); anything else to the default browser.
+    /// Opens your 1:1 chat with `mri` (made by its first message when new);
+    /// yourself: your notes.
+    fn chat_with(&mut self, mri: String) {
+        let id = if mri == self.me { ttuyrmsh_core::chatsvc::NOTES_ID.to_string() } else { ttuyrmsh_core::chatsvc::one_on_one_id(&self.me, &mri) };
+        if self.conv(&id).is_none() {
+            self.fresh.insert(id.clone(), Fresh { members: None, creating: false, title: String::new() });
+            if let Some(c) = self.fresh_conv(&id) {
+                self.convs.push(c);
+            }
+            self.sort_convs();
+        }
+        self.filter.clear();
+        self.select_id(Some(&id));
+        self.open_conv(&id);
+    }
+
     fn open_link(&mut self, url: String) {
+        if let Some(mri) = url.strip_prefix(bubbles::PERSON_LINK) {
+            return self.chat_with(mri.to_string());
+        }
+        if url.is_empty() {
+            // a mention the message does not say who it is
+            return;
+        }
         let lower = url.to_ascii_lowercase();
         let host = url::Url::parse(&lower).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
         let teams = lower.starts_with("https://")
@@ -2548,17 +2571,8 @@ impl App {
             }
             Some(MemberRow::Person(m)) => {
                 // Enter on someone: your chat with them
-                let id = ttuyrmsh_core::chatsvc::one_on_one_id(&self.me, &m);
                 self.members = None;
-                if self.conv(&id).is_none() {
-                    self.fresh.insert(id.clone(), Fresh { members: None, creating: false, title: String::new() });
-                    if let Some(c) = self.fresh_conv(&id) {
-                        self.convs.push(c);
-                    }
-                    self.sort_convs();
-                }
-                self.select_id(Some(&id));
-                self.open_conv(&id);
+                self.chat_with(m);
             }
             Some(MemberRow::Leave) if confirmed => {
                 self.members = None;

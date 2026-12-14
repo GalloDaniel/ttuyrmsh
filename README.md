@@ -56,7 +56,8 @@ ttuyrmsh logout
 
 ### Mouse
 
-Click a chat to open it, a link to open it, a message to select it, and the actions under the
+Click a chat to open it, a link to open it, a mention or contact card to open your chat with
+that person, a message to select it, and the actions under the
 selected message (reactions, reply or edit, ⋯ more) or a reaction chip to
 toggle it. The wheel scrolls the list and the conversation. Dragging in the
 conversation selects text there only (not the chat list beside it) and

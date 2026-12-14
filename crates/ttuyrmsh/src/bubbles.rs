@@ -42,6 +42,28 @@ pub struct Opts<'a> {
     pub pinned: &'a [String],
 }
 
+/// A link to a person (`person:<mri>`): a click opens your chat with them.
+pub const PERSON_LINK: &str = "person:";
+
+/// (itemid, mri) of each mention in a message's `mentions` property.
+fn mention_mris(m: &Message) -> Vec<(String, String)> {
+    let list: Vec<serde_json::Value> = match &m.properties["mentions"] {
+        serde_json::Value::String(t) => serde_json::from_str(t).unwrap_or_default(),
+        serde_json::Value::Array(a) => a.clone(),
+        _ => Vec::new(),
+    };
+    list.iter()
+        .filter_map(|x| {
+            let item = match &x["itemid"] {
+                serde_json::Value::String(s) => s.clone(),
+                serde_json::Value::Number(n) => n.to_string(),
+                _ => return None,
+            };
+            Some((item, x["mri"].as_str()?.to_string()))
+        })
+        .collect()
+}
+
 /// Stable identity of a message in the UI: the server id, or for local
 /// echoes the client message id.
 pub fn key(m: &Message) -> String {
@@ -173,8 +195,11 @@ fn reply_rows(q: &html::ReplyQuote, bg: Color, accent: Color, max_inner: usize) 
     }
     content.extend(text.into_iter().map(|l| (l, Style::new().fg(Color::Rgb(225, 225, 225)).bg(qbg))));
     let box_w = content.iter().map(|(t, _)| width_of(t)).max().unwrap_or(0).min(room) + 3;
-    content
-        .into_iter()
+    // half a row of the box's color above and below: padding, as the
+    // bubbles have
+    let edge = |block: &str| Row::new(vec![Span::styled(block.repeat(box_w), Style::new().fg(qbg).bg(bg))], box_w);
+    std::iter::once(edge("▄"))
+        .chain(content.into_iter()
         .map(|(t, style)| {
             let w = width_of(&t);
             Row::new(
@@ -186,7 +211,8 @@ fn reply_rows(q: &html::ReplyQuote, bg: Color, accent: Color, max_inner: usize) 
                 ],
                 box_w.max(w + 2),
             )
-        })
+        }))
+        .chain(std::iter::once(edge("▀")))
         .collect()
 }
 
@@ -332,7 +358,7 @@ fn cell_style(code: u32, base: Style, bg: Color) -> Style {
     if code & style::IMAGE != 0 {
         // a box like the reaction chips
         st = Style::new().bg(lift(bg)).fg(Color::Rgb(225, 225, 225));
-    } else if style::link(code).is_some() {
+    } else if style::link(code).is_some() && !style::is_mention(code) {
         st = st.fg(LINK_FG).add_modifier(Modifier::UNDERLINED);
     }
     st
@@ -446,7 +472,15 @@ fn message_rows(m: &Message, o: &Opts, bg: Color, accent: Color, max_inner: usiz
         }
         None => content.to_string(),
     };
-    let rich = html::to_rich(&body);
+    let mut rich = html::to_rich(&body);
+    // mentions: `mention:<itemid>` -> `person:<mri>`, a click opens your
+    // chat with them
+    let people = mention_mris(m);
+    for l in rich.links.iter_mut() {
+        if let Some(item) = l.strip_prefix(html::MENTION_LINK) {
+            *l = people.iter().find(|(i, _)| i == item).map_or_else(String::new, |(_, mri)| format!("{PERSON_LINK}{mri}"));
+        }
+    }
     // a message that is only a file has no text: no empty line above the chip
     let lines: Vec<&str> = if rich.text.trim().is_empty() { Vec::new() } else { rich.text.split('\n').collect() };
     let mut i = 0;
@@ -773,7 +807,8 @@ fn under_bubble(out: &mut Rendered, m: &Message, left: usize, selected: bool, bg
         add(&mut bar, vec![Span::styled(" ⋯ ", key_st), Span::styled(" ", button)], Some(Target::More(msg.clone())));
         items.push((bar, Target::Bar(targets)));
     }
-    finish_under(out, items, left, selected && !o.compact, o);
+    // padded selected or not, as Teams' reaction pills
+    finish_under(out, items, left, !o.compact, o);
 }
 
 /// Lays out the items under a bubble: one line, wrapped when needed.

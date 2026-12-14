@@ -57,6 +57,11 @@ pub mod style {
     /// the next one or the end of the line.
     pub const COLOR_BASE: u32 = 0x100000;
 
+    /// Whether `code` styles a mention.
+    pub fn is_mention(code: u32) -> bool {
+        code & MENTION != 0
+    }
+
     /// The (color, highlight) of a color mark.
     pub fn colors(c: char) -> Option<(u8, u8)> {
         (c as u32).checked_sub(COLOR_BASE).filter(|&v| v <= 0xFF).map(|v| ((v >> 4) as u8, (v & 0xF) as u8))
@@ -185,8 +190,9 @@ struct Writer {
     rich: bool,
     /// open tags per style flag (bold, italic, underline, strike, code)
     open: [u16; 5],
-    /// open spans: (mention, color, highlight they set, 0 if none)
-    spans: Vec<(bool, u8, u8)>,
+    /// open spans: (mention, color, highlight they set (0 if none), made
+    /// the link)
+    spans: Vec<(bool, u8, u8, bool)>,
     /// colors of the last color mark on the current line
     marked_colors: Option<u8>,
     link: Option<usize>,
@@ -325,10 +331,20 @@ impl Writer {
             ("span", false) => {
                 let style = attr(tag, "style").unwrap_or("");
                 let (color, highlight) = if self.rich { crate::draft::span_colors(style) } else { (0, 0) };
-                self.spans.push((tag.contains("schema.skype.com/Mention"), color, highlight));
+                let mention = tag.contains("schema.skype.com/Mention");
+                // a mention is clickable: `mention:<itemid>`, which the
+                // message's `mentions` property turns into the person
+                let linked = mention && self.rich && self.link.is_none() && attr(tag, "itemid").is_some();
+                if linked {
+                    self.links.push(format!("{MENTION_LINK}{}", attr(tag, "itemid").unwrap_or_default()));
+                    self.link = Some(self.links.len() - 1);
+                }
+                self.spans.push((mention, color, highlight, linked));
             }
             ("span", true) => {
-                self.spans.pop();
+                if self.spans.pop().is_some_and(|s| s.3) {
+                    self.link = None;
+                }
             }
             ("a", false) => {
                 self.link = attr(tag, "href").map(|href| {
@@ -743,6 +759,10 @@ pub struct Mention {
     pub contact: bool,
 }
 
+/// A mention's link in `to_rich`: this plus its `itemid` (see the message's
+/// `mentions` property for who it is).
+pub const MENTION_LINK: &str = "mention:";
+
 /// The ID card emoji Teams puts before a shared contact, as Teams sends it.
 const IDCARD_SRC: &str = include_str!("idcard.uri");
 
@@ -848,6 +868,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mentions_are_links() {
+        let r = to_rich(r#"<p>oi <span itemscope="" itemtype="http://schema.skype.com/Mention" itemid="3">Ana</span> e <a href="https://x.y">z</a></p>"#);
+        assert_eq!(r.links, ["mention:3", "https://x.y"]);
+        // the plain text is unchanged
+        assert_eq!(to_plain(r#"<span itemscope="" itemtype="http://schema.skype.com/Mention" itemid="3">Ana</span>"#), "@Ana");
+    }
+
+    #[test]
     fn colors_as_marks() {
         let r = to_rich(r#"<p>a <span style="color:#FF0000">b</span> <span style="color:#000000; background-color:#FDD472">c</span></p>"#);
         let marks: Vec<(u8, u8)> = r.text.chars().filter_map(style::colors).collect();
@@ -950,7 +978,7 @@ mod tests {
         assert!(t.ends_with("\u{a0}🎬\u{a0}GIF\u{a0}"), "{t}");
         // mentions
         let (t, _) = rich(r#"<p><span itemtype="http://schema.skype.com/Mention" itemid="0">Ana</span> oi</p>"#);
-        assert_eq!(t, format!("{{{MENTION}}}@Ana{{0}} oi"));
+        assert_eq!(t, format!("{{{}}}@Ana{{0}} oi", with_link(MENTION, Some(0))));
     }
 
     #[test]
