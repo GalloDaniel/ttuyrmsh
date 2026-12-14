@@ -48,7 +48,12 @@ screen lives in memory.
 
 ## Open questions
 
-- None right now.
+- **Mute, on a real chat (the user).** Mute and unmute set the `alerts`
+  property as Teams web's own code does (read in its worker scripts), and
+  the list shows 🔕 on the 54 chats that have it "false". But Notes cannot
+  be muted (the service takes `alerts` on threads only), and the tests do
+  not touch other people's chats, so nobody has pressed Mute here yet: mute
+  a chat from its menu (`m`), check that Teams shows it muted, unmute it.
 
 ## Known issue to check first
 
@@ -480,7 +485,11 @@ to be confirmed with `inventory`):
   - [x] unread count in the terminal title: "(3) ttuyrmsh", as Teams web's
         tab; the terminal's own title is saved and put back on quit (xterm's
         push/pop title, which terminals without it ignore)
-  - [ ] mute a chat
+  - [x] mute a chat: Mute/Unmute in the chat's menu (`alerts` "false", as
+        Teams web's setChatConversationMuteStatus sets it), 🔕 in the list,
+        no desktop notification but for an @ to you, out of the title's
+        count. Not on Notes, which the service won't mute; a real chat is
+        left to the user (Open questions)
   - [ ] "Seen" on your last message (`consumptionhorizons`)
   - [ ] profile card on the author's name
   - [ ] "Shared" tab: files and links of the chat, from the cache

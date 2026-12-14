@@ -1672,10 +1672,10 @@ impl App {
             .select(if rows.is_empty() { None } else { Some(pos.unwrap_or(fallback)) });
     }
 
-    /// Chats with something unread, for the terminal's title (hidden ones
-    /// left out, as the list leaves them).
+    /// Chats with something unread, for the terminal's title (hidden and
+    /// muted ones left out).
     fn unread_count(&self) -> usize {
-        self.convs.iter().filter(|c| self.unread.contains(&c.id) && !c.is_hidden()).count()
+        self.convs.iter().filter(|c| self.unread.contains(&c.id) && !c.is_hidden() && !c.is_muted()).count()
     }
 
     fn conv(&self, id: &str) -> Option<&Conversation> {
@@ -2205,8 +2205,9 @@ impl App {
                         if at_me {
                             self.mentioned.insert(id.clone());
                         }
-                        // what arrived while closed (catch-up) is unread, not news
-                        if self.notify && message.sort_key().0 >= self.started_ms {
+                        // what arrived while closed (catch-up) is unread, not news;
+                        // a muted chat only for an @ to you
+                        if self.notify && message.sort_key().0 >= self.started_ms && (at_me || !conversation.is_muted()) {
                             let title = self.title(&conversation);
                             let title = if at_me { format!("@ {title}") } else { title };
                             let who = message.imdisplayname.clone().unwrap_or_default();
@@ -3988,7 +3989,8 @@ impl App {
                         Span::styled(if unread { "● " } else { "  " }, Style::new().fg(Color::Cyan))
                     },
                     Span::styled(format!("{} ", kind_icon(c.kind())), Style::new().fg(self.icon_color(c))),
-                    Span::styled(fit(&self.title(c), name_w), style),
+                    Span::styled(fit(&self.title(c), if c.is_muted() { name_w.saturating_sub(3) } else { name_w }), style),
+                    Span::raw(if c.is_muted() { " 🔕" } else { "" }),
                     Span::styled(format!(" {time:>5}"), Style::new().fg(Color::DarkGray)),
                 ]))
             })

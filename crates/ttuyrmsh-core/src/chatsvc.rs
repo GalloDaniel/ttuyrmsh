@@ -303,6 +303,12 @@ impl Conversation {
         at > 0 && at >= self.last_message_ms()
     }
 
+    /// Muted (Teams' "Mute": the `alerts` property "false"): no
+    /// notifications for it.
+    pub fn is_muted(&self) -> bool {
+        self.properties.get("alerts").and_then(Value::as_str) == Some("false")
+    }
+
     /// Teams' "Copy link" of a chat.
     pub fn link(&self) -> String {
         let id = self.id.replace(':', "%3A").replace('@', "%40");
@@ -844,6 +850,15 @@ impl ChatClient {
         self.put_ok(&format!("{base}?name=historyHiddenTime"), &json!({ "historyHiddenTime": now.to_string() }), "hide").await
     }
 
+    /// Teams' "Mute" on a chat: the `alerts` property, "false" while
+    /// muted (no notifications for it), as Teams web's
+    /// setChatConversationMuteStatus sets it. Not on Notes (48:notes):
+    /// the service takes it on threads only.
+    pub async fn set_muted(&self, conv_id: &str, muted: bool) -> Result<()> {
+        let path = format!("/v1/users/ME/conversations/{}/properties?name=alerts", encode(conv_id));
+        self.put_ok(&path, &json!({ "alerts": if muted { "false" } else { "true" } }), "mute").await
+    }
+
     /// Undoes `hide_chat`: both marks back to 0 (the service takes no
     /// property away), so the chat and its history show again.
     pub async fn unhide_chat(&self, conv_id: &str) -> Result<()> {
@@ -1213,6 +1228,10 @@ mod tests {
         // a message after it: back in the list; and shown again (0)
         assert!(!conv(json!({ "unpinnedTime": 2000 }), Some("3000")).is_hidden());
         assert!(!conv(json!({ "unpinnedTime": 0 }), None).is_hidden());
+        // muted: alerts "false"; "true" (unmuted again) or none is not
+        assert!(conv(json!({ "alerts": "false" }), None).is_muted());
+        assert!(!conv(json!({ "alerts": "true" }), None).is_muted());
+        assert!(!conv(json!({}), None).is_muted());
         assert_eq!(
             conv(json!({}), None).link(),
             "https://teams.microsoft.com/l/chat/19%3Ax%40thread.v2/conversations?context=%7B%22contextType%22%3A%22chat%22%7D"

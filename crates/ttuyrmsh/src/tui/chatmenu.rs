@@ -1,6 +1,6 @@
 //! A chat's menus, as Teams has them: the one on the list's right-click
 //! and the header's ⋯ (mark as read or unread, move to a section or out of
-//! it, copy its link, hide it, show a hidden one again), and the pinned
+//! it, mute, copy its link, hide it, show a hidden one again), and the pinned
 //! bar's ⋯ (show in chat, unpin, see all pinned).
 
 use super::*;
@@ -43,6 +43,7 @@ enum ChatAct {
     CopyLink,
     Hide,
     Unhide,
+    Mute(bool),
     /// to the message
     Show(String),
     /// unpinned for everyone
@@ -113,6 +114,10 @@ impl App {
         }
         if here.is_some() {
             v.push(entry("Remove from section", "R", ChatAct::Remove));
+        }
+        // the service mutes threads only: not Notes
+        if !c.id.starts_with("48:") {
+            v.push(if c.is_muted() { entry("Unmute", "N", ChatAct::Mute(false)) } else { entry("Mute", "N", ChatAct::Mute(true)) });
         }
         v.push(entry("Copy link", "C", ChatAct::CopyLink));
         v.push(if c.is_hidden() { entry("Show in the list", "H", ChatAct::Unhide) } else { entry("Hide", "H", ChatAct::Hide) });
@@ -241,6 +246,7 @@ impl App {
                     Err(e) => format!("copy failed: {e:#}"),
                 };
             }
+            ChatAct::Mute(on) => self.mute_chat(conv, on),
             ChatAct::Hide => self.hide_chat(conv, true),
             ChatAct::Unhide => self.hide_chat(conv, false),
             ChatAct::Show(id) => {
@@ -314,6 +320,21 @@ impl App {
                 let _ = tx.send(Msg::Status(format!("could not change sections: {e:#}")));
             }
             let _ = tx.send(Msg::Folders(teams::folders(&b.http, &mut s).await));
+        });
+    }
+
+    /// Teams' "Mute": no notifications from it (an @ to you still comes),
+    /// 🔕 in the list.
+    fn mute_chat(&mut self, conv: &str, mute: bool) {
+        if let Some(p) = self.convs.iter_mut().find(|c| c.id == conv).and_then(|c| c.properties.as_object_mut()) {
+            p.insert("alerts".into(), json!(if mute { "false" } else { "true" }));
+        }
+        self.status = if mute { "🔕 muted: no notifications from it, but for an @ to you".into() } else { "unmuted".into() };
+        let (b, tx, conv) = (self.backend.clone(), self.tx.clone(), conv.to_string());
+        tokio::spawn(async move {
+            if let Err(e) = async { b.client().await?.set_muted(&conv, mute).await }.await {
+                let _ = tx.send(Msg::Status(format!("could not {} the chat: {e:#}", if mute { "mute" } else { "unmute" })));
+            }
         });
     }
 
