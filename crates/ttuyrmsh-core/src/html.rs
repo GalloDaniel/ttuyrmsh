@@ -488,7 +488,7 @@ pub(crate) fn decode_entities(s: &str) -> String {
     out
 }
 
-pub(crate) fn escape(text: &str) -> String {
+pub fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")

@@ -196,6 +196,74 @@ pub fn copy_to_clipboard(text: &str) -> anyhow::Result<&'static str> {
     anyhow::bail!("no clipboard tool worked (install xclip or wl-clipboard)")
 }
 
+/// The image on the clipboard, as PNG bytes. On WSL from Windows'
+/// clipboard (through PowerShell, base64 so the bytes survive the pipe),
+/// else wl-paste or xclip.
+pub fn clipboard_image() -> anyhow::Result<Vec<u8>> {
+    use base64::Engine;
+    let wsl = std::fs::read_to_string("/proc/sys/kernel/osrelease").is_ok_and(|r| r.to_ascii_lowercase().contains("microsoft"));
+    if wsl {
+        let script = "Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing; \
+            $i = [Windows.Forms.Clipboard]::GetImage(); \
+            if ($i) { $m = New-Object IO.MemoryStream; $i.Save($m, [Drawing.Imaging.ImageFormat]::Png); [Convert]::ToBase64String($m.ToArray()) }";
+        let out = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", script])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()?;
+        let text: String = String::from_utf8_lossy(&out.stdout).split_whitespace().collect();
+        if text.is_empty() {
+            anyhow::bail!("no image on the clipboard");
+        }
+        return Ok(base64::engine::general_purpose::STANDARD.decode(text)?);
+    }
+    let tools: [(&str, &[&str]); 2] = [
+        ("wl-paste", &["--no-newline", "--type", "image/png"]),
+        ("xclip", &["-selection", "clipboard", "-t", "image/png", "-o"]),
+    ];
+    for (tool, args) in tools {
+        if let Ok(out) = Command::new(tool).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output() {
+            if out.status.success() && ttuyrmsh_core::upload::image_kind(&out.stdout).is_some() {
+                return Ok(out.stdout);
+            }
+        }
+    }
+    anyhow::bail!("no image on the clipboard (or no wl-paste/xclip)")
+}
+
+/// Pasted text that is only paths of image files (what dropping files on
+/// the terminal pastes): those files. Quotes, `file://` and Windows paths
+/// (C:\… as /mnt/c/…) are understood.
+pub fn pasted_images(text: &str) -> Option<Vec<std::path::PathBuf>> {
+    let mut paths = Vec::new();
+    let mut rest = text.trim();
+    while !rest.is_empty() {
+        let (word, after) = match rest.chars().next()? {
+            q @ ('"' | '\'') => {
+                let end = rest[1..].find(q)? + 1;
+                (&rest[1..end], &rest[end + 1..])
+            }
+            _ => rest.split_at(rest.find(char::is_whitespace).unwrap_or(rest.len())),
+        };
+        rest = after.trim_start();
+        let mut p = word.strip_prefix("file://").unwrap_or(word).to_string();
+        let b = p.as_bytes();
+        if b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/') {
+            p = format!("/mnt/{}/{}", (b[0] as char).to_ascii_lowercase(), p[3..].replace('\\', "/"));
+        }
+        let path = std::path::PathBuf::from(p);
+        let head = {
+            use std::io::Read;
+            let mut h = [0u8; 16];
+            let n = std::fs::File::open(&path).and_then(|mut f| f.read(&mut h)).ok()?;
+            h[..n].to_vec()
+        };
+        ttuyrmsh_core::upload::image_kind(&head)?;
+        paths.push(path);
+    }
+    (!paths.is_empty()).then_some(paths)
+}
+
 pub fn open_url(url: &str) {
     let _ = Command::new("xdg-open")
         .arg(url)
@@ -217,6 +285,22 @@ mod tests {
         assert_eq!(wrap("aa bb cc", 5), vec!["aa bb", "cc"]);
         assert_eq!(wrap("abcdefgh", 3), vec!["abc", "def", "gh"]);
         assert_eq!(wrap("a\n\nb", 10), vec!["a", "", "b"]);
+    }
+
+    #[test]
+    fn pasted_paths() {
+        let dir = std::env::temp_dir().join(format!("ttuyrmsh-paste-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("a b.png");
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\n0000").unwrap();
+        let txt = dir.join("c.txt");
+        std::fs::write(&txt, b"hello").unwrap();
+        let p = png.display().to_string();
+        assert_eq!(pasted_images(&format!("'{p}'  \"{p}\"")), Some(vec![png.clone(), png.clone()]));
+        assert_eq!(pasted_images(&format!("file://{}", dir.join("missing.png").display())), None);
+        assert_eq!(pasted_images(&txt.display().to_string()), None);
+        assert_eq!(pasted_images("just some text"), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
 

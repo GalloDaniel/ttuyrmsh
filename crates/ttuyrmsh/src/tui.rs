@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use ttuyrmsh_core::chatsvc::{
     new_client_message_id, ChatClient, Conversation, ConversationKind, Message, Page, SavedRef, ThreadInfo,
 };
@@ -93,6 +93,8 @@ enum Msg {
     Info(String, Result<ConvInfo>),
     /// presence of the people of 1:1 chats, by MRI
     Presences(HashMap<String, Presence>),
+    /// an image from the clipboard, saved to a private file
+    Attach(Result<std::path::PathBuf>),
     Saved(Result<(Vec<SavedRef>, HashMap<String, Message>)>),
     Synced(Result<Vec<Event>>),
     Sent {
@@ -177,6 +179,8 @@ struct App {
     /// key (see `msg_key`) of the selected message in Focus::Messages
     selected_msg: Option<String>,
     reply_to: Option<Message>,
+    /// images to send with the next message (files: only paths in RAM)
+    attachments: Vec<std::path::PathBuf>,
     /// one of your messages being edited in the input box
     editing: Option<Message>,
     /// a message's versions, open under it: (message key, entries)
@@ -405,6 +409,7 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         last_edit: Edit::None,
         selected_msg: None,
         reply_to: None,
+        attachments: Vec::new(),
         editing: None,
         history_open: None,
         picker: None,
@@ -742,12 +747,17 @@ impl App {
         let text: String = self.input.iter().collect();
         let text = text.trim().to_string();
         let Some(conv) = self.open.clone().filter(|c| c != SAVED_ID) else { return };
-        if text.is_empty() {
-            return;
-        }
         if let Some(old) = self.editing.take() {
+            if text.is_empty() {
+                self.editing = Some(old);
+                return;
+            }
             return self.send_edit(conv, old, &text);
         }
+        if text.is_empty() && self.attachments.is_empty() {
+            return;
+        }
+        let images = std::mem::take(&mut self.attachments);
         let html = match self.reply_to.take() {
             Some(m) => {
                 let name = self.sender_name(&m);
@@ -759,14 +769,24 @@ impl App {
                     &text,
                 )
             }
+            None if text.is_empty() => String::new(),
             None => html::from_markdown(&text),
         };
+        // shown as image boxes until the server copy comes back
+        let echo_html = images.iter().fold(html.clone(), |mut h, p| {
+            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            h.push_str(&format!(
+                r#"<p><img src="" alt="{}" itemtype="http://schema.skype.com/AMSImage"></p>"#,
+                html::escape(&name)
+            ));
+            h
+        });
         let cmid = new_client_message_id();
         let now = chrono::Utc::now();
         let echo = Message {
             id: Some(now.timestamp_millis().to_string()),
             messagetype: Some("RichText/Html".into()),
-            content: Some(html.clone()),
+            content: Some(echo_html),
             from: Some(self.me.clone()),
             imdisplayname: Some(self.display_name.clone()),
             originalarrivaltime: Some(now.to_rfc3339()),
@@ -780,7 +800,18 @@ impl App {
 
         let (b, tx, name) = (self.backend.clone(), self.tx.clone(), self.display_name.clone());
         tokio::spawn(async move {
-            let result = async { b.client().await?.send_html(&conv, &html, &name, &cmid).await.map(drop) }.await;
+            let result = async {
+                let client = b.client().await?;
+                let mut html = html;
+                for p in &images {
+                    let bytes = std::fs::read(p).with_context(|| format!("reading {}", p.display()))?;
+                    let file = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "image".into());
+                    let s = b.session.lock().await.clone();
+                    html.push_str(&ttuyrmsh_core::upload::image(&b.http, &s, &conv, &file, bytes).await?);
+                }
+                client.send_html(&conv, &html, &name, &cmid).await.map(drop)
+            }
+            .await;
             b.wake.notify_one();
             let _ = tx.send(Msg::Sent { conv, cmid, result });
         });
@@ -810,6 +841,24 @@ impl App {
             if let Err(e) = res {
                 let _ = tx.send(Msg::ChangeFailed { conv, old: Box::new(old), error: format!("not edited: {e:#}") });
             }
+        });
+    }
+
+    /// Alt+V: the clipboard's image, attached (saved to the private
+    /// temporary folder; PowerShell on WSL takes a moment).
+    fn attach_clipboard(&mut self) {
+        self.status = "reading the clipboard…".into();
+        let tx = self.tx.clone();
+        tokio::task::spawn_blocking(move || {
+            let res = (|| {
+                let bytes = crate::util::clipboard_image()?;
+                let name = format!("pasted-{}.png", chrono::Local::now().format("%Y%m%d-%H%M%S"));
+                let path = ttuyrmsh_core::media::image_dir()?.join(name);
+                ttuyrmsh_core::session::write_private(&path, &bytes)?;
+                Ok(path)
+            })();
+            let _ = tx.send(Msg::Status(String::new()));
+            let _ = tx.send(Msg::Attach(res));
         });
     }
 
@@ -1318,6 +1367,8 @@ impl App {
                     self.info.insert(id, info);
                 }
             }
+            Msg::Attach(Ok(path)) => self.attachments.push(path),
+            Msg::Attach(Err(e)) => self.status = format!("{e:#}"),
             Msg::Presences(found) => {
                 self.presences.extend(found);
             }
@@ -1473,6 +1524,13 @@ impl App {
             CtEvent::Key(k) if k.kind == KeyEventKind::Press => self.on_key(k),
             CtEvent::Mouse(m) => self.on_mouse(m),
             CtEvent::Paste(text) if self.focus == Focus::Input => {
+                // dropped image files paste their paths: attach them
+                if self.editing.is_none() {
+                    if let Some(paths) = crate::util::pasted_images(&text) {
+                        self.attachments.extend(paths);
+                        return;
+                    }
+                }
                 self.checkpoint(Edit::None);
                 let text: Vec<char> = text.replace("\r\n", "\n").chars().collect();
                 let n = text.len();
@@ -1699,6 +1757,10 @@ impl App {
             KeyCode::Enter if alt || shift => self.insert('\n'),
             KeyCode::Enter => self.send(),
             KeyCode::Char('o') if ctrl => self.open_in_browser(),
+            KeyCode::Char('v') if alt => self.attach_clipboard(),
+            KeyCode::Backspace if self.cursor == 0 && self.input.is_empty() && !self.attachments.is_empty() => {
+                self.attachments.pop();
+            }
             KeyCode::Char('z') if ctrl => self.undo_redo(true),
             KeyCode::Char('y') if ctrl => self.undo_redo(false),
             KeyCode::Char('b') if ctrl => self.wrap_word("**"),
@@ -2444,14 +2506,18 @@ impl App {
             None if self.scroll > 0 => format!(" message · ↑{} ", self.scroll),
             None => " message ".into(),
         };
-        f.render_widget(
-            Paragraph::new(text).block(
-                Block::bordered()
-                    .title(input_title)
-                    .border_style(self.border(focused)),
-            ),
-            input_area,
-        );
+        let mut block = Block::bordered().title(input_title).border_style(self.border(focused));
+        if !self.attachments.is_empty() {
+            let names: Vec<String> = self
+                .attachments
+                .iter()
+                .map(|p| format!("📷 {}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()))
+                .collect();
+            let room = input_width.saturating_sub(24).max(8);
+            let chips = format!(" {} · Backspace removes ", fit(&names.join("  "), room).trim_end());
+            block = block.title_bottom(Line::styled(chips, Style::new().fg(Color::Rgb(150, 190, 230))));
+        }
+        f.render_widget(Paragraph::new(text).block(block), input_area);
         self.input_area = input_area;
         if focused {
             f.set_cursor_position((
@@ -2754,7 +2820,7 @@ impl App {
                 Focus::Filter => "type to filter · Enter open · Esc clear",
                 Focus::Input if self.editing.is_some() => "Enter save the edit · Alt+Enter newline · Esc cancel the edit",
                 Focus::Input if self.reply_to.is_some() => "Enter send reply · Alt+Enter newline · Esc cancel reply",
-                Focus::Input => "Enter send · Alt+Enter newline · **b** *i* ~~s~~ `code` ```block``` > - 1. · Ctrl+Z/Y undo · ↑ messages · Esc chats · F2 mouse",
+                Focus::Input => "Enter send · Alt+Enter newline · **b** *i* ~~s~~ `code` ```block``` > - 1. · Alt+V paste image · drop image files · Ctrl+Z/Y undo · ↑ messages · Esc chats · F2 mouse",
                 Focus::Messages if self.open.as_deref() == Some(SAVED_ID) => {
                     "↑↓ pick · Enter go to the message · s un-save · y copy · r refresh · Esc chats"
                 }

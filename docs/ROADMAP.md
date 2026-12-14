@@ -212,6 +212,10 @@ to be confirmed with `inventory`):
      reusing the same Markdown → HTML → bubble path used for sending and
      receiving. Switching tabs never sends anything.
    - Images first (Teams media service, the `amsreferences` field).
+     Done: `upload.rs` (the service wants `x-ms-client-version`), `send
+     --file`, and in the TUI `Alt+V` (clipboard: PowerShell on WSL,
+     wl-paste/xclip elsewhere) or files dropped on the terminal. Only
+     paths stay in RAM; the bytes are read when sending.
    - Then files: upload to the user's OneDrive ("Microsoft Teams Chat
      Files"), grant access to the chat members, send the reference. Large
      files in chunks. CLI: `ttuyrmsh send 3 --file build.log`.
