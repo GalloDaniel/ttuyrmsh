@@ -272,6 +272,32 @@ pub fn pasted_files(text: &str) -> Option<Vec<(std::path::PathBuf, bool)>> {
     (!paths.is_empty()).then_some(paths)
 }
 
+/// The system's file chooser, for files to attach: Windows' own on WSL,
+/// else zenity or kdialog. `None`: cancelled. Each path with whether it
+/// is an image.
+pub fn choose_files() -> anyhow::Result<Option<Vec<(std::path::PathBuf, bool)>>> {
+    use std::process::Command;
+    let wsl = std::fs::read_to_string("/proc/sys/kernel/osrelease").is_ok_and(|r| r.to_ascii_lowercase().contains("microsoft"));
+    let out = if wsl {
+        let script = "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Multiselect = $true; $d.Title = 'Attach files'; if ($d.ShowDialog() -eq 'OK') { $d.FileNames | ForEach-Object { '\"' + $_ + '\"' } }";
+        Command::new("powershell.exe").args(["-NoProfile", "-STA", "-Command", script]).output()
+    } else {
+        Command::new("zenity")
+            .args(["--file-selection", "--multiple", "--separator=\n", "--title=Attach files"])
+            .output()
+            .or_else(|_| Command::new("kdialog").args(["--getopenfilename", "--multiple", "--separate-output", "."]).output())
+    }
+    .map_err(|_| anyhow::anyhow!("no file chooser found (install zenity or kdialog), or drop the files on the terminal"))?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<String> = text.lines().map(|l| l.trim().trim_matches('"').to_string()).filter(|l| !l.is_empty()).collect();
+    if lines.is_empty() {
+        return Ok(None);
+    }
+    // quoted, so pasted_files reads paths with spaces (and C:\ paths)
+    let quoted: Vec<String> = lines.iter().map(|l| format!("\"{l}\"")).collect();
+    pasted_files(&quoted.join(" ")).map(Some).ok_or_else(|| anyhow::anyhow!("those files cannot be read"))
+}
+
 pub fn open_url(url: &str) {
     let _ = Command::new("xdg-open")
         .arg(url)

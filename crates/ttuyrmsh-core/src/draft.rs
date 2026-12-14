@@ -945,6 +945,19 @@ impl HtmlIn<'_> {
     }
 }
 
+/// The palette (color, highlight) of a received span's inline style, for
+/// showing: grays, black and white are left to the theme (text pasted
+/// from elsewhere often carries black, unreadable on a dark terminal).
+pub fn span_colors(style: &str) -> (u8, u8) {
+    let pick = |prop: &str, palette: &[(&str, &str)]| {
+        css(style, prop)
+            .filter(|c| rgb(c).is_some_and(|[r, g, b]| r.max(g).max(b) - r.min(g).min(b) >= 40))
+            .and_then(|c| nearest(c, palette))
+            .unwrap_or(0)
+    };
+    (pick("color", &COLORS), pick("background-color", &HIGHLIGHTS))
+}
+
 /// `margin-left:80px` -> indent 2.
 fn margin(tag: &str) -> u8 {
     let style = html::attr(tag, "style").unwrap_or("");

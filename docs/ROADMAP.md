@@ -209,7 +209,24 @@ to be confirmed with `inventory`):
      icons only on narrow terminals. Done: one row above the box (B I S
      code, list, numbered, quote, link, table, image, preview); formatting
      goes into the draft as Markdown, so the Write tab shows what was done.
-   - **Message box tabs**: Write · Preview, later · Claude (the talkback,
+     **Replaced** by the rich text box below.
+   - **Rich text message box, as in Teams.** One line until you format;
+     the format button (`Alt+X`) opens a toolbar on top (B I U S, lists,
+     highlight, font color, quote, link, code block, ⋯ more, 🗑 discard).
+     Buttons at the right: format, emoji, attach (choose files with the
+     system dialog, or paste an image), send. Enter as in Teams (sends on
+     one line, new line while formatting). Text is edited formatted, no
+     Markdown: `draft.rs` (core) keeps chars, marks and line blocks and
+     turns them to and from Teams HTML; `composer.rs` edits and lays it
+     out; `tui/msgbox.rs` draws the box, menus and popups. Teams' typing
+     shortcuts (`**x**`, `- `, `> `, `#`, ```` ``` ````+Enter, `---`+Enter).
+     Tables: insert, Tab between cells (a new row at the end), insert and
+     delete rows and columns. Font colors and highlights use Teams'
+     palettes (any other color goes to the nearest), and received ones
+     show in the bubbles (grays, black and white left to the theme). Done.
+   - ~~Message box tabs~~: the Preview tab went with the rich text box,
+     which already shows the message as it will look.
+   - **Message box tabs** (before the rich text box): Write · Preview, later · Claude (the talkback,
      step 11). Preview shows the message exactly as its bubble will look,
      reusing the same Markdown → HTML → bubble path used for sending and
      receiving. Switching tabs never sends anything. Done (`Ctrl+P`; the
@@ -329,8 +346,8 @@ to be confirmed with `inventory`):
       goes to the crew, not the speakers). Typical case: a question in a
       chat that needs checking the read replica and the code before
       answering, or deciding whether a fix is needed.
-      - The talkback is a tab of the message box (step 5), next to Write
-        and Preview: "→ Ana" (Teams) or "→ Claude (only you see
+      - The talkback is a mode of the message box (step 5): "→ Ana"
+        (Teams) or "→ Claude (only you see
         this)". The two modes must never be confused: different border
         color and label, and Enter in Claude mode never sends to Teams.
       - Claude's lines and the user's talkback lines appear inside the
@@ -400,8 +417,13 @@ to be confirmed with `inventory`):
   --nocapture` sends every cached message HTML -> Markdown -> HTML and
   fails if the text changes (45k messages: 11 lose formatting, none text).
   Run it after touching `tomd.rs` or `from_markdown`.
+- `cargo test --release -p ttuyrmsh-core -- --ignored draft_round_trip
+  --nocapture` reads every cached message into the rich text draft and
+  back, and fails past 0.1% changed (`SHOW_HTML=1`: their masked shapes).
+  Run it after touching `draft.rs`.
 - Split `tui.rs` (one large `impl App`) into chat list, conversation and
-  message box before it grows further.
+  message box before it grows further. Started: the message box is
+  `tui/msgbox.rs`.
 - ~~Release profile in `Cargo.toml`~~ done: `lto`, `codegen-units = 1`,
   `strip` (8.9 → 5.2 MB). `panic = "abort"` left out: a panic in a
   spawned task would take the whole TUI down.

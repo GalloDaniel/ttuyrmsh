@@ -16,7 +16,11 @@ use ttuyrmsh_core::teams::{self, Folder, FolderKind, FolderSort, Presence};
 use ttuyrmsh_core::reactions::QUICK;
 use ttuyrmsh_core::cache::Cache;
 use ttuyrmsh_core::{browser, html, media};
+use crate::composer::{self, Composer};
 use crate::{diff, picker};
+
+mod msgbox;
+use msgbox::{Popup, Tool};
 use ttuyrmsh_core::profiles::Names;
 use ttuyrmsh_core::reqwest::Client;
 use ttuyrmsh_core::session::Session;
@@ -34,7 +38,6 @@ use ratatui::widgets::{Block, Clear, List, ListItem, ListState, Paragraph};
 use ratatui::Frame;
 use serde_json::json;
 use tokio::sync::{mpsc, Mutex, Notify};
-use unicode_width::UnicodeWidthChar;
 
 use crate::bubbles;
 use crate::util::{compact_time, copy_to_clipboard, desktop_notify, fit, kind_icon, message_time, open_url};
@@ -103,6 +106,8 @@ enum Msg {
     Presences(HashMap<String, Presence>),
     /// an image from the clipboard, saved to a private file
     Attach(Result<std::path::PathBuf>),
+    /// files from the file chooser (`None`: cancelled): (path, is an image)
+    Chosen(Result<Option<Vec<(std::path::PathBuf, bool)>>>),
     Saved(Result<(Vec<SavedRef>, HashMap<String, Message>)>),
     Synced(Result<Vec<Event>>),
     Sent {
@@ -263,20 +268,19 @@ struct App {
     scroll: usize,
     view_height: usize,
 
-    input: Vec<char>,
-    cursor: usize,
-    /// the other end of the selected text in the message box (Shift+arrows
-    /// or a mouse drag); the selection runs from here to the cursor
-    sel_anchor: Option<usize>,
+    /// the message being written
+    compose: Composer,
+    /// the message box is expanded, with its formatting toolbar
+    formatting: bool,
+    /// a menu, panel or prompt open over the message box
+    popup: Option<Popup>,
     /// a mouse drag is selecting in the message box
     input_drag: bool,
-    /// the message box as drawn: each row's chars, and the first row shown
-    input_rows: Vec<std::ops::Range<usize>>,
+    /// the message box's text rows as drawn, the first one shown, and
+    /// where they are on screen
+    input_rows: Vec<composer::Row>,
     input_offset: usize,
-    /// composer undo/redo: (text, cursor) snapshots
-    undo: Vec<(Vec<char>, usize)>,
-    redo: Vec<(Vec<char>, usize)>,
-    last_edit: Edit,
+    input_text: Rect,
 
     /// key (see `msg_key`) of the selected message in Focus::Messages
     selected_msg: Option<String>,
@@ -285,11 +289,6 @@ struct App {
     /// (path, is an image): images show in the message, other files go to
     /// OneDrive, shared with the organization
     attachments: Vec<(std::path::PathBuf, bool)>,
-    /// the message box shows the Preview tab (Ctrl+P)
-    preview: bool,
-    /// people picked with @ for the draft (sent as mentions while their
-    /// "@Name" is still in the text)
-    mentions: Vec<html::Mention>,
     /// the suggestion picked among those for the @ being typed
     mention_sel: usize,
     /// where the @ is whose suggestions Esc closed
@@ -373,8 +372,11 @@ struct App {
     /// (conversation, message id, pages tried): select it once loaded
     jump_to: Option<(String, String, u32)>,
     join_button: Option<Rect>,
-    /// toolbar buttons on screen: (row, x0, x1, tool)
-    toolbar_hits: Vec<(u16, u16, u16, Tool)>,
+    /// the message box's buttons on screen
+    box_hits: Vec<(Rect, Tool)>,
+    /// the open popup's items on screen (item number), and the popup
+    popup_hits: Vec<(Rect, usize)>,
+    popup_area: Option<Rect>,
 
     // ---- mouse ----
     mouse: bool,
@@ -400,44 +402,7 @@ struct App {
     follow_selection: bool,
 }
 
-/// A button of the toolbar above the message box.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Tool {
-    Bold,
-    Italic,
-    Strike,
-    Code,
-    List,
-    Numbered,
-    Quote,
-    Link,
-    Table,
-    Image,
-    Preview,
-}
 
-/// (tool, icon, name, key) in toolbar order.
-const TOOLS: [(Tool, &str, &str, &str); 11] = [
-    (Tool::Bold, "B", "bold", "Ctrl+B"),
-    (Tool::Italic, "I", "italic", "Alt+I"),
-    (Tool::Strike, "S", "strike", "Alt+S"),
-    (Tool::Code, "‹›", "code", "Ctrl+E"),
-    (Tool::List, "•", "list", "Alt+L"),
-    (Tool::Numbered, "1.", "numbered", "Alt+N"),
-    (Tool::Quote, "❝", "quote", "Alt+Q"),
-    (Tool::Link, "⛓", "link", "Alt+K"),
-    (Tool::Table, "▦", "table", "Alt+T"),
-    (Tool::Image, "▣", "image", "Alt+V"),
-    (Tool::Preview, "◐", "preview", "Ctrl+P"),
-];
-
-/// Kind of the last composer edit: runs of the same kind undo together.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Edit {
-    None,
-    Typing,
-    Deleting,
-}
 
 /// A `bubbles::Hit` placed on screen: row y, columns [x0, x1).
 struct ScreenHit {
@@ -618,20 +583,16 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         loading: HashSet::new(),
         scroll: 0,
         view_height: 10,
-        input: Vec::new(),
-        cursor: 0,
-        sel_anchor: None,
+        compose: Composer::default(),
+        formatting: false,
+        popup: None,
         input_drag: false,
         input_rows: Vec::new(),
         input_offset: 0,
-        undo: Vec::new(),
-        redo: Vec::new(),
-        last_edit: Edit::None,
+        input_text: Rect::default(),
         selected_msg: None,
         reply_to: None,
         attachments: Vec::new(),
-        preview: false,
-        mentions: Vec::new(),
         mention_sel: 0,
         mention_closed: None,
         people_found: HashMap::new(),
@@ -692,7 +653,9 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         drawn: (String::new(), 0),
         jump_to: None,
         join_button: None,
-        toolbar_hits: Vec::new(),
+        box_hits: Vec::new(),
+        popup_hits: Vec::new(),
+        popup_area: None,
     };
     // the chat list from disk right away; the network one replaces it
     if let Some(cached) = app.backend.cache.as_ref().and_then(|c| c.conversations(200).ok()) {
@@ -996,17 +959,17 @@ impl App {
     }
 
     fn send(&mut self) {
-        let text: String = self.input.iter().collect();
-        let text = text.trim().to_string();
+        let text = self.compose.plain().trim().to_string();
+        let blank = self.compose.d.is_blank();
         let Some(conv) = self.open.clone().filter(|c| c != SAVED_ID) else { return };
         if let Some(old) = self.editing.take() {
-            if text.is_empty() {
+            if blank {
                 self.editing = Some(old);
                 return;
             }
-            return self.send_edit(conv, old, &text);
+            return self.send_edit(conv, old);
         }
-        if text.is_empty() && self.attachments.is_empty() {
+        if blank && self.attachments.is_empty() {
             return;
         }
         if self.attachments.is_empty() && text.starts_with('/') && self.command(&conv, &text) {
@@ -1027,11 +990,10 @@ impl App {
             }
             None => None,
         };
-        let (html, mentions) = html::with_mentions(&self.draft_html(&text), &self.mentions);
+        let (html, mentions) = self.draft_html();
         // shown as image boxes until the server copy comes back
         let echo_html = self.with_image_boxes(&html);
         self.reply_to = None;
-        self.preview = false;
         let files_stub = self.files_stub();
         let attachments = std::mem::take(&mut self.attachments);
         let cmid = new_client_message_id();
@@ -1106,7 +1068,7 @@ impl App {
             self.leave_armed = None;
         }
         // the people picked with @ in the command
-        let people: Vec<html::Mention> = self.mentions.iter().filter(|m| arg.contains(&format!("@{}", m.name))).cloned().collect();
+        let people: Vec<html::Mention> = self.compose.mentioned();
         let conv = conv.to_string();
         match cmd {
             "/members" => {
@@ -1188,9 +1150,9 @@ impl App {
 
     /// The edited text replaces the message's (a reply keeps its quote);
     /// shown at once, put back if the server says no.
-    fn send_edit(&mut self, conv: String, old: Message, text: &str) {
+    fn send_edit(&mut self, conv: String, old: Message) {
         let original = old.content.clone().unwrap_or_default();
-        let (body, mentions) = html::with_mentions(&html::from_markdown(text), &self.mentions);
+        let (body, mentions) = self.compose.d.to_html();
         let html = match html::reply_block(&original) {
             Some(quote) => format!("{quote}{body}"),
             None => body,
@@ -1213,15 +1175,16 @@ impl App {
         });
     }
 
-    /// The HTML the message box would send now (without its images).
-    fn draft_html(&self, text: &str) -> String {
+    /// The HTML the message box would send now (without its images), and
+    /// its `mentions` property.
+    fn draft_html(&self) -> (String, String) {
+        let (body, mentions) = if self.compose.d.is_blank() { (String::new(), "[]".to_string()) } else { self.compose.d.to_html() };
         match &self.reply_to {
             Some(m) => {
                 let name = self.sender_name(m);
-                html::reply_html(&bubbles::key(m), m.sender_mri().unwrap_or_default(), &name, m.content.as_deref().unwrap_or(""), text)
+                (html::reply_with(&bubbles::key(m), m.sender_mri().unwrap_or_default(), &name, m.content.as_deref().unwrap_or(""), &body), mentions)
             }
-            None if text.is_empty() => String::new(),
-            None => html::from_markdown(text),
+            None => (body, mentions),
         }
     }
 
@@ -1250,45 +1213,6 @@ impl App {
         serde_json::Value::Array(list).to_string()
     }
 
-    /// The Preview tab: the draft as its bubble will look, through the
-    /// same Markdown -> HTML -> bubble path as sending and receiving.
-    fn preview_lines(&self, width: usize) -> Vec<Line<'static>> {
-        let text: String = self.input.iter().collect();
-        let html = self.with_image_boxes(&self.draft_html(text.trim()));
-        if html.is_empty() && self.attachments.is_empty() {
-            return vec![Line::styled("nothing to preview yet", Style::new().fg(Color::DarkGray))];
-        }
-        let now = chrono::Utc::now();
-        let m = Message {
-            id: Some("preview".into()),
-            messagetype: Some("RichText/Html".into()),
-            content: Some(html),
-            from: Some(self.me.clone()),
-            imdisplayname: Some(self.display_name.clone()),
-            originalarrivaltime: Some(now.to_rfc3339()),
-            composetime: None,
-            clientmessageid: None,
-            version: None,
-            properties: json!({ "files": self.files_stub() }),
-        };
-        let none = HashSet::new();
-        let opts = bubbles::Opts {
-            me: &self.me,
-            names: &self.names,
-            width,
-            selected: None,
-            group: false,
-            compact: true,
-            saved: &none,
-            picker: None,
-            history: None,
-        };
-        // the bubble only: no day line or time above it
-        let lines = bubbles::render(std::slice::from_ref(&m), &opts).lines;
-        let first = lines.iter().position(|l| l.spans.iter().any(|s| s.style.bg.is_some())).unwrap_or(0);
-        lines.into_iter().skip(first).collect()
-    }
-
     /// Alt+V: the clipboard's image, attached (saved to the private
     /// temporary folder; PowerShell on WSL takes a moment).
     fn attach_clipboard(&mut self) {
@@ -1308,15 +1232,12 @@ impl App {
     }
 
     fn clear_input(&mut self) {
-        self.mentions.clear();
         self.mention_closed = None;
-        self.input.clear();
-        self.cursor = 0;
-        self.sel_anchor = None;
+        self.compose = Composer::default();
+        self.popup = None;
+        // back to one line, as Teams after sending
+        self.formatting = false;
         self.scroll = 0;
-        self.undo.clear();
-        self.redo.clear();
-        self.last_edit = Edit::None;
     }
 
     /// `e` on one of your messages: its text in the input box, to change.
@@ -1327,23 +1248,16 @@ impl App {
         };
         let content = m.content.as_deref().unwrap_or("");
         let body = html::split_reply(content).map_or_else(|| content.to_string(), |(_, rest)| rest);
-        // as Markdown, so the formatting goes back as it was
-        let md = ttuyrmsh_core::tomd::to_markdown(&body);
+        // as rich text, formatting and mentions as they were
+        let (d, lost) = ttuyrmsh_core::draft::Draft::from_html(&body, &mentions_of(&m));
         self.clear_input();
-        self.input = md.text.chars().collect();
-        self.cursor = self.input.len();
+        // several lines open with the toolbar, so Enter keeps them apart
+        self.formatting = d.line_count() > 1;
+        self.compose = Composer::from_draft(d);
         self.reply_to = None;
-        // its mentions come back as @Name: keep them mentions
-        let text: String = self.input.iter().collect();
-        self.mentions = mentions_of(&m).into_iter().filter(|p| text.contains(&format!("@{}", p.name))).collect();
-        let mut lost = md.lost;
-        if self.mentions.len() == mentions_of(&m).len() {
-            lost.retain(|l| *l != "mentions");
-        }
-        let md = ttuyrmsh_core::tomd::Markdown { text: String::new(), lost };
         self.editing = Some(m);
-        if !md.lost.is_empty() {
-            self.status = format!("editing: {} will not survive this edit", md.lost.join(" and "));
+        if !lost.is_empty() {
+            self.status = format!("editing: {} will not survive this edit", lost.join(" and "));
         }
         self.selected_msg = None;
         self.focus = Focus::Input;
@@ -1835,6 +1749,14 @@ impl App {
             }
             Msg::Attach(Ok(path)) => self.attachments.push((path, true)),
             Msg::Attach(Err(e)) => self.status = format!("{e:#}"),
+            Msg::Chosen(Ok(Some(files))) => {
+                if files.iter().any(|(_, image)| !image) {
+                    self.status = "📎 attached: files other than images go to your OneDrive, shared with your organization · Backspace (empty box) removes".into();
+                }
+                self.attachments.extend(files);
+            }
+            Msg::Chosen(Ok(None)) => {}
+            Msg::Chosen(Err(e)) => self.status = format!("{e:#}"),
             Msg::Created(old, new) => {
                 let title = self.fresh.remove(&old).map(|f| f.title).unwrap_or_default();
                 self.fresh.insert(new.clone(), Fresh { members: None, creating: true, title });
@@ -2049,7 +1971,7 @@ impl App {
         self.backend
             .last_input_ms
             .store(chrono::Utc::now().timestamp_millis() as u64, std::sync::atomic::Ordering::Relaxed);
-        let before = (self.focus == Focus::Input).then(|| self.input.clone());
+        let before = (self.focus == Focus::Input).then(|| self.compose.text().to_vec());
         self.dispatch_input(ev);
         self.signal_typing(before);
     }
@@ -2063,8 +1985,8 @@ impl App {
             .open
             .clone()
             .filter(|c| c != SAVED_ID && !self.fresh.contains_key(c) && self.editing.is_none());
-        let draft = self.input.iter().find(|c| !c.is_whitespace()).is_some_and(|&c| c != '/');
-        let changed = before.is_some_and(|b| b != self.input);
+        let draft = self.compose.text().iter().find(|c| !c.is_whitespace()).is_some_and(|&c| c != '/');
+        let changed = before.is_some_and(|b| b != self.compose.text());
         if let Some((conv, at)) = self.my_typing.clone() {
             let stale = at.elapsed() >= TYPING_FOR;
             if stale || here.as_deref() != Some(conv.as_str()) || !draft {
@@ -2106,12 +2028,7 @@ impl App {
                         return;
                     }
                 }
-                self.checkpoint(Edit::None);
-                self.take_selection();
-                let text: Vec<char> = text.replace("\r\n", "\n").chars().collect();
-                let n = text.len();
-                self.input.splice(self.cursor..self.cursor, text);
-                self.cursor += n;
+                self.compose.paste(&text);
             }
             _ => {}
         }
@@ -2120,7 +2037,7 @@ impl App {
     fn on_key(&mut self, k: KeyEvent) {
         self.status.clear();
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
-        if ctrl && k.code == KeyCode::Char('c') && self.focus == Focus::Input && self.selection().is_some() {
+        if ctrl && k.code == KeyCode::Char('c') && self.focus == Focus::Input && self.compose.selection().is_some() {
             self.copy_selection(false);
             return;
         }
@@ -2246,78 +2163,25 @@ impl App {
         }
     }
 
-    fn insert(&mut self, c: char) {
-        // a new undo step per word
-        self.checkpoint(if c.is_whitespace() { Edit::None } else { Edit::Typing });
-        self.input.insert(self.cursor, c);
-        self.cursor += 1;
-    }
-
-    /// Start of the word left of the cursor: skip separators, then the
-    /// word (letters, digits, `_`).
-    fn word_left(&self) -> usize {
-        let word = |c: char| c.is_alphanumeric() || c == '_';
-        let mut i = self.cursor;
-        while i > 0 && !word(self.input[i - 1]) {
-            i -= 1;
-        }
-        while i > 0 && word(self.input[i - 1]) {
-            i -= 1;
-        }
-        i
-    }
-
-    /// End of the word right of the cursor.
-    fn word_right(&self) -> usize {
-        let word = |c: char| c.is_alphanumeric() || c == '_';
-        let n = self.input.len();
-        let mut i = self.cursor;
-        while i < n && !word(self.input[i]) {
-            i += 1;
-        }
-        while i < n && word(self.input[i]) {
-            i += 1;
-        }
-        i
-    }
-
-    fn line_start(&self) -> usize {
-        self.input[..self.cursor]
-            .iter()
-            .rposition(|&c| c == '\n')
-            .map_or(0, |i| i + 1)
-    }
-
-    fn move_cursor(&mut self, to: usize) {
-        self.cursor = to.min(self.input.len());
-        self.last_edit = Edit::None;
-    }
-
-    /// Deletes between the cursor and `to` (either side), as one undo step.
-    fn delete_to(&mut self, to: usize) {
-        let (a, b) = (to.min(self.cursor), to.max(self.cursor));
-        if a == b {
-            return;
-        }
-        self.checkpoint(Edit::None);
-        self.input.drain(a..b);
-        self.cursor = a;
-    }
-
     /// The @ being typed before the cursor: (its index, what follows it).
     /// Up to three words, so full names can be typed.
     fn mention_query(&self) -> Option<(usize, String)> {
-        let mut i = self.cursor;
+        let t = self.compose.text();
+        let cursor = self.compose.cursor;
+        let mut i = cursor;
         let mut spaces = 0;
         while i > 0 {
-            let c = self.input[i - 1];
+            let c = t[i - 1];
+            if self.compose.d.marks[i - 1].mention > 0 {
+                return None;
+            }
             if c == '@' {
                 let at = i - 1;
-                let starts_word = at == 0 || self.input[at - 1].is_whitespace() || "([".contains(self.input[at - 1]);
-                let q: String = self.input[i..self.cursor].iter().collect();
+                let starts_word = at == 0 || t[at - 1].is_whitespace() || "([".contains(t[at - 1]);
+                let q: String = t[i..cursor].iter().collect();
                 return (starts_word && !q.is_empty() && !q.starts_with(' ') && self.mention_closed != Some(at)).then_some((at, q));
             }
-            if c == '\n' || c == '`' {
+            if c == '\n' || c == '`' || c == ttuyrmsh_core::draft::CELL {
                 return None;
             }
             if c == ' ' {
@@ -2946,396 +2810,22 @@ impl App {
         let found = self.mention_matches();
         let (Some((at, _)), false) = (self.mention_query(), found.is_empty()) else { return };
         let p = found[self.mention_sel % found.len()].clone();
-        self.checkpoint(Edit::None);
-        let text: Vec<char> = format!("@{} ", p.name).chars().collect();
-        let n = text.len();
-        self.input.splice(at..self.cursor, text);
-        self.cursor = at + n;
+        self.compose.put_mention(at, p);
         self.mention_sel = 0;
-        if !self.mentions.contains(&p) {
-            self.mentions.push(p);
-        }
     }
 
-    /// The selected part of the message box, as (start, end).
-    fn selection(&self) -> Option<(usize, usize)> {
-        let a = self.sel_anchor?.min(self.input.len());
-        (a != self.cursor).then(|| (a.min(self.cursor), a.max(self.cursor)))
-    }
-
-    /// Removes the selected text (no undo step: the caller makes one).
-    fn take_selection(&mut self) -> bool {
-        let Some((a, b)) = self.selection() else {
-            self.sel_anchor = None;
-            return false;
-        };
-        self.input.drain(a..b);
-        self.cursor = a;
-        self.sel_anchor = None;
-        true
-    }
-
-    /// Ctrl+C / Ctrl+X on a selection.
+    /// Ctrl+C / Ctrl+X on a selection in the message box.
     fn copy_selection(&mut self, cut: bool) {
-        let Some((a, b)) = self.selection() else { return };
-        let text: String = self.input[a..b].iter().collect();
+        let Some((a, b)) = self.compose.selection() else { return };
+        let text: String = self.compose.text()[a..b].iter().map(|&c| if c == ttuyrmsh_core::draft::CELL { '\t' } else { c }).collect();
         self.status = match copy_to_clipboard(&text) {
             Ok(_) if cut => format!("cut {} characters", b - a),
             Ok(_) => format!("copied {} characters", b - a),
             Err(e) => format!("copy failed: {e:#}"),
         };
         if cut {
-            self.checkpoint(Edit::None);
-            self.take_selection();
-        }
-    }
-
-    /// The cursor one line up or down, at the same column when it can.
-    fn line_move(&self, down: bool) -> usize {
-        let start = self.line_start();
-        let col = self.cursor - start;
-        if down {
-            let Some(nl) = self.input[self.cursor..].iter().position(|&c| c == '\n') else { return self.input.len() };
-            let next = self.cursor + nl + 1;
-            let len = self.input[next..].iter().position(|&c| c == '\n').unwrap_or(self.input.len() - next);
-            next + col.min(len)
-        } else {
-            if start == 0 {
-                return 0;
-            }
-            let prev = self.input[..start - 1].iter().rposition(|&c| c == '\n').map_or(0, |i| i + 1);
-            prev + col.min(start - 1 - prev)
-        }
-    }
-
-    /// The char under a mouse position in the message box (or the end of
-    /// that row).
-    fn input_index_at(&self, x: u16, y: u16) -> usize {
-        let a = self.input_area;
-        if self.input_rows.is_empty() {
-            return self.input.len();
-        }
-        let row = (y.saturating_sub(a.y + 1) as usize + self.input_offset).min(self.input_rows.len() - 1);
-        if y <= a.y && self.input_offset == 0 {
-            return 0;
-        }
-        let r = self.input_rows[row].clone();
-        let want = x.saturating_sub(a.x + 1) as usize;
-        let mut col = 0;
-        for i in r.clone() {
-            let w = self.input[i].width().unwrap_or(0);
-            if col + w.div_ceil(2) > want {
-                return i;
-            }
-            col += w;
-        }
-        r.end
-    }
-
-    /// A toolbar button or its key: Markdown into the draft, around the
-    /// selection or the word at the cursor.
-    fn tool(&mut self, t: Tool) {
-        match t {
-            Tool::Bold => self.wrap_word("**"),
-            Tool::Italic => self.wrap_word("*"),
-            Tool::Strike => self.wrap_word("~~"),
-            Tool::Code => self.wrap_word("`"),
-            Tool::List => self.toggle_prefix("- "),
-            Tool::Numbered => self.toggle_prefix("1. "),
-            Tool::Quote => self.toggle_prefix("> "),
-            Tool::Link => {
-                // [text](|) with the cursor where the address goes
-                self.checkpoint(Edit::None);
-                let (start, end) = match self.selection() {
-                    Some((a, b)) => trim_range(&self.input, a, b),
-                    None => {
-                        let mut start = self.cursor;
-                        while start > 0 && !self.input[start - 1].is_whitespace() {
-                            start -= 1;
-                        }
-                        (start, self.cursor)
-                    }
-                };
-                let tail: Vec<char> = "](https://)".chars().collect();
-                self.input.splice(end..end, tail);
-                self.input.insert(start, '[');
-                self.cursor = end + 1 + "](https://".chars().count();
-            }
-            Tool::Table => {
-                self.checkpoint(Edit::None);
-                self.take_selection();
-                let at_start = self.cursor == 0 || self.input[self.cursor - 1] == '\n';
-                let template = format!("{}| a | b |\n|---|---|\n| ", if at_start { "" } else { "\n" });
-                let n = template.chars().count();
-                self.input.splice(self.cursor..self.cursor, template.chars().chain(" |  |".chars()));
-                self.cursor += n;
-            }
-            Tool::Image => self.attach_clipboard(),
-            Tool::Preview => self.preview = !self.preview,
-        }
-        if !matches!(t, Tool::Image | Tool::Preview) {
-            self.sel_anchor = None;
-        }
-        self.preview = self.preview && t == Tool::Preview || self.preview && t == Tool::Image;
-    }
-
-    /// Adds `prefix` at the start of the cursor's line, or of every line
-    /// the selection touches, or takes it away when they all have it.
-    /// "1. " numbers the lines.
-    fn toggle_prefix(&mut self, prefix: &str) {
-        self.checkpoint(Edit::None);
-        let (a, b) = self.selection().unwrap_or((self.cursor, self.cursor));
-        let mut starts = vec![self.input[..a].iter().rposition(|&c| c == '\n').map_or(0, |i| i + 1)];
-        starts.extend((a..b).filter(|&i| self.input[i] == '\n').map(|i| i + 1));
-        let numbered = prefix == "1. ";
-        let mark = |n: usize| -> Vec<char> { if numbered { format!("{n}. ").chars().collect() } else { prefix.chars().collect() } };
-        let has = |input: &[char], at: usize, n: usize| input[at..].starts_with(&mark(n));
-        let all = starts.iter().enumerate().all(|(n, &at)| has(&self.input, at, n + 1));
-        let mut shift = 0isize;
-        let cursor_line = starts.iter().rposition(|&s| s <= self.cursor).unwrap_or(0);
-        for (n, &at) in starts.iter().enumerate().rev() {
-            let p = mark(n + 1);
-            let delta = if all {
-                self.input.drain(at..at + p.len());
-                -(p.len() as isize)
-            } else if has(&self.input, at, n + 1) {
-                0
-            } else {
-                self.input.splice(at..at, p.iter().copied());
-                p.len() as isize
-            };
-            if n <= cursor_line {
-                shift += delta;
-            }
-        }
-        self.cursor = (self.cursor as isize + shift).max(starts[cursor_line] as isize) as usize;
-    }
-
-    /// Wraps the selection (each line of it on its own), else the word left
-    /// of the cursor, in `mark`; or opens an empty pair when there is none.
-    /// A selection of several lines in code becomes a ``` block.
-    fn wrap_word(&mut self, mark: &str) {
-        self.checkpoint(Edit::None);
-        let mark: Vec<char> = mark.chars().collect();
-        if let Some((a, b)) = self.selection() {
-            self.sel_anchor = None;
-            if mark == ['`'] && self.input[a..b].contains(&'\n') {
-                let (a, b) = trim_range(&self.input, a, b);
-                let open = if a == 0 || self.input[a - 1] == '\n' { "```\n" } else { "\n```\n" };
-                let close = if b < self.input.len() && self.input[b] != '\n' { "\n```\n" } else { "\n```" };
-                self.input.splice(b..b, close.chars());
-                self.input.splice(a..a, open.chars());
-                self.cursor = b + open.chars().count() + close.chars().count();
-                return;
-            }
-            // each line on its own: marks across a line break don't work
-            let mut pieces = Vec::new();
-            let mut start = a;
-            for i in a..=b {
-                if i == b || self.input[i] == '\n' {
-                    let (x, y) = trim_range(&self.input, start, i);
-                    if x < y {
-                        pieces.push((x, y));
-                    }
-                    start = i + 1;
-                }
-            }
-            let mut end = b;
-            for &(x, y) in pieces.iter().rev() {
-                self.input.splice(y..y, mark.iter().copied());
-                self.input.splice(x..x, mark.iter().copied());
-                end += 2 * mark.len();
-            }
-            self.cursor = end;
-            return;
-        }
-        let mut start = self.cursor;
-        while start > 0 && !self.input[start - 1].is_whitespace() {
-            start -= 1;
-        }
-        self.input.splice(self.cursor..self.cursor, mark.iter().copied());
-        self.input.splice(start..start, mark.iter().copied());
-        self.cursor += mark.len();
-        if start == self.cursor - mark.len() {
-            // nothing to wrap: cursor between the marks
-        } else {
-            self.cursor += mark.len();
-        }
-    }
-
-    /// Saves the composer state before an edit, unless it continues a run
-    /// of the same kind (typing a word, holding backspace).
-    fn checkpoint(&mut self, kind: Edit) {
-        if kind == Edit::None || kind != self.last_edit {
-            self.undo.push((self.input.clone(), self.cursor));
-            if self.undo.len() > 200 {
-                self.undo.remove(0);
-            }
-        }
-        self.redo.clear();
-        self.last_edit = kind;
-    }
-
-    fn undo_redo(&mut self, undo: bool) {
-        let (from, to) = if undo { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
-        if let Some((text, cursor)) = from.pop() {
-            to.push((std::mem::replace(&mut self.input, text), self.cursor));
-            self.cursor = cursor.min(self.input.len());
-        }
-        self.last_edit = Edit::None;
-    }
-
-    fn key_input(&mut self, k: KeyEvent) {
-        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
-        let alt = k.modifiers.contains(KeyModifiers::ALT);
-        let shift = k.modifiers.contains(KeyModifiers::SHIFT);
-        let suggesting = !self.mention_matches().is_empty();
-        // Shift with a move key selects
-        if shift && matches!(k.code, KeyCode::Left | KeyCode::Right | KeyCode::Home | KeyCode::End | KeyCode::Up | KeyCode::Down) {
-            let anchor = self.sel_anchor.filter(|_| self.selection().is_some()).unwrap_or(self.cursor);
-            self.cursor = match k.code {
-                KeyCode::Left if ctrl || alt => self.word_left(),
-                KeyCode::Right if ctrl || alt => self.word_right(),
-                KeyCode::Left => self.cursor.saturating_sub(1),
-                KeyCode::Right => (self.cursor + 1).min(self.input.len()),
-                KeyCode::Up => self.line_move(false),
-                KeyCode::Down => self.line_move(true),
-                KeyCode::Home => self.line_start(),
-                _ => self.cursor + self.input[self.cursor..].iter().position(|&c| c == '\n').unwrap_or(self.input.len() - self.cursor),
-            };
-            self.sel_anchor = Some(anchor);
-            self.last_edit = Edit::None;
-            return;
-        }
-        if self.selection().is_some() {
-            match k.code {
-                KeyCode::Esc => return self.sel_anchor = None,
-                KeyCode::Char('x') if ctrl => return self.copy_selection(true),
-                KeyCode::Char('a') if ctrl => {}
-                KeyCode::Backspace | KeyCode::Delete => {
-                    self.checkpoint(Edit::None);
-                    self.take_selection();
-                    return;
-                }
-                // typing replaces the selection
-                KeyCode::Char(_) if !ctrl && !alt => {
-                    self.checkpoint(Edit::None);
-                    self.take_selection();
-                }
-                KeyCode::Enter if alt || shift => {
-                    self.checkpoint(Edit::None);
-                    self.take_selection();
-                }
-                _ => {}
-            }
-        }
-        if ctrl && k.code == KeyCode::Char('a') {
-            // Ctrl+A: all of it (again: back to the line start)
-            if self.selection() == Some((0, self.input.len())) {
-                self.sel_anchor = None;
-                self.move_cursor(self.line_start());
-            } else {
-                self.sel_anchor = Some(0);
-                self.cursor = self.input.len();
-            }
-            return;
-        }
-        let keep = matches!(k.code, KeyCode::Char('p') if ctrl) || matches!(k.code, KeyCode::Char('v') if alt);
-        self.key_input_inner(k, suggesting);
-        if !keep {
-            self.sel_anchor = None;
-        }
-        self.search_people();
-    }
-
-    fn key_input_inner(&mut self, k: KeyEvent, suggesting: bool) {
-        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
-        let alt = k.modifiers.contains(KeyModifiers::ALT);
-        let shift = k.modifiers.contains(KeyModifiers::SHIFT);
-        match k.code {
-            KeyCode::Tab | KeyCode::Down if suggesting => self.mention_sel += 1,
-            KeyCode::BackTab | KeyCode::Up if suggesting => {
-                let n = self.mention_matches().len();
-                self.mention_sel = (self.mention_sel + n - 1) % n;
-            }
-            KeyCode::Enter if suggesting && !alt && !shift => self.pick_mention(),
-            KeyCode::Esc if suggesting => self.mention_closed = self.mention_query().map(|(at, _)| at),
-            KeyCode::Esc if self.editing.is_some() => {
-                self.editing = None;
-                self.clear_input();
-            }
-            KeyCode::Esc if self.reply_to.is_some() => self.reply_to = None,
-            KeyCode::Esc | KeyCode::Tab | KeyCode::BackTab => self.focus = Focus::List,
-            KeyCode::Up if self.input.is_empty() => self.select_last_message(),
-            KeyCode::Enter if alt || shift => self.insert('\n'),
-            KeyCode::Enter => self.send(),
-            KeyCode::Char('o') if ctrl => self.open_in_browser(),
-            KeyCode::Char('v') if alt => self.tool(Tool::Image),
-            KeyCode::Char('p') if ctrl => self.tool(Tool::Preview),
-            KeyCode::Char('i') if alt => self.tool(Tool::Italic),
-            KeyCode::Char('s') if alt => self.tool(Tool::Strike),
-            KeyCode::Char('l') if alt => self.tool(Tool::List),
-            KeyCode::Char('n') if alt => self.tool(Tool::Numbered),
-            KeyCode::Char('q') if alt => self.tool(Tool::Quote),
-            KeyCode::Char('k') if alt => self.tool(Tool::Link),
-            KeyCode::Char('t') if alt => self.tool(Tool::Table),
-            KeyCode::Backspace if self.cursor == 0 && self.input.is_empty() && !self.attachments.is_empty() => {
-                self.attachments.pop();
-            }
-            KeyCode::Char('z') if ctrl => self.undo_redo(true),
-            KeyCode::Char('y') if ctrl => self.undo_redo(false),
-            KeyCode::Char('b') if ctrl => self.wrap_word("**"),
-            KeyCode::Char('e') if ctrl => self.wrap_word("`"),
-            KeyCode::Char('u') if ctrl => {
-                self.checkpoint(Edit::None);
-                self.input.drain(..self.cursor);
-                self.cursor = 0;
-            }
-            KeyCode::Char('w') if ctrl => {
-                self.checkpoint(Edit::None);
-                let mut start = self.cursor;
-                while start > 0 && self.input[start - 1] == ' ' {
-                    start -= 1;
-                }
-                while start > 0 && self.input[start - 1] != ' ' {
-                    start -= 1;
-                }
-                self.input.drain(start..self.cursor);
-                self.cursor = start;
-            }
-            // word-wise editing: Ctrl or Alt with Backspace/Delete/arrows,
-            // plus the readline Alt+B / Alt+F / Alt+D. Ctrl+Backspace arrives
-            // as Ctrl+H in many terminals.
-            KeyCode::Backspace if ctrl || alt => self.delete_to(self.word_left()),
-            KeyCode::Char('h') if ctrl => self.delete_to(self.word_left()),
-            KeyCode::Delete if ctrl || alt => self.delete_to(self.word_right()),
-            KeyCode::Char('d') if alt => self.delete_to(self.word_right()),
-            KeyCode::Left if ctrl || alt => self.move_cursor(self.word_left()),
-            KeyCode::Char('b') if alt => self.move_cursor(self.word_left()),
-            KeyCode::Right if ctrl || alt => self.move_cursor(self.word_right()),
-            KeyCode::Char('f') if alt => self.move_cursor(self.word_right()),
-            KeyCode::Char(c) if !ctrl => self.insert(c),
-            KeyCode::Backspace if self.cursor > 0 => {
-                self.checkpoint(Edit::Deleting);
-                self.cursor -= 1;
-                self.input.remove(self.cursor);
-            }
-            KeyCode::Delete if self.cursor < self.input.len() => {
-                self.checkpoint(Edit::Deleting);
-                self.input.remove(self.cursor);
-            }
-            KeyCode::Left => {
-                self.cursor = self.cursor.saturating_sub(1);
-                self.last_edit = Edit::None;
-            }
-            KeyCode::Right => {
-                self.cursor = (self.cursor + 1).min(self.input.len());
-                self.last_edit = Edit::None;
-            }
-            KeyCode::Home => self.cursor = 0,
-            KeyCode::End => self.cursor = self.input.len(),
-
-            _ => {}
+            self.compose.checkpoint(composer::Edit::None);
+            self.compose.take_selection();
         }
     }
 
@@ -3520,39 +3010,16 @@ impl App {
                         self.focus = Focus::Messages;
                         self.open_saved_message(n);
                     }
-                } else if let Some(&(_, _, _, t)) = self.toolbar_hits.iter().find(|(ty, x0, x1, _)| *ty == y && (*x0..*x1).contains(&x)) {
-                    self.focus = Focus::Input;
-                    self.selected_msg = None;
-                    self.tool(t);
-                } else if inside(self.input_area) && self.open.is_some() {
-                    self.selected_msg = None;
-                    self.focus = Focus::Input;
-                    if !self.preview {
-                        // place the cursor; a drag from here selects
-                        self.cursor = self.input_index_at(x, y);
-                        self.sel_anchor = Some(self.cursor);
-                        self.input_drag = true;
-                        self.last_edit = Edit::None;
-                    }
+                } else if self.click_box(x, y) {
                 } else if inside(self.chat_area) {
                     self.drag = Some(((x, y), (x, y)));
                 }
             }
-            MouseEventKind::Drag(MouseButton::Left) if self.input_drag => {
-                self.cursor = self.input_index_at(x, y);
-                // past the top or bottom edge: the box scrolls with the cursor
-                let a = self.input_area;
-                if y < a.y + 1 && self.input_offset > 0 {
-                    self.cursor = self.input_rows.get(self.input_offset - 1).map_or(0, |r| r.start);
-                } else if y + 1 >= a.bottom() && self.input_offset + (a.height as usize).saturating_sub(2) < self.input_rows.len() {
-                    let r = self.input_offset + (a.height as usize).saturating_sub(2);
-                    self.cursor = self.input_rows[r].end;
-                }
-            }
+            MouseEventKind::Drag(MouseButton::Left) if self.input_drag => self.drag_box(x, y),
             MouseEventKind::Up(MouseButton::Left) if self.input_drag => {
                 self.input_drag = false;
-                if self.selection().is_none() {
-                    self.sel_anchor = None;
+                if self.compose.selection().is_none() {
+                    self.compose.anchor = None;
                 }
             }
             MouseEventKind::Drag(MouseButton::Left) => {
@@ -3942,18 +3409,12 @@ impl App {
             return self.draw_saved(f, area);
         }
 
-        let input_width = area.width.saturating_sub(2) as usize;
-        let (input_rows, cursor_pos) = layout_input(&self.input, self.cursor, input_width.max(1));
-        let preview = self.preview.then(|| self.preview_lines(input_width));
-        let input_h = match &preview {
-            Some(p) => p.len().clamp(1, 12) as u16 + 2,
-            None => input_rows.len().clamp(1, 6) as u16 + 2,
-        };
-        // the toolbar only while writing
-        let writing = self.focus == Focus::Input && (!self.input.is_empty() || !self.attachments.is_empty() || self.preview);
+        let boxed = self.box_layout(area.width);
+        // mention suggestions in a row above the box
+        let suggesting = self.focus == Focus::Input && !self.mention_matches().is_empty();
         let [msgs_area, toolbar_area, input_area] =
-            Layout::vertical([Constraint::Min(3), Constraint::Length(writing as u16), Constraint::Length(input_h)]).areas(area);
-        self.draw_toolbar(f, toolbar_area);
+            Layout::vertical([Constraint::Min(3), Constraint::Length(suggesting as u16), Constraint::Length(boxed.height)]).areas(area);
+        self.draw_suggestions(f, toolbar_area);
 
         // conversation
         let conv = self.conv(&id).cloned();
@@ -4079,78 +3540,7 @@ impl App {
             }
         }
 
-        // input
-        let focused = self.focus == Focus::Input;
-        let visible_rows = (input_h - 2) as usize;
-        let offset = cursor_pos.0.saturating_sub(visible_rows - 1);
-        let text: Vec<Line> = match preview {
-            Some(p) => p.into_iter().take(visible_rows).collect(),
-            None => {
-                let sel = self.selection();
-                let hl = Style::new().bg(Color::Rgb(60, 85, 140)).fg(Color::White);
-                input_rows
-                    .iter()
-                    .skip(offset)
-                    .take(visible_rows)
-                    .map(|r| {
-                        let Some((a, b)) = sel.filter(|&(a, b)| a < r.end && b > r.start) else {
-                            return Line::from(self.input[r.clone()].iter().collect::<String>());
-                        };
-                        let (a, b) = (a.max(r.start), b.min(r.end));
-                        let part = |x: usize, y: usize| self.input[x..y].iter().collect::<String>();
-                        Line::from(vec![Span::raw(part(r.start, a)), Span::styled(part(a, b), hl), Span::raw(part(b, r.end))])
-                    })
-                    .collect()
-            }
-        };
-        self.input_rows = input_rows;
-        self.input_offset = offset;
-        let input_title = match &self.reply_to {
-            _ if self.editing.is_some() => " ✎ editing your message · Enter saves · Esc cancels ".to_string(),
-            Some(m) => {
-                let name = self.sender_name(m);
-                let quoted = m.preview();
-                let room = input_width.saturating_sub(name.chars().count() + 30).max(10);
-                format!(" ↩ replying to {name}: {} · Esc cancels ", fit(&quoted, room).trim_end())
-            }
-            None if self.scroll > 0 => format!(" message · ↑{} ", self.scroll),
-            None => match self.typing_line(&id) {
-                Some(t) => format!(" message · {t} "),
-                None => " message ".into(),
-            },
-        };
-        // the tabs: Write · Preview (Ctrl+P switches)
-        let tab = |name: &str, on: bool| {
-            let st = if on { Style::new().fg(Color::White).add_modifier(Modifier::BOLD | Modifier::UNDERLINED) } else { Style::new().fg(Color::DarkGray) };
-            Span::styled(name.to_string(), st)
-        };
-        let input_title = Line::from(vec![
-            Span::raw(input_title),
-            Span::styled("│ ", Style::new().fg(Color::DarkGray)),
-            tab("Write", !self.preview),
-            Span::styled(" · ", Style::new().fg(Color::DarkGray)),
-            tab("Preview", self.preview),
-            Span::styled(" Ctrl+P ", Style::new().fg(Color::DarkGray)),
-        ]);
-        let mut block = Block::bordered().title(input_title).border_style(self.border(focused));
-        if !self.attachments.is_empty() {
-            let names: Vec<String> = self
-                .attachments
-                .iter()
-                .map(|(p, image)| format!("{} {}", if *image { "📷" } else { "📎" }, p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()))
-                .collect();
-            let room = input_width.saturating_sub(24).max(8);
-            let chips = format!(" {} · Backspace removes ", fit(&names.join("  "), room).trim_end());
-            block = block.title_bottom(Line::styled(chips, Style::new().fg(Color::Rgb(150, 190, 230))));
-        }
-        f.render_widget(Paragraph::new(text).block(block), input_area);
-        self.input_area = input_area;
-        if focused && !self.preview {
-            f.set_cursor_position((
-                input_area.x + 1 + cursor_pos.1 as u16,
-                input_area.y + 1 + (cursor_pos.0 - offset) as u16,
-            ));
-        }
+        self.draw_box(f, input_area, boxed, &id, area);
         self.members_area = Rect::default();
         if self.focus == Focus::Members && self.members.as_ref().is_some_and(|m| m.conv == id) {
             self.draw_members(f, msgs_area);
@@ -4203,10 +3593,8 @@ impl App {
         f.set_cursor_position((x, inner.y + 1));
     }
 
-    /// One row of buttons above the message box: names when they fit,
-    /// else icons only.
-    fn draw_toolbar(&mut self, f: &mut Frame, area: Rect) {
-        self.toolbar_hits.clear();
+    /// The people for the @ being typed, in a row above the message box.
+    fn draw_suggestions(&mut self, f: &mut Frame, area: Rect) {
         if area.height == 0 {
             return;
         }
@@ -4225,31 +3613,7 @@ impl App {
                 spans.push(Span::raw(" "));
             }
             f.render_widget(Paragraph::new(Line::from(spans)), area);
-            return;
         }
-        let full: usize = TOOLS.iter().map(|(_, i, n, _)| width_of(i) + width_of(n) + 4).sum();
-        let named = full <= area.width as usize;
-        let mut spans = Vec::new();
-        let mut x = area.x + 1;
-        for (t, icon, name, _) in TOOLS {
-            let label = if named { format!(" {icon} {name} ") } else { icon.to_string() };
-            let w = width_of(&label) as u16;
-            if x + w > area.right() {
-                break;
-            }
-            let on = t == Tool::Preview && self.preview || t == Tool::Image && !self.attachments.is_empty();
-            let st = if on {
-                Style::new().bg(Color::Rgb(70, 80, 120)).fg(Color::White)
-            } else {
-                Style::new().bg(Color::Rgb(36, 40, 48)).fg(Color::Rgb(170, 175, 190))
-            };
-            let st = if t == Tool::Bold { st.add_modifier(Modifier::BOLD) } else if t == Tool::Italic { st.add_modifier(Modifier::ITALIC) } else if t == Tool::Strike { st.add_modifier(Modifier::CROSSED_OUT) } else { st };
-            self.toolbar_hits.push((area.y, x, x + w, t));
-            spans.push(Span::styled(label, st));
-            spans.push(Span::raw(" "));
-            x += w + 1;
-        }
-        f.render_widget(Paragraph::new(Line::from(spans)), Rect { x: area.x + 1, width: area.width.saturating_sub(1), ..area });
     }
 
     /// The saved messages, as cards: who, where and when, then the start
@@ -4562,10 +3926,12 @@ impl App {
                 Focus::Search => "type words · ↑↓ pick · Enter open the chat at that message · Ctrl+F (later) back to these results · Esc close",
                 Focus::NewChat => "type a name · ↑↓ pick · Enter/Tab add · Enter (nothing typed) open the chat · Backspace remove · Esc cancel",
                 Focus::Input if !self.mention_matches().is_empty() => "@ mention · Tab/↑↓ pick · Enter insert · Esc close · 🪪 not in this chat: sends their contact card",
-                Focus::Input if self.editing.is_some() => "Enter save the edit · Alt+Enter newline · Esc cancel the edit",
+                Focus::Input if self.editing.is_some() && self.formatting => "Alt+Enter save the edit · Enter new line · Alt+X close the toolbar · Esc cancel the edit",
+                Focus::Input if self.editing.is_some() => "Enter save the edit · Alt+Enter new line · Alt+X format · Esc cancel the edit",
                 Focus::Input if self.reply_to.is_some() => "Enter send reply · Alt+Enter newline · Esc cancel reply",
-                Focus::Input if self.selection().is_some() => "selected: Ctrl+B bold · Alt+I italic · Alt+S strike · Ctrl+E code · Alt+L/N/Q list/numbered/quote · Alt+K link · Ctrl+C copy · Ctrl+X cut · typing replaces · Esc unselect",
-                Focus::Input => "Enter send · Alt+Enter newline · Shift+arrows or mouse drag select · toolbar: Ctrl+B bold · Alt+I italic · Alt+S strike · Ctrl+E code · Alt+L/N/Q list/numbered/quote · Alt+K link · Alt+T table · Alt+V image · Ctrl+P preview · drop files to attach · Ctrl+Z/Y undo · ↑ messages · Esc chats",
+                Focus::Input if self.compose.selection().is_some() => "selected: Ctrl+B bold · Alt+I/U/S italic/underline/strike · Ctrl+E code · Alt+C/H color/highlight · Alt+L/N/Q list/numbered/quote · Alt+K link · Ctrl+C copy · Ctrl+X cut · typing replaces · Esc unselect",
+                Focus::Input if self.formatting => "Enter new line · Alt+Enter send · Ctrl+B bold · Alt+I/U/S italic/underline/strike · Ctrl+E code · Alt+L/N/Q list/numbered/quote · Tab indent · Alt+K link · Alt+C/H color/highlight · Alt+T table · Alt+M more · Alt+X close · Ctrl+Z/Y undo",
+                Focus::Input => "Enter send · Alt+Enter new line · Alt+X format · Alt+E emoji · Alt+A attach · Alt+V paste image · Ctrl+B bold · Shift+arrows select · Ctrl+Z/Y undo · ↑ messages · Esc chats",
                 Focus::Messages if self.open.as_deref() == Some(SAVED_ID) => {
                     "↑↓ pick · Enter go to the message · s un-save · y copy · r refresh · Esc chats"
                 }
@@ -4881,70 +4247,10 @@ fn merge(existing: &mut Vec<Message>, new: Vec<Message>) {
     existing.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
 }
 
-/// `a..b` without the blanks at either end.
-fn trim_range(input: &[char], mut a: usize, mut b: usize) -> (usize, usize) {
-    while a < b && input[a].is_whitespace() {
-        a += 1;
-    }
-    while b > a && input[b - 1].is_whitespace() {
-        b -= 1;
-    }
-    (a, b)
-}
-
-/// Lays out the input box: the chars of each wrapped row, plus the
-/// (row, col) of the cursor.
-fn layout_input(input: &[char], cursor: usize, width: usize) -> (Vec<std::ops::Range<usize>>, (usize, usize)) {
-    let mut rows = vec![std::ops::Range { start: 0, end: 0 }];
-    let mut col = 0usize;
-    let mut cursor_pos = (0, 0);
-    for (i, &c) in input.iter().enumerate() {
-        if c == '\n' {
-            if i == cursor {
-                cursor_pos = (rows.len() - 1, col);
-            }
-            rows.push(i + 1..i + 1);
-            col = 0;
-            continue;
-        }
-        let w = c.width().unwrap_or(0);
-        if col + w > width {
-            rows.push(i..i);
-            col = 0;
-        }
-        if i == cursor {
-            cursor_pos = (rows.len() - 1, col);
-        }
-        rows.last_mut().expect("a row").end = i + 1;
-        col += w;
-    }
-    if cursor >= input.len() {
-        if col >= width {
-            rows.push(input.len()..input.len());
-            col = 0;
-        }
-        cursor_pos = (rows.len() - 1, col);
-    }
-    (rows, cursor_pos)
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn input_rows_wrap_and_break() {
-        let text: Vec<char> = "abcdef\ngh".chars().collect();
-        let (rows, cursor) = layout_input(&text, 4, 4);
-        assert_eq!(rows, vec![0..4, 4..6, 7..9]);
-        assert_eq!(cursor, (1, 0));
-        // the cursor at the end of a full row moves to a new one
-        let text: Vec<char> = "abcd".chars().collect();
-        assert_eq!(layout_input(&text, 4, 4), (vec![0..4, 4..4], (1, 0)));
-        // just before a line break
-        let text: Vec<char> = "ab\ncd".chars().collect();
-        assert_eq!(layout_input(&text, 2, 10).1, (0, 2));
-    }
 
     fn version(content: &str, props: serde_json::Value) -> Message {
         serde_json::from_value(json!({

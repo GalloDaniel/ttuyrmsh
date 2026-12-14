@@ -44,11 +44,27 @@ pub mod style {
 
     /// Index into `Rich::links` of the link a style code is in.
     pub fn link(code: u32) -> Option<usize> {
-        (code >> LINK_SHIFT).checked_sub(1).map(|i| i as usize)
+        ((code >> LINK_SHIFT) & 0xFF).checked_sub(1).map(|i| i as usize)
     }
 
     pub(super) fn with_link(flags: u32, link: Option<usize>) -> u32 {
         flags | link.map_or(0, |i| ((i as u32 + 1).min(0xFE)) << LINK_SHIFT)
+    }
+
+    /// Font color and highlight marks, a second kind: `COLOR_BASE + (color
+    /// << 4) + highlight`, each 1 + an index into `draft::COLORS` /
+    /// `draft::HIGHLIGHTS` (0: none). Like style marks, they last until
+    /// the next one or the end of the line.
+    pub const COLOR_BASE: u32 = 0x100000;
+
+    /// The (color, highlight) of a color mark.
+    pub fn colors(c: char) -> Option<(u8, u8)> {
+        (c as u32).checked_sub(COLOR_BASE).filter(|&v| v <= 0xFF).map(|v| ((v >> 4) as u8, (v & 0xF) as u8))
+    }
+
+    /// Any mark char.
+    pub fn is_mark(c: char) -> bool {
+        of(c).is_some() || colors(c).is_some()
     }
 }
 
@@ -169,8 +185,10 @@ struct Writer {
     rich: bool,
     /// open tags per style flag (bold, italic, underline, strike, code)
     open: [u16; 5],
-    /// open spans; `true` = mention
-    spans: Vec<bool>,
+    /// open spans: (mention, color, highlight they set, 0 if none)
+    spans: Vec<(bool, u8, u8)>,
+    /// colors of the last color mark on the current line
+    marked_colors: Option<u8>,
     link: Option<usize>,
     links: Vec<String>,
     /// style of the last mark written on the current line (None: no mark yet)
@@ -195,7 +213,7 @@ impl Writer {
         if self.pre > 0 {
             flags |= PRE;
         }
-        if self.spans.contains(&true) {
+        if self.spans.iter().any(|s| s.0) {
             flags |= MENTION;
         }
         style::with_link(flags, self.link)
@@ -213,12 +231,20 @@ impl Writer {
             self.out.push(char::from_u32(style::MARK_BASE + code).unwrap_or(' '));
             self.marked = Some(code);
         }
+        let color = self.spans.iter().rev().map(|s| s.1).find(|&c| c > 0).unwrap_or(0);
+        let highlight = self.spans.iter().rev().map(|s| s.2).find(|&c| c > 0).unwrap_or(0);
+        let colors = (color << 4) | highlight;
+        if self.marked_colors.unwrap_or(0) != colors {
+            self.out.push(char::from_u32(style::COLOR_BASE + colors as u32).unwrap_or(' '));
+            self.marked_colors = Some(colors);
+        }
     }
 
     fn push_visible(&mut self, c: char) {
         if c == '\n' {
             self.out.push(c);
             self.marked = None;
+            self.marked_colors = None;
         } else {
             self.mark();
             self.out.push(c);
@@ -247,9 +273,10 @@ impl Writer {
     }
 
     fn newline(&mut self) {
-        let trimmed = self.out.trim_end_matches(|c| c == ' ' || style::of(c).is_some()).len();
+        let trimmed = self.out.trim_end_matches(|c| c == ' ' || style::is_mark(c)).len();
         self.out.truncate(trimmed);
         self.marked = None;
+        self.marked_colors = None;
         match self.quotes.last() {
             Some(true) => self.out.push(' '),
             Some(false) => self.out.push_str("\n> "),
@@ -295,7 +322,11 @@ impl Writer {
             self.open[i] = if closing { self.open[i].saturating_sub(1) } else { self.open[i] + 1 };
         }
         match (name, closing) {
-            ("span", false) => self.spans.push(tag.contains("schema.skype.com/Mention")),
+            ("span", false) => {
+                let style = attr(tag, "style").unwrap_or("");
+                let (color, highlight) = if self.rich { crate::draft::span_colors(style) } else { (0, 0) };
+                self.spans.push((tag.contains("schema.skype.com/Mention"), color, highlight));
+            }
             ("span", true) => {
                 self.spans.pop();
             }
@@ -435,7 +466,7 @@ impl Writer {
             .out
             .lines()
             // not no-break spaces: they pad image boxes
-            .map(|l| l.trim_end_matches(|c: char| matches!(c, ' ' | '\t' | '\r') || style::of(c).is_some()))
+            .map(|l| l.trim_end_matches(|c: char| matches!(c, ' ' | '\t' | '\r') || style::is_mark(c)))
             .collect();
         // collapse runs of blank lines
         lines.dedup_by(|a, b| (a.is_empty() && b.is_empty()) || (*a == ">" && *b == ">"));
@@ -815,6 +846,15 @@ pub fn reply_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colors_as_marks() {
+        let r = to_rich(r#"<p>a <span style="color:#FF0000">b</span> <span style="color:#000000; background-color:#FDD472">c</span></p>"#);
+        let marks: Vec<(u8, u8)> = r.text.chars().filter_map(style::colors).collect();
+        // red, back to none, then only the highlight (black is the theme's)
+        assert_eq!(marks, [(1, 0), (0, 0), (0, 3)]);
+        assert_eq!(to_plain(r#"<span style="color:#FF0000">b</span>"#), "b");
+    }
 
     #[test]
     fn basics() {

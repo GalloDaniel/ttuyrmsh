@@ -48,7 +48,7 @@ ttuyrmsh logout
 | Where       | Keys |
 |-------------|------|
 | chat list   | `↑↓`/`jk` move · `Enter` open · `/` filter · `n` new chat (search people in the organization; one person opens your 1:1, more make a group, created with its first message) · `o` join meeting / open in Teams web · `r` reload · `z` compact bubbles · `q` quit |
-| message box | `Enter` send · `↑` (empty box) select messages · `Alt+Enter` newline · `Esc` back to list · `Ctrl+O` join meeting / open in Teams web · `Ctrl`/`Alt`+`←→` move by word · `Ctrl`/`Alt`+`Backspace`/`Delete` delete a word · `Ctrl+U`/`Ctrl+W` delete to start / previous word · `Shift`+arrows (`Ctrl`+`Shift` by word) or a mouse drag select text, which the toolbar keys then format (each line of it; code over several lines becomes a block) · `Ctrl+A` select all (again: line start) · `Ctrl+C`/`Ctrl+X` copy/cut the selection · `Ctrl+Z`/`Ctrl+Y` undo/redo · `Ctrl+B` bold · `Alt+I` italic · `Alt+S` strike · `Ctrl+E` code · `Alt+L`/`Alt+N`/`Alt+Q` list / numbered / quote line · `Alt+K` link · `Alt+T` table (all also on the toolbar above the box, shown while writing) · `@` + a name: mention someone (this chat's people first, then everyone known, then a search of the whole organization; `Tab`/`↑↓` pick, `Enter` insert; someone outside the chat, marked 🪪, goes as their contact card, as Teams does) · `Ctrl+P` Write/Preview tabs (the message as its bubble will look) · `Alt+V` attach the clipboard's image · drop files on the terminal to attach them (images show in the message; other files go to OneDrive, shared with your organization) · `Backspace` (empty box) removes the last attachment |
+| message box | as in Teams: one line until you format, then a toolbar on top · one line: `Enter` send, `Alt+Enter` new line; formatting open: `Enter` new line, `Alt+Enter` (or `Ctrl+Enter`) send · buttons at the right: `Alt+X` format (opens the toolbar), `Alt+E` emoji, `Alt+A` attach (choose files, or paste an image), ➤ send · `↑` (empty box) select messages · `Esc` closes a menu, else back to the list · `Ctrl+O` join meeting / open in Teams web · `Ctrl`/`Alt`+`←→` move by word · `Ctrl`/`Alt`+`Backspace`/`Delete` delete a word · `Shift`+arrows (`Ctrl`+`Shift` by word) or a mouse drag select · `Ctrl+A` select all · `Ctrl+C`/`Ctrl+X` copy/cut · `Ctrl+Z`/`Ctrl+Y` undo/redo · `Ctrl+B` bold · `Alt+I` italic · `Alt+U` underline · `Alt+S` strike · `Ctrl+E` code · `Alt+C` font color · `Alt+H` highlight · `Alt+L`/`Alt+N`/`Alt+Q` list / numbered / quote · `Tab`/`Shift+Tab` indent (in a table: next / previous cell) · `Alt+K` link · `Alt+T` table · `Alt+M` more (paragraph styles, code block, clear formatting, rule, table rows and columns, undo) · `@` + a name: mention someone (this chat's people first, then everyone known, then a search of the whole organization; `Tab`/`↑↓` pick, `Enter` insert; someone outside the chat, marked 🪪, goes as their contact card, as Teams does) · `Alt+V` attach the clipboard's image · drop files on the terminal to attach them (images show in the message; other files go to OneDrive, shared with your organization) · `Backspace` (empty box) removes the last attachment |
 | group chat people | `Ctrl+G` or the header's `👥 N people ▾`: the people panel, as in Teams (presence of each, ✎ rename, + add people with search, `Enter` on someone opens your chat with them, `Delete`/`x` twice removes them, ↩ leave with `Enter` twice) |
 | group chat commands | the same in the message box: `/rename Name` (empty: back to the members' names) · `/add @Ana` · `/remove @Ana` (pick with `@`) · `/members` · `/leave` (`Enter` twice) |
 | selected message | `↑↓` move · `Enter`/`r` reply · `f` forward (then pick the chat) · `y` copy text · `s` save / un-save · `e` edit / `d` delete (yours; `d` twice) · `h` history of an edited or deleted message (opens under it) · `+` react: every emoji, type to search, `Enter` reacts · `1`–`6` quick 👍 ❤️ 😆 😮 😢 😠 · `Esc` back |
@@ -68,16 +68,27 @@ selection. Most terminals also do that while `Shift` is held.
 
 ### Formatting
 
-Messages are sent as GitHub Flavored Markdown, the way Teams renders it:
-`**bold**`, `*italic*` or `_italic_`, `~~strike~~`, `` `code` ``, fenced
-```` ``` ```` code blocks (with a language: ` ```rust `), `> quote`,
-`- list` and `1. list` (nested too), `- [ ] task` (sent as ☐ / ☑),
-`# headings`, tables (`| a | b |`), `---` rule, `[text](https://…)` and
-bare links. A single line break is kept, as in any chat box.
+The message box edits formatted text, as Teams' does: select text and
+press a toolbar button or its key, and it shows formatted as you write
+(bold, italic, underline, strike, code, font color and highlight from
+Teams' palettes, lists, quotes, code blocks, headings, tables, rules,
+links, mentions). Teams' typing shortcuts work too and leave no marks
+behind: `**bold**`, `*italic*`, `~~strike~~`, `` `code` ``, `- ` or `1. `
+at a line start for a list, `> ` quote, `#` heading, ```` ``` ```` then
+`Enter` for a code block, `---` then `Enter` for a rule. Editing a sent
+message brings its formatting back into the box.
+
+On the command line (`send`, `edit`), text is GitHub Flavored Markdown,
+the way Teams renders it: `**bold**`, `*italic*` or `_italic_`,
+`~~strike~~`, `` `code` ``, fenced ```` ``` ```` code blocks (with a
+language: ` ```rust `), `> quote`, `- list` and `1. list` (nested too),
+`- [ ] task` (sent as ☐ / ☑), `# headings`, tables (`| a | b |`), `---`
+rule, `[text](https://…)` and bare links. A single line break is kept,
+as in any chat box.
 
 Received messages keep their formatting too, as far as a terminal goes:
-bold, italic, underline, strikethrough, inline code and code blocks,
-quotes, lists (nested ones indented), rules, tables (cells split by `│`),
+bold, italic, underline, strikethrough, font colors and highlights,
+inline code and code blocks, quotes, lists (nested ones indented), rules, tables (cells split by `│`),
 mentions and links. Images show as a 📷 box: clicking it downloads the
 image to a private temporary folder (`$XDG_RUNTIME_DIR/ttuyrmsh/images`,
 emptied at logout) and opens it in your image viewer. Your Teams token is

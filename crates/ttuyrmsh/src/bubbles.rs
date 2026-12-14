@@ -232,15 +232,23 @@ type Cell = (char, u32);
 /// A line of `html::to_rich` text -> styled chars (lines start plain).
 fn parse_rich_line(line: &str) -> Vec<Cell> {
     let mut code = 0;
+    // font color and highlight, from bit 16 (see `COLOR_SHIFT`)
+    let mut colors = 0;
     let mut out = Vec::with_capacity(line.len());
     for c in line.chars() {
-        match style::of(c) {
-            Some(k) => code = k,
-            None => out.push((c, code)),
+        if let Some(k) = style::of(c) {
+            code = k;
+        } else if let Some((fg, hl)) = style::colors(c) {
+            colors = ((fg as u32) << 4 | hl as u32) << COLOR_SHIFT;
+        } else {
+            out.push((c, code | colors));
         }
     }
     out
 }
+
+/// Where a cell's code keeps (color << 4 | highlight).
+const COLOR_SHIFT: u32 = 16;
 
 /// Word wrap of styled chars at `width` columns. Runs of spaces are kept
 /// (code indentation) except where a line breaks; words longer than a line
@@ -311,6 +319,13 @@ fn cell_style(code: u32, base: Style, bg: Color) -> Style {
         st = st.bg(darken(bg));
     } else if code & style::CODE != 0 {
         st = st.bg(darken(bg)).fg(CODE_FG);
+    }
+    let (fg, hl) = ((code >> (COLOR_SHIFT + 4)) & 0xF, (code >> COLOR_SHIFT) & 0xF);
+    if fg > 0 {
+        st = st.fg(crate::composer::color_of(fg as u8));
+    }
+    if hl > 0 {
+        st = st.bg(crate::composer::highlight_of(hl as u8)).fg(Color::Rgb(20, 20, 20));
     }
     if code & style::MENTION != 0 {
         st = st.fg(MENTION_FG).add_modifier(Modifier::BOLD);
