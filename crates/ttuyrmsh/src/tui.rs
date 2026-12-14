@@ -21,6 +21,7 @@ use crate::{diff, picker};
 
 mod chatfilter;
 mod chatmenu;
+mod profilecard;
 mod msgbox;
 mod reminders;
 use msgbox::{Popup, Tool};
@@ -120,6 +121,8 @@ enum Msg {
     Info(String, Result<Box<ConvInfo>>),
     /// presence of the people of 1:1 chats, by MRI
     Presences(HashMap<String, Presence>),
+    /// someone's card: their profile and presence
+    Card(String, Option<ShortProfile>, Option<Presence>),
     /// an image from the clipboard, saved to a private file
     Attach(Result<std::path::PathBuf>),
     /// files from the file chooser (`None`: cancelled): (path, is an image)
@@ -479,6 +482,10 @@ struct App {
     chat_menu: Option<chatmenu::ChatMenu>,
     /// the header's ⋯
     more_button: Option<Rect>,
+    /// a person's card (a click on an author's name, a on a message)
+    card: Option<profilecard::Card>,
+    /// what the cards know, by MRI
+    cards: HashMap<String, profilecard::CardData>,
     /// the chips on screen: (x0, x1, filter)
     chat_chips: Vec<(u16, u16, chatfilter::ChatFilter)>,
     chat_area: Rect,
@@ -740,6 +747,8 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         chat_filter: None,
         chat_menu: None,
         more_button: None,
+        card: None,
+        cards: HashMap::new(),
         chat_chips: Vec::new(),
         chat_area: Rect::default(),
         input_area: Rect::default(),
@@ -2122,6 +2131,9 @@ impl App {
                 // the query moved on while this one was asked
                 self.search_people();
             }
+            Msg::Card(mri, profile, presence) => {
+                self.cards.insert(mri, Some((profile, presence)));
+            }
             Msg::Presences(found) => {
                 self.presences.extend(found);
             }
@@ -2356,6 +2368,9 @@ impl App {
         }
         if self.chat_menu.is_some() {
             return self.key_chat_menu(k);
+        }
+        if self.card.is_some() {
+            return self.key_card(k);
         }
         let alt = k.modifiers.contains(KeyModifiers::ALT);
         // Teams web's Ctrl+Alt+G: go to a chat by name, from anywhere
@@ -3355,6 +3370,7 @@ impl App {
             KeyCode::Char('s') => self.toggle_save(),
             KeyCode::Char('e') => self.edit_selected(),
             KeyCode::Char('h') => self.open_history(),
+            KeyCode::Char('a') => self.open_author_card(),
             KeyCode::Char('w') => {
                 if let Some(k) = self.selected_msg.clone() {
                     self.who_reacted(&k, None);
@@ -3411,6 +3427,9 @@ impl App {
             }
             MouseEventKind::Down(MouseButton::Left | MouseButton::Right) if self.chat_menu.is_some() => {
                 self.click_chat_menu(x, y);
+            }
+            MouseEventKind::Down(MouseButton::Left | MouseButton::Right) if self.card.is_some() => {
+                self.click_card(x, y);
             }
             MouseEventKind::Down(MouseButton::Left) => {
                 self.status.clear();
@@ -3573,7 +3592,8 @@ impl App {
             T::Image(url) if self.picking.is_none() => return self.open_image(url.clone()),
             T::Download { url, name } if self.picking.is_none() => return self.download_file(url.clone(), name.clone()),
             T::Quoted(id) if self.picking.is_none() => return self.go_to_quoted(id.clone()),
-            T::Link(_) | T::Image(_) | T::Download { .. } | T::Quoted(_) | T::Bar(_) => return,
+            T::Person(mri) if self.picking.is_none() => return self.open_card(mri.clone(), x, y + 1),
+            T::Link(_) | T::Image(_) | T::Download { .. } | T::Quoted(_) | T::Person(_) | T::Bar(_) => return,
         };
         // picking messages to forward: a click picks or unpicks
         if self.picking.is_some() {
@@ -3600,7 +3620,7 @@ impl App {
                 self.picker = None;
                 self.toggle_reaction(&key);
             }
-            T::Link(_) | T::Image(_) | T::Download { .. } | T::Quoted(_) | T::Bar(_) => {}
+            T::Link(_) | T::Image(_) | T::Download { .. } | T::Quoted(_) | T::Person(_) | T::Bar(_) => {}
         }
     }
 
@@ -3876,6 +3896,7 @@ impl App {
         self.draw_status(f, status);
         self.draw_text_selection(f.buffer_mut());
         self.draw_chat_menu(f);
+        self.draw_card(f);
         paint_emoji_trailing_cells(f.buffer_mut());
     }
 
@@ -4778,7 +4799,7 @@ impl App {
                 }
                 Focus::Messages if self.picker.is_some() => "type to search · ←↑↓→ pick · Enter react · Backspace · Esc close",
                 Focus::Messages if self.picking.is_some() => "FORWARD SEVERAL · ↑↓ move · Space pick · Enter choose the chat · Esc cancel",
-                Focus::Messages => "↑↓ select · Enter/r reply · e edit · m or ⋯ more · f forward (F several) · c copy link · y copy text · s save · u unread · d delete · 1-4 or + react · w who reacted (or right-click a reaction) · p pin · Alt+P all pinned · h history · Esc back",
+                Focus::Messages => "↑↓ select · Enter/r reply · e edit · m or ⋯ more · f forward (F several) · c copy link · y copy text · s save · u unread · d delete · 1-4 or + react · w who reacted (or right-click a reaction) · p pin · Alt+P all pinned · a author's card (or click the name) · h history · Esc back",
             };
             (hints.to_string(), Style::new().fg(Color::DarkGray))
         };

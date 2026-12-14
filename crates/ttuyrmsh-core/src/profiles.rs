@@ -86,6 +86,11 @@ pub struct ShortProfile {
     pub job_title: Option<String>,
     #[serde(default)]
     pub department: Option<String>,
+    #[serde(rename = "companyName", default)]
+    pub company_name: Option<String>,
+    /// "Member", "Guest"…
+    #[serde(rename = "userType", default)]
+    pub user_type: Option<String>,
 }
 
 pub async fn fetch_short_profiles(

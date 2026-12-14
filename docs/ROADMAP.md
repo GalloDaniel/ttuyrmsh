@@ -496,7 +496,11 @@ to be confirmed with `inventory`):
         Read with the chat's details, so on opening and every 30 s, not
         live. Checked by reading real horizons and with fake ones; the line
         on a real chat is left to the user's eye
-  - [ ] profile card on the author's name
+  - [x] profile card on the author's name: a click on it (groups) or `a` on
+        a selected message; name, presence and status message, job,
+        department, company, guest, email (fetchShortProfile and presence).
+        Enter opens your chat with them, `y` copies the address. Teams' card
+        also has phone, office and local time, which this profile lacks
   - [ ] "Shared" tab: files and links of the chat, from the cache
   - [ ] your status and status message
 - **Inline image previews**, measured before deciding. Try

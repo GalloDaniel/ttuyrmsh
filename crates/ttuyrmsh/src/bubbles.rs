@@ -121,6 +121,8 @@ pub enum Target {
     Download { url: String, name: String },
     /// a reply's quote: go to the quoted message (its id)
     Quoted(String),
+    /// an author's name: their card (their MRI)
+    Person(String),
     /// (layout only) a row of buttons: each one's columns and target
     Bar(Vec<(usize, usize, Target)>),
 }
@@ -1362,6 +1364,9 @@ pub fn render(history: &[Message], o: &Opts) -> Rendered {
                 .unwrap_or_else(|| "?".into());
             // a long name in a narrow pane: cut, so the time still fits
             let name = crate::util::fit(&name, o.width.saturating_sub(width_of(&time) + 3)).trim_end().to_string();
+            if let Some(mri) = first.sender_mri() {
+                out.hits.push(Hit { line: out.lines.len(), x0: 1, x1: 1 + width_of(&name), target: Target::Person(mri.to_string()) });
+            }
             out.lines.push(Line::from(vec![
                 Span::raw(" "),
                 Span::styled(name, Style::new().fg(accent).add_modifier(Modifier::BOLD)),
