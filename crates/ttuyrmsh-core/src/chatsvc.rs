@@ -362,6 +362,8 @@ pub struct Page {
 /// stream: one per message, kept up to date there.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReminderRef {
+    /// its entry in the `48:reminders` stream
+    pub item_id: String,
     pub conversation: String,
     pub message_id: String,
     /// topic of the chat, when it has one
@@ -387,7 +389,9 @@ impl ReminderRef {
 
     fn from_activity(m: &Value) -> Option<Self> {
         let a = &m["properties"]["activity"];
-        if a["activityType"] != "reminder" {
+        // removed by Teams' "Remove reminder" on a done one
+        let deleted = matches!(&m["properties"]["isReminderDeleted"], Value::Bool(true)) || m["properties"]["isReminderDeleted"] == "true";
+        if a["activityType"] != "reminder" || deleted {
             return None;
         }
         let num = |v: &Value| v.as_i64().or_else(|| v.as_str().and_then(|t| t.parse().ok()));
@@ -395,6 +399,7 @@ impl ReminderRef {
         let conversation = a["sourceThreadId"].as_str()?.to_string();
         let message_id = num(&a["sourceMessageId"])?.to_string();
         Some(ReminderRef {
+            item_id: m["id"].as_str().unwrap_or_default().to_string(),
             conversation,
             message_id,
             topic: text(&a["sourceThreadTopic"]),
@@ -777,11 +782,19 @@ impl ChatClient {
         self.remind(conv_id, message_id, 0).await
     }
 
-    /// Teams' "Remove reminder".
-    pub async fn remove_reminder(&self, conv_id: &str, message_id: &str) -> Result<()> {
-        let mid: u64 = message_id.parse().context("reminders need a server message id")?;
-        let path = format!("/v1/users/ME/conversations/{}/rcmetadata/{mid}", encode(conv_id));
-        self.put_ok(&path, &json!({ "dr": true, "mid": mid }), "remove reminder").await
+    /// Teams' "Remove reminder": off the message; a done one the message
+    /// no longer has (404 RcmNotFound) is taken out of the `48:reminders`
+    /// stream instead, as Teams does.
+    pub async fn remove_reminder(&self, r: &ReminderRef) -> Result<()> {
+        let mid: u64 = r.message_id.parse().context("reminders need a server message id")?;
+        let path = format!("/v1/users/ME/conversations/{}/rcmetadata/{mid}", encode(&r.conversation));
+        match self.put_ok(&path, &json!({ "dr": true, "mid": mid }), "remove reminder").await {
+            Err(e) if format!("{e:#}").contains("RcmNotFound") && !r.item_id.is_empty() => {
+                let path = format!("/v1/users/ME/conversations/48%3Areminders/messages/{}/properties?name=isReminderDeleted", encode(&r.item_id));
+                self.put_ok(&path, &json!({ "isReminderDeleted": "true" }), "remove reminder").await
+            }
+            res => res,
+        }
     }
 
     /// Teams' "Mark as unread": the chat shows unread from `message` on,
@@ -1135,11 +1148,14 @@ mod tests {
             item("3", 1, "reminder", 900, 0),
             item("4", 2, "reminder", 2000, 0),
             item("2", 3, "reminder", 1000, 0),
+            json!({ "id": "7", "version": "7", "properties": { "isReminderDeleted": "true", "duedate": 1, "completeddate": 2,
+                "activity": { "activityType": "reminder", "sourceThreadId": "19:a@thread.v2", "sourceMessageId": 4 } } }),
             { "id": "6", "properties": { "activity": { "activityType": "savedMessage" } } },
         ]});
         let r = reminders_from(&page);
         let ids: Vec<&str> = r.iter().map(|r| r.message_id.as_str()).collect();
         assert_eq!(ids, ["3", "2", "1"]);
+        assert_eq!(r[2].item_id, "5");
         assert!(r[2].is_done() && !r[0].is_done());
         assert!(r[0].is_overdue(1500) && !r[1].is_overdue(1500) && !r[2].is_overdue(5000));
         assert_eq!((r[0].sender.as_deref(), r[0].preview.as_deref(), r[0].topic.as_deref()), (Some("Ana"), Some("oi"), None));

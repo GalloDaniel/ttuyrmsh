@@ -126,8 +126,6 @@ enum Msg {
     Reminders(Result<Vec<ReminderRef>>),
     /// read the reminders again (after a change)
     ReloadReminders,
-    /// a done reminder Teams has no record of: hide it
-    ReminderGone(ReminderRef),
     Synced(Result<Vec<Event>>),
     Sent {
         conv: String,
@@ -404,8 +402,6 @@ struct App {
     /// each card's ✓ and ⋯ buttons: (x, y, index)
     reminders_done: Vec<(u16, u16, usize)>,
     reminders_more: Vec<(u16, u16, usize)>,
-    /// done reminders Teams has nothing left of ("conv|message"), hidden
-    reminders_hidden: HashSet<String>,
     /// a reload was asked for while one was running: run another after it
     saved_reload: bool,
     /// link to the page before the oldest loaded one; `None` inside = start reached
@@ -719,7 +715,6 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         reminders_chips: Vec::new(),
         reminders_done: Vec::new(),
         reminders_more: Vec::new(),
-        reminders_hidden: HashSet::new(),
         older: HashMap::new(),
         loading_older: HashSet::new(),
         drawn: (String::new(), 0),
@@ -738,7 +733,6 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
     }
     app.load_convs();
     app.load_saved();
-    app.load_hidden_reminders();
     app.load_reminders();
     // the search index, for messages stored before it existed: in steps,
     // so the cache stays free for the screen
@@ -1962,7 +1956,6 @@ impl App {
             Msg::ReloadSaved => self.load_saved(),
             Msg::Reminders(res) => self.on_reminders(res),
             Msg::ReloadReminders => self.load_reminders(),
-            Msg::ReminderGone(r) => self.reminder_gone(r),
             Msg::Saved(res) => {
                 self.saved_loading = false;
                 match res {

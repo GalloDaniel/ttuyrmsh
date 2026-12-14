@@ -76,8 +76,7 @@ impl App {
     pub(super) fn on_reminders(&mut self, res: Result<Vec<ReminderRef>>) {
         self.reminders_loading = false;
         match res {
-            // done ones Teams has nothing left of: hidden (see `ReminderGone`)
-            Ok(list) => self.reminders = list.into_iter().filter(|r| !(r.is_done() && self.reminders_hidden.contains(&hidden_key(r)))).collect(),
+            Ok(list) => self.reminders = list,
             Err(e) => self.status = format!("could not load reminders: {e:#}"),
         }
         self.reminders_sel = self.reminders_sel.min(self.shown_reminders().len().saturating_sub(1));
@@ -123,12 +122,12 @@ impl App {
                 let c = b.client().await?;
                 match what {
                     RemAct::Done => c.complete_reminder(&r.conversation, &r.message_id).await,
-                    RemAct::Remove => c.remove_reminder(&r.conversation, &r.message_id).await,
+                    RemAct::Remove => c.remove_reminder(&r).await,
                     RemAct::Move(_) => c.remind(&r.conversation, &r.message_id, at.map_or(0, |a| a.timestamp_millis())).await,
                 }
             }
             .await;
-            reminder_result(&tx, &r, what, res).await;
+            reminder_result(&tx, res).await;
         });
     }
 
@@ -146,8 +145,8 @@ impl App {
         self.status = "reminder removed".into();
         let (b, tx) = (self.backend.clone(), self.tx.clone());
         tokio::spawn(async move {
-            let res = async { b.client().await?.remove_reminder(&r.conversation, &r.message_id).await }.await;
-            reminder_result(&tx, &r, RemAct::Remove, res).await;
+            let res = async { b.client().await?.remove_reminder(&r).await }.await;
+            reminder_result(&tx, res).await;
         });
     }
 
@@ -378,43 +377,11 @@ impl App {
     }
 }
 
-impl App {
-    /// The hidden ones, from the cache.
-    pub(super) fn load_hidden_reminders(&mut self) {
-        let list = self.backend.cache.as_ref().and_then(|c| c.meta(HIDDEN_KEY).ok().flatten());
-        self.reminders_hidden = list.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-    }
-
-    /// A done reminder Teams keeps listing but has nothing left of (its
-    /// remove answers "Rcm not found"): hidden from now on, here only.
-    pub(super) fn reminder_gone(&mut self, r: ReminderRef) {
-        self.reminders_hidden.insert(hidden_key(&r));
-        self.reminders.retain(|x| !(x.conversation == r.conversation && x.message_id == r.message_id && x.is_done()));
-        if let Some(c) = self.backend.cache.as_ref() {
-            let list: Vec<&String> = self.reminders_hidden.iter().collect();
-            let _ = c.set_meta(HIDDEN_KEY, &serde_json::to_string(&list).unwrap_or_default());
-        }
-        self.status = "reminder removed (Teams had only its record left)".into();
-    }
-}
-
-const HIDDEN_KEY: &str = "reminders_hidden";
-
-fn hidden_key(r: &ReminderRef) -> String {
-    format!("{}|{}", r.conversation, r.message_id)
-}
-
-/// After a change: its error said, or the gone case handled; then the
-/// list again, as the stream has it a moment later.
-async fn reminder_result(tx: &mpsc::UnboundedSender<Msg>, r: &ReminderRef, what: RemAct, res: Result<()>) {
-    match res {
-        Err(e) if what == RemAct::Remove && format!("{e:#}").contains("RcmNotFound") => {
-            let _ = tx.send(Msg::ReminderGone(r.clone()));
-        }
-        Err(e) => {
-            let _ = tx.send(Msg::Status(format!("reminder: {e:#}")));
-        }
-        Ok(()) => {}
+/// After a change: its error said; then the list again, as the stream has
+/// it a moment later.
+async fn reminder_result(tx: &mpsc::UnboundedSender<Msg>, res: Result<()>) {
+    if let Err(e) = res {
+        let _ = tx.send(Msg::Status(format!("reminder: {e:#}")));
     }
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let _ = tx.send(Msg::ReloadReminders);

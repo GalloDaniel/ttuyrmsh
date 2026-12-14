@@ -121,7 +121,7 @@ messages you saved: `Enter` opens the chat at that message. Under it,
 the messages Teams will remind you of, the soonest first, with chips to
 filter as Teams does (Overdue, Upcoming, Done; `f` or a click); `Enter`
 opens the message, `x` marks it done, `1`–`5` moves it (20 min, 1 h, 3 h,
-tomorrow or next week at 9:00), `d` removes it; each card has ✓ (mark done) and ⋯ (a menu with all of that; `m` opens it). A done reminder Teams keeps listing but has nothing left of (removing it answers "Rcm not found") is hidden here from then on. The `@` of a
+tomorrow or next week at 9:00), `d` removes it; each card has ✓ (mark done) and ⋯ (a menu with all of that; `m` opens it). The `@` of a
 1:1 chat takes the person's presence color: green available, red busy,
 yellow away, pink out of office, gray offline (asked only for the chats on
 screen, when they scroll in and then every minute). In a chat,

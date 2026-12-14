@@ -236,8 +236,12 @@ to be confirmed with `inventory`):
        one `reminder` activity per message (`sourceThreadId`,
        `sourceMessageId`, `messagePreview`, `sourceUserImDisplayName`),
        `properties.duedate` and `completeddate` (0 while open); removed
-       ones leave it. In the panel: Overdue, Upcoming, Done as Teams'
-       chips. Done.
+       ones leave it. A done one may have nothing left on its message
+       (`dr` answers 404 RcmNotFound): Teams then sets
+       `isReminderDeleted` on the stream entry, `PUT
+       /v1/users/ME/conversations/48:reminders/messages/{entry}/properties?name=isReminderDeleted`
+       `{"isReminderDeleted": "true"}`, and the list skips such entries.
+       In the panel: Overdue, Upcoming, Done as Teams' chips. Done.
      - mark as unread: not the read marker (moving it back is ignored) but
        `consumptionHorizonBookmark` = "<msg id - 1>;<now>;<cmid>"; cleared
        to "0;<now>;0" when the chat is opened (we do it too: the read
