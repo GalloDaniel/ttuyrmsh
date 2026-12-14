@@ -448,7 +448,25 @@ to be confirmed with `inventory`):
 - **Navigation as in Teams**, in polishing rounds: compare a Teams web
   screen with ours in the Notes chat (headless Chrome capture next to a
   pty snapshot) and close the gaps. Done so far: the pinned bar, block
-  spacing, the chat list chips.
+  spacing, the chat list chips. Next, all agreed on 2026-12-14, in this
+  order:
+  - [ ] draft per chat (today the text follows you to the next chat)
+  - [ ] "↓ N new" when scrolled up; a click goes to the end
+  - [ ] day separators (Today, Yesterday, the date)
+  - [ ] a click on a reply's quote goes to the quoted message
+  - [ ] previous / next chat and "go to chat" from anywhere
+  - [ ] who reacted (a click on a reaction chip)
+  - [ ] search in this chat
+  - [ ] "new messages" line, opening at the first unread
+  - [ ] the chat's menu in the list and the header's ⋯: mark unread, move
+        to section, remove from section, copy link, hide
+  - [ ] the pinned bar's menu: unpin, all pinned
+  - [ ] unread count in the terminal title
+  - [ ] mute a chat
+  - [ ] "Seen" on your last message (`consumptionhorizons`)
+  - [ ] profile card on the author's name
+  - [ ] "Shared" tab: files and links of the chat, from the cache
+  - [ ] your status and status message
 - **Inline image previews**, measured before deciding. Try
   `ratatui-image` with each protocol it picks (sixel, kitty graphics,
   iTerm2 inline images, Unicode half-blocks) and record peak and steady
