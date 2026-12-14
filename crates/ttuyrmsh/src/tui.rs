@@ -238,6 +238,8 @@ struct App {
     /// (conversation, message id, pages tried): select it once loaded
     jump_to: Option<(String, String, u32)>,
     join_button: Option<Rect>,
+    /// toolbar buttons on screen: (row, x0, x1, tool)
+    toolbar_hits: Vec<(u16, u16, u16, Tool)>,
 
     // ---- mouse ----
     mouse: bool,
@@ -262,6 +264,37 @@ struct App {
     /// scroll the selected message into view on the next draw
     follow_selection: bool,
 }
+
+/// A button of the toolbar above the message box.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Tool {
+    Bold,
+    Italic,
+    Strike,
+    Code,
+    List,
+    Numbered,
+    Quote,
+    Link,
+    Table,
+    Image,
+    Preview,
+}
+
+/// (tool, icon, name, key) in toolbar order.
+const TOOLS: [(Tool, &str, &str, &str); 11] = [
+    (Tool::Bold, "B", "bold", "Ctrl+B"),
+    (Tool::Italic, "I", "italic", "Alt+I"),
+    (Tool::Strike, "S", "strike", "Alt+S"),
+    (Tool::Code, "‹›", "code", "Ctrl+E"),
+    (Tool::List, "•", "list", "Alt+L"),
+    (Tool::Numbered, "1.", "numbered", "Alt+N"),
+    (Tool::Quote, "❝", "quote", "Alt+Q"),
+    (Tool::Link, "⛓", "link", "Alt+K"),
+    (Tool::Table, "▦", "table", "Alt+T"),
+    (Tool::Image, "▣", "image", "Alt+V"),
+    (Tool::Preview, "◐", "preview", "Ctrl+P"),
+];
 
 /// Kind of the last composer edit: runs of the same kind undo together.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -457,6 +490,7 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         drawn: (String::new(), 0),
         jump_to: None,
         join_button: None,
+        toolbar_hits: Vec::new(),
     };
     // the chat list from disk right away; the network one replaces it
     if let Some(cached) = app.backend.cache.as_ref().and_then(|c| c.conversations(200).ok()) {
@@ -1752,6 +1786,61 @@ impl App {
 
     /// Ctrl+B / Ctrl+E: wraps the word left of the cursor in `mark`
     /// (`**bold**`, `` `code` ``), or opens an empty pair when there is none.
+    /// A toolbar button or its key: Markdown into the draft, where the
+    /// cursor is.
+    fn tool(&mut self, t: Tool) {
+        match t {
+            Tool::Bold => self.wrap_word("**"),
+            Tool::Italic => self.wrap_word("*"),
+            Tool::Strike => self.wrap_word("~~"),
+            Tool::Code => self.wrap_word("`"),
+            Tool::List => self.toggle_prefix("- "),
+            Tool::Numbered => self.toggle_prefix("1. "),
+            Tool::Quote => self.toggle_prefix("> "),
+            Tool::Link => {
+                // [word](|) with the cursor where the address goes
+                self.checkpoint(Edit::None);
+                let mut start = self.cursor;
+                while start > 0 && !self.input[start - 1].is_whitespace() {
+                    start -= 1;
+                }
+                self.input.insert(start, '[');
+                self.cursor += 1;
+                let tail: Vec<char> = "](https://)".chars().collect();
+                self.input.splice(self.cursor..self.cursor, tail);
+                self.cursor += "](https://".chars().count();
+            }
+            Tool::Table => {
+                self.checkpoint(Edit::None);
+                let at_start = self.cursor == 0 || self.input[self.cursor - 1] == '\n';
+                let template = format!("{}| a | b |\n|---|---|\n| ", if at_start { "" } else { "\n" });
+                let n = template.chars().count();
+                self.input.splice(self.cursor..self.cursor, template.chars().chain(" |  |".chars()));
+                self.cursor += n;
+            }
+            Tool::Image => self.attach_clipboard(),
+            Tool::Preview => self.preview = !self.preview,
+        }
+        self.preview = self.preview && t == Tool::Preview || self.preview && t == Tool::Image;
+    }
+
+    /// Adds `prefix` at the start of the cursor's line, or takes it away.
+    fn toggle_prefix(&mut self, prefix: &str) {
+        self.checkpoint(Edit::None);
+        let mut start = self.cursor;
+        while start > 0 && self.input[start - 1] != '\n' {
+            start -= 1;
+        }
+        let p: Vec<char> = prefix.chars().collect();
+        if self.input[start..].starts_with(&p) {
+            self.input.drain(start..start + p.len());
+            self.cursor = self.cursor.saturating_sub(p.len()).max(start);
+        } else {
+            self.input.splice(start..start, p.iter().copied());
+            self.cursor += p.len();
+        }
+    }
+
     fn wrap_word(&mut self, mark: &str) {
         self.checkpoint(Edit::None);
         let mark: Vec<char> = mark.chars().collect();
@@ -1806,8 +1895,15 @@ impl App {
             KeyCode::Enter if alt || shift => self.insert('\n'),
             KeyCode::Enter => self.send(),
             KeyCode::Char('o') if ctrl => self.open_in_browser(),
-            KeyCode::Char('v') if alt => self.attach_clipboard(),
-            KeyCode::Char('p') if ctrl => self.preview = !self.preview,
+            KeyCode::Char('v') if alt => self.tool(Tool::Image),
+            KeyCode::Char('p') if ctrl => self.tool(Tool::Preview),
+            KeyCode::Char('i') if alt => self.tool(Tool::Italic),
+            KeyCode::Char('s') if alt => self.tool(Tool::Strike),
+            KeyCode::Char('l') if alt => self.tool(Tool::List),
+            KeyCode::Char('n') if alt => self.tool(Tool::Numbered),
+            KeyCode::Char('q') if alt => self.tool(Tool::Quote),
+            KeyCode::Char('k') if alt => self.tool(Tool::Link),
+            KeyCode::Char('t') if alt => self.tool(Tool::Table),
             KeyCode::Backspace if self.cursor == 0 && self.input.is_empty() && !self.attachments.is_empty() => {
                 self.attachments.pop();
             }
@@ -2023,6 +2119,10 @@ impl App {
                         self.focus = Focus::Messages;
                         self.open_saved_message(n);
                     }
+                } else if let Some(&(_, _, _, t)) = self.toolbar_hits.iter().find(|(ty, x0, x1, _)| *ty == y && (*x0..*x1).contains(&x)) {
+                    self.focus = Focus::Input;
+                    self.selected_msg = None;
+                    self.tool(t);
                 } else if inside(self.input_area) && self.open.is_some() {
                     self.selected_msg = None;
                     self.focus = Focus::Input;
@@ -2418,8 +2518,9 @@ impl App {
             Some(p) => p.len().clamp(1, 12) as u16 + 2,
             None => input_lines.len().clamp(1, 6) as u16 + 2,
         };
-        let [msgs_area, input_area] =
-            Layout::vertical([Constraint::Min(3), Constraint::Length(input_h)]).areas(area);
+        let [msgs_area, toolbar_area, input_area] =
+            Layout::vertical([Constraint::Min(3), Constraint::Length(1), Constraint::Length(input_h)]).areas(area);
+        self.draw_toolbar(f, toolbar_area);
 
         // conversation
         let conv = self.conv(&id).cloned();
@@ -2590,6 +2691,35 @@ impl App {
                 input_area.y + 1 + (cursor_pos.0 - offset) as u16,
             ));
         }
+    }
+
+    /// One row of buttons above the message box: names when they fit,
+    /// else icons only.
+    fn draw_toolbar(&mut self, f: &mut Frame, area: Rect) {
+        self.toolbar_hits.clear();
+        let full: usize = TOOLS.iter().map(|(_, i, n, _)| width_of(i) + width_of(n) + 4).sum();
+        let named = full <= area.width as usize;
+        let mut spans = Vec::new();
+        let mut x = area.x + 1;
+        for (t, icon, name, _) in TOOLS {
+            let label = if named { format!(" {icon} {name} ") } else { format!("{icon}") };
+            let w = width_of(&label) as u16;
+            if x + w > area.right() {
+                break;
+            }
+            let on = t == Tool::Preview && self.preview || t == Tool::Image && !self.attachments.is_empty();
+            let st = if on {
+                Style::new().bg(Color::Rgb(70, 80, 120)).fg(Color::White)
+            } else {
+                Style::new().bg(Color::Rgb(36, 40, 48)).fg(Color::Rgb(170, 175, 190))
+            };
+            let st = if t == Tool::Bold { st.add_modifier(Modifier::BOLD) } else if t == Tool::Italic { st.add_modifier(Modifier::ITALIC) } else if t == Tool::Strike { st.add_modifier(Modifier::CROSSED_OUT) } else { st };
+            self.toolbar_hits.push((area.y, x, x + w, t));
+            spans.push(Span::styled(label, st));
+            spans.push(Span::raw(" "));
+            x += w + 1;
+        }
+        f.render_widget(Paragraph::new(Line::from(spans)), Rect { x: area.x + 1, width: area.width.saturating_sub(1), ..area });
     }
 
     /// The saved messages, as cards: who, where and when, then the start
@@ -2885,7 +3015,7 @@ impl App {
                 Focus::Filter => "type to filter · Enter open · Esc clear",
                 Focus::Input if self.editing.is_some() => "Enter save the edit · Alt+Enter newline · Esc cancel the edit",
                 Focus::Input if self.reply_to.is_some() => "Enter send reply · Alt+Enter newline · Esc cancel reply",
-                Focus::Input => "Enter send · Alt+Enter newline · **b** *i* ~~s~~ `code` ```block``` > - 1. · Ctrl+P preview · Alt+V paste image · drop image files · Ctrl+Z/Y undo · ↑ messages · Esc chats · F2 mouse",
+                Focus::Input => "Enter send · Alt+Enter newline · toolbar: Ctrl+B bold · Alt+I italic · Alt+S strike · Ctrl+E code · Alt+L/N/Q list/numbered/quote · Alt+K link · Alt+T table · Alt+V image · Ctrl+P preview · drop image files · Ctrl+Z/Y undo · ↑ messages · Esc chats",
                 Focus::Messages if self.open.as_deref() == Some(SAVED_ID) => {
                     "↑↓ pick · Enter go to the message · s un-save · y copy · r refresh · Esc chats"
                 }

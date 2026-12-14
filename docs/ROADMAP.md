@@ -206,7 +206,9 @@ to be confirmed with `inventory`):
    - **Toolbar above the message box**, like Teams': formatting (bold,
      italic, code, list, quote, link, insert table), attach, and later AI
      help and scheduled send. Clickable, each button with its shortcut;
-     icons only on narrow terminals.
+     icons only on narrow terminals. Done: one row above the box (B I S
+     code, list, numbered, quote, link, table, image, preview); formatting
+     goes into the draft as Markdown, so the Write tab shows what was done.
    - **Message box tabs**: Write · Preview, later · Claude (the talkback,
      step 11). Preview shows the message exactly as its bubble will look,
      reusing the same Markdown → HTML → bubble path used for sending and
