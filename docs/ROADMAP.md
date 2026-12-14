@@ -252,7 +252,9 @@ to be confirmed with `inventory`):
    (`POST /v1/threads`, everyone Admin as Teams does) right before its
    first message, so nothing exists until something is sent. Group
    commands in the message box: `/rename`, `/add @…`, `/remove @…`,
-   `/members`, `/leave` (Enter twice). Not yet: roles in `/members`.
+   `/members`, `/leave` (Enter twice), and a people panel like Teams'
+   (`Ctrl+G` or the header button): presence, rename, add with search,
+   remove, leave, Enter on someone opens the 1:1. Not yet: roles.
 8. **Search**: local first with SQLite FTS5 over the cache filled by the
    backfill (instant, no network, no new token), server search for what
    was never downloaded. Local done: a contentless FTS5 table (`search`, the

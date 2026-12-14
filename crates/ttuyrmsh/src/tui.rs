@@ -30,7 +30,7 @@ use ratatui::buffer::CellDiffOption;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph};
+use ratatui::widgets::{Block, Clear, List, ListItem, ListState, Paragraph};
 use ratatui::Frame;
 use serde_json::json;
 use tokio::sync::{mpsc, Mutex, Notify};
@@ -158,6 +158,43 @@ enum Focus {
     NewChat,
     /// searching the cached messages (Ctrl+F)
     Search,
+    /// the group's people panel (Ctrl+G or the 👥 button)
+    Members,
+}
+
+/// The people panel of a group chat.
+struct Members {
+    conv: String,
+    sel: usize,
+    mode: MembersMode,
+    /// a row that asked "again to confirm" (remove someone, leave)
+    armed: Option<usize>,
+}
+
+#[derive(PartialEq)]
+enum MembersMode {
+    Browse,
+    /// the new name being typed
+    Rename(String),
+    /// a name being searched, and the pick among the matches
+    Add(String, usize),
+}
+
+/// A row of the people panel.
+#[derive(Clone, PartialEq)]
+enum MemberRow {
+    Rename,
+    Add,
+    Person(String),
+    Leave,
+}
+
+/// What a group can be asked to do.
+enum GroupAction {
+    Rename(String),
+    Add(Vec<html::Mention>),
+    Remove(Vec<html::Mention>),
+    Leave,
 }
 
 /// The message search: what is typed and what the cache found.
@@ -248,6 +285,12 @@ struct App {
     people_asking: Option<String>,
     new_chat: Option<NewChat>,
     search: Option<Search>,
+    members: Option<Members>,
+    /// the group header's "👥 N people" button
+    people_button: Option<Rect>,
+    /// the people panel as drawn: its area and the screen row of each row
+    members_area: Rect,
+    members_hits: Vec<(u16, usize)>,
     /// chats made here, by id, until the service lists them
     fresh: HashMap<String, Fresh>,
     /// `/leave` waits for a second Enter in this chat
@@ -526,6 +569,10 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         people_asking: None,
         new_chat: None,
         search: None,
+        members: None,
+        people_button: None,
+        members_area: Rect::default(),
+        members_hits: Vec::new(),
         fresh: HashMap::new(),
         leave_armed: None,
         editing: None,
@@ -985,8 +1032,7 @@ impl App {
         }
         // the people picked with @ in the command
         let people: Vec<html::Mention> = self.mentions.iter().filter(|m| arg.contains(&format!("@{}", m.name))).cloned().collect();
-        let (b, tx, conv, me) = (self.backend.clone(), self.tx.clone(), conv.to_string(), self.me.clone());
-        let names = |p: &[html::Mention]| p.iter().map(|m| m.name.as_str()).collect::<Vec<_>>().join(", ");
+        let conv = conv.to_string();
         match cmd {
             "/members" => {
                 let members = self.info.get(&conv).map(|i| i.thread.members.clone()).unwrap_or_default();
@@ -994,48 +1040,13 @@ impl App {
                 list.sort();
                 self.status = format!("{} members: {}", list.len(), list.join(", "));
             }
-            "/rename" => {
-                self.status = if arg.is_empty() { "renaming back to the members' names…".into() } else { format!("renaming to {arg}…") };
-                tokio::spawn(async move {
-                    match async { b.client().await?.rename(&conv, &arg).await }.await {
-                        Ok(()) => {
-                            let _ = tx.send(Msg::Status("renamed".into()));
-                            let _ = tx.send(Msg::GroupChanged(conv));
-                        }
-                        Err(e) => {
-                            let _ = tx.send(Msg::Status(format!("not renamed: {e:#}")));
-                        }
-                    }
-                });
-            }
+            "/rename" => self.group_action(&conv, GroupAction::Rename(arg)),
             "/add" | "/remove" if people.is_empty() => {
                 self.status = format!("{cmd}: type @ and pick the people");
                 return true;
             }
-            "/add" | "/remove" => {
-                let add = cmd == "/add";
-                self.status = format!("{} {}…", if add { "adding" } else { "removing" }, names(&people));
-                let done = format!("{} {}", if add { "added" } else { "removed" }, names(&people));
-                tokio::spawn(async move {
-                    let res = async {
-                        let client = b.client().await?;
-                        for p in &people {
-                            if add {
-                                client.add_member(&conv, &p.mri).await?;
-                            } else {
-                                client.remove_member(&conv, &p.mri).await?;
-                            }
-                        }
-                        anyhow::Ok(())
-                    }
-                    .await;
-                    let _ = tx.send(Msg::Status(match res {
-                        Ok(()) => done,
-                        Err(e) => format!("{e:#}"),
-                    }));
-                    let _ = tx.send(Msg::GroupChanged(conv));
-                });
-            }
+            "/add" => self.group_action(&conv, GroupAction::Add(people)),
+            "/remove" => self.group_action(&conv, GroupAction::Remove(people)),
             _ => {
                 // /leave: Enter twice
                 if self.leave_armed.as_deref() != Some(conv.as_str()) {
@@ -1044,20 +1055,60 @@ impl App {
                     return true;
                 }
                 self.leave_armed = None;
-                tokio::spawn(async move {
-                    match async { b.client().await?.remove_member(&conv, &me).await }.await {
-                        Ok(()) => {
-                            let _ = tx.send(Msg::Left(conv));
-                        }
-                        Err(e) => {
-                            let _ = tx.send(Msg::Status(format!("could not leave: {e:#}")));
-                        }
-                    }
-                });
+                self.group_action(&conv, GroupAction::Leave);
             }
         }
         self.clear_input();
         true
+    }
+
+    /// Renames, adds, removes or leaves, in the background; the status
+    /// says how it went and the chat's people and name reload.
+    fn group_action(&mut self, conv: &str, action: GroupAction) {
+        let (b, tx, conv, me) = (self.backend.clone(), self.tx.clone(), conv.to_string(), self.me.clone());
+        let names = |p: &[html::Mention]| p.iter().map(|m| m.name.as_str()).collect::<Vec<_>>().join(", ");
+        let (doing, done) = match &action {
+            GroupAction::Rename(t) if t.trim().is_empty() => ("renaming back to the members' names…".to_string(), "renamed".to_string()),
+            GroupAction::Rename(t) => (format!("renaming to {t}…"), "renamed".into()),
+            GroupAction::Add(p) => (format!("adding {}…", names(p)), format!("added {}", names(p))),
+            GroupAction::Remove(p) => (format!("removing {}…", names(p)), format!("removed {}", names(p))),
+            GroupAction::Leave => ("leaving…".into(), String::new()),
+        };
+        self.status = doing;
+        tokio::spawn(async move {
+            let res = async {
+                let client = b.client().await?;
+                match &action {
+                    GroupAction::Rename(t) => client.rename(&conv, t).await?,
+                    GroupAction::Add(p) => {
+                        for m in p {
+                            client.add_member(&conv, &m.mri).await?;
+                        }
+                    }
+                    GroupAction::Remove(p) => {
+                        for m in p {
+                            client.remove_member(&conv, &m.mri).await?;
+                        }
+                    }
+                    GroupAction::Leave => client.remove_member(&conv, &me).await?,
+                }
+                anyhow::Ok(())
+            }
+            .await;
+            match res {
+                Ok(()) if matches!(action, GroupAction::Leave) => {
+                    let _ = tx.send(Msg::Left(conv));
+                }
+                Ok(()) => {
+                    let _ = tx.send(Msg::Status(done));
+                    let _ = tx.send(Msg::GroupChanged(conv));
+                }
+                Err(e) => {
+                    let _ = tx.send(Msg::Status(format!("{e:#}")));
+                    let _ = tx.send(Msg::GroupChanged(conv));
+                }
+            }
+        });
     }
 
     /// The edited text replaces the message's (a reply keeps its quote);
@@ -1941,6 +1992,9 @@ impl App {
             self.quit = true;
             return;
         }
+        if ctrl && k.code == KeyCode::Char('g') && self.focus != Focus::Members {
+            return self.open_members();
+        }
         if ctrl && k.code == KeyCode::Char('f') && self.focus != Focus::Search {
             if self.backend.cache.is_none() {
                 self.status = "search needs the cache (it could not be opened)".into();
@@ -1982,6 +2036,7 @@ impl App {
             Focus::Messages => self.key_messages(k),
             Focus::NewChat => self.key_new_chat(k),
             Focus::Search => self.key_search(k),
+            Focus::Members => self.key_members(k),
         }
     }
 
@@ -2192,8 +2247,9 @@ impl App {
     /// Asks the organization for the @ being typed (2+ letters), one
     /// question at a time; answers are kept per query.
     fn search_people(&mut self) {
-        let q = match &self.new_chat {
-            Some(n) if self.focus == Focus::NewChat => n.query.clone(),
+        let q = match (&self.new_chat, &self.members) {
+            (Some(n), _) if self.focus == Focus::NewChat => n.query.clone(),
+            (_, Some(Members { mode: MembersMode::Add(q, _), .. })) if self.focus == Focus::Members => q.clone(),
             _ => match self.mention_query() {
                 Some((_, q)) => q,
                 None => return,
@@ -2221,7 +2277,14 @@ impl App {
     /// answer; not you, not who is picked already.
     fn new_chat_matches(&self) -> Vec<(String, String)> {
         let Some(n) = &self.new_chat else { return Vec::new() };
-        let words: Vec<String> = fold(&n.query).split_whitespace().map(str::to_string).collect();
+        let picked: Vec<String> = n.picked.iter().map(|(m, _)| m.clone()).collect();
+        self.people_matches(&n.query, &picked)
+    }
+
+    /// People whose name has every typed word as a word start: known names,
+    /// then the organization's answer; not you, not `skip`.
+    fn people_matches(&self, query: &str, skip: &[String]) -> Vec<(String, String)> {
+        let words: Vec<String> = fold(query).split_whitespace().map(str::to_string).collect();
         if words.is_empty() {
             return Vec::new();
         }
@@ -2231,7 +2294,7 @@ impl App {
         };
         let mut out: Vec<(String, String)> = Vec::new();
         let mut add = |m: &str, name: &str| {
-            if m != self.me && fits(name) && !out.iter().any(|(x, _)| x == m) && !n.picked.iter().any(|(x, _)| x == m) {
+            if m != self.me && fits(name) && !out.iter().any(|(x, _)| x == m) && !skip.iter().any(|x| x == m) {
                 out.push((m.to_string(), name.to_string()));
             }
         };
@@ -2240,7 +2303,7 @@ impl App {
         for (m, name) in known {
             add(m, name);
         }
-        let fq = fold(n.query.trim());
+        let fq = fold(query.trim());
         let found = self.people_found.iter().filter(|(k, _)| fq.starts_with(k.as_str())).max_by_key(|(k, _)| k.len()).map(|(_, v)| v);
         for (m, name) in found.into_iter().flatten() {
             add(m, name);
@@ -2282,6 +2345,285 @@ impl App {
             _ => {}
         }
         self.search_people();
+    }
+
+    /// The people panel of the open group chat.
+    fn open_members(&mut self) {
+        let Some(conv) = self.open.clone() else { return };
+        if self.conv(&conv).is_none_or(|c| c.kind() != ConversationKind::Group) {
+            self.status = "the people panel is for group chats".into();
+            return;
+        }
+        if self.fresh.contains_key(&conv) {
+            self.status = "send a first message to make the group, then change it".into();
+            return;
+        }
+        self.load_info(&conv);
+        let members = self.info.get(&conv).map(|i| i.thread.members.clone()).unwrap_or_default();
+        self.ask_presence(members);
+        self.members = Some(Members { conv, sel: 2, mode: MembersMode::Browse, armed: None });
+        self.focus = Focus::Members;
+    }
+
+    /// Presence of these people, if not asked yet.
+    fn ask_presence(&mut self, mris: Vec<String>) {
+        let mris: Vec<String> = mris.into_iter().filter(|m| *m != self.me && self.presence_asked.insert(m.clone())).collect();
+        if mris.is_empty() {
+            return;
+        }
+        let (b, tx) = (self.backend.clone(), self.tx.clone());
+        tokio::spawn(async move {
+            let mut found = HashMap::new();
+            for batch in mris.chunks(100) {
+                let mut s = b.session.lock().await;
+                if let Ok(p) = teams::presence(&b.http, &mut s, batch).await {
+                    found.extend(p);
+                }
+            }
+            let _ = tx.send(Msg::Presences(found));
+        });
+    }
+
+    /// The panel's rows: rename, add, everyone (you first, then by name),
+    /// leave.
+    fn member_rows(&self, conv: &str) -> Vec<MemberRow> {
+        let mut people: Vec<String> = self.info.get(conv).map(|i| i.thread.members.clone()).unwrap_or_default();
+        people.sort_by_key(|m| (*m != self.me, fold(self.names.get(m).unwrap_or("~"))));
+        let mut rows = vec![MemberRow::Rename, MemberRow::Add];
+        rows.extend(people.into_iter().map(MemberRow::Person));
+        rows.push(MemberRow::Leave);
+        rows
+    }
+
+    fn close_members(&mut self) {
+        self.members = None;
+        self.focus = if self.open.is_some() { Focus::Input } else { Focus::List };
+    }
+
+    fn key_members(&mut self, k: KeyEvent) {
+        let Some(st) = self.members.as_ref() else { return self.close_members() };
+        let conv = st.conv.clone();
+        if self.open.as_deref() != Some(conv.as_str()) {
+            return self.close_members();
+        }
+        let rows = self.member_rows(&conv);
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let Some(st) = self.members.as_mut() else { return };
+        match &mut st.mode {
+            MembersMode::Rename(name) => match k.code {
+                KeyCode::Esc => st.mode = MembersMode::Browse,
+                KeyCode::Enter => {
+                    let name = name.trim().to_string();
+                    st.mode = MembersMode::Browse;
+                    self.group_action(&conv, GroupAction::Rename(name));
+                }
+                KeyCode::Backspace => {
+                    name.pop();
+                }
+                KeyCode::Char('u') if ctrl => name.clear(),
+                KeyCode::Char(c) if !ctrl => name.push(c),
+                _ => {}
+            },
+            MembersMode::Add(q, n) => {
+                let (q, n) = (q.clone(), *n);
+                match k.code {
+                    KeyCode::Esc => st.mode = MembersMode::Browse,
+                    KeyCode::Down => st.mode = MembersMode::Add(q, n + 1),
+                    KeyCode::Up => st.mode = MembersMode::Add(q, n.saturating_sub(1)),
+                    KeyCode::Backspace => {
+                        let mut q = q;
+                        q.pop();
+                        st.mode = MembersMode::Add(q, 0);
+                    }
+                    KeyCode::Char(c) if !ctrl => st.mode = MembersMode::Add(format!("{q}{c}"), 0),
+                    KeyCode::Enter => {
+                        let members: Vec<String> = rows.iter().filter_map(|r| if let MemberRow::Person(m) = r { Some(m.clone()) } else { None }).collect();
+                        let found = self.people_matches(&q, &members);
+                        if let Some((mri, name)) = found.get(n.min(found.len().saturating_sub(1))).cloned() {
+                            if let Some(st) = self.members.as_mut() {
+                                st.mode = MembersMode::Browse;
+                            }
+                            if self.names.get(&mri).is_none() {
+                                self.names.insert(mri.clone(), name.clone());
+                            }
+                            self.group_action(&conv, GroupAction::Add(vec![html::Mention { name, mri, contact: false }]));
+                        }
+                        return;
+                    }
+                    _ => {}
+                }
+                self.search_people();
+            }
+            MembersMode::Browse => {
+                let row = rows.get(st.sel).cloned();
+                // anything but a second press disarms
+                let armed = st.armed.take();
+                match k.code {
+                    KeyCode::Esc => self.close_members(),
+                    KeyCode::Down | KeyCode::Char('j') => st.sel = (st.sel + 1).min(rows.len().saturating_sub(1)),
+                    KeyCode::Up | KeyCode::Char('k') => st.sel = st.sel.saturating_sub(1),
+                    KeyCode::Enter | KeyCode::Delete | KeyCode::Char('x') => {
+                        let sel = st.sel;
+                        self.member_action(&conv, sel, row, armed == Some(sel), k.code != KeyCode::Enter);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// Enter (or Delete / x: remove) on a row of the people panel.
+    fn member_action(&mut self, conv: &str, sel: usize, row: Option<MemberRow>, confirmed: bool, remove: bool) {
+        let arm = |app: &mut Self, what: String| {
+            if let Some(st) = app.members.as_mut() {
+                st.armed = Some(sel);
+            }
+            app.status = what;
+        };
+        match row {
+            Some(MemberRow::Rename) => {
+                let now = self.conv(conv).and_then(|c| c.topic().map(str::to_string)).unwrap_or_default();
+                if let Some(st) = self.members.as_mut() {
+                    st.mode = MembersMode::Rename(now);
+                }
+            }
+            Some(MemberRow::Add) => {
+                if let Some(st) = self.members.as_mut() {
+                    st.mode = MembersMode::Add(String::new(), 0);
+                }
+            }
+            Some(MemberRow::Person(m)) if m == self.me => self.status = "that's you: \"Leave the group\" is at the bottom".into(),
+            Some(MemberRow::Person(m)) if remove => {
+                let name = self.names.get(&m).unwrap_or("?").to_string();
+                if confirmed {
+                    self.group_action(conv, GroupAction::Remove(vec![html::Mention { name, mri: m, contact: false }]));
+                } else {
+                    arm(self, format!("Delete (or x) again to remove {name} from the group · anything else keeps them"));
+                }
+            }
+            Some(MemberRow::Person(m)) => {
+                // Enter on someone: your chat with them
+                let id = ttuyrmsh_core::chatsvc::one_on_one_id(&self.me, &m);
+                self.members = None;
+                if self.conv(&id).is_none() {
+                    self.fresh.insert(id.clone(), Fresh { members: None, creating: false, title: String::new() });
+                    if let Some(c) = self.fresh_conv(&id) {
+                        self.convs.push(c);
+                    }
+                    self.sort_convs();
+                }
+                self.select_id(Some(&id));
+                self.open_conv(&id);
+            }
+            Some(MemberRow::Leave) if confirmed => {
+                self.members = None;
+                self.focus = Focus::List;
+                self.group_action(conv, GroupAction::Leave);
+            }
+            Some(MemberRow::Leave) => arm(self, "Enter again to leave the group (you stop getting its messages)".into()),
+            None => {}
+        }
+    }
+
+    /// The people panel, over the top right of the conversation.
+    fn draw_members(&mut self, f: &mut Frame, over: Rect) {
+        self.members_hits.clear();
+        let Some(st) = &self.members else { return };
+        let rows = self.member_rows(&st.conv);
+        let w = over.width.min(48);
+        let list_h = rows.len() as u16 + 3;
+        let extra = match &st.mode {
+            MembersMode::Add(..) => 8,
+            MembersMode::Rename(_) => 2,
+            MembersMode::Browse => 0,
+        };
+        let h = (list_h + extra).min(over.height);
+        let area = Rect::new(over.right().saturating_sub(w), over.y, w, h);
+        self.members_area = area;
+        f.render_widget(Clear, area);
+        let block = Block::bordered()
+            .title(Span::styled(format!(" 👥 People ({}) ", rows.len() - 3), Style::new().add_modifier(Modifier::BOLD)))
+            .title_bottom(Line::styled(" Esc close ", Style::new().fg(Color::DarkGray)))
+            .border_style(self.border(true));
+        let inner = block.inner(area);
+        f.render_widget(block, area);
+        let width = inner.width as usize;
+        let sel_style = Style::new().bg(Color::Rgb(70, 80, 120)).fg(Color::White);
+        let action = Style::new().fg(Color::Rgb(150, 190, 230));
+        let mut lines: Vec<Line> = Vec::new();
+        let mut row_of_line: Vec<Option<usize>> = Vec::new();
+        for (i, r) in rows.iter().enumerate() {
+            let on = i == st.sel && st.mode == MembersMode::Browse;
+            let armed = st.armed == Some(i);
+            let line = match r {
+                MemberRow::Rename => Line::styled(fit(" ✎ Rename the group", width), if on { sel_style } else { action }),
+                MemberRow::Add => Line::styled(fit(" + Add people", width), if on { sel_style } else { action }),
+                MemberRow::Leave => Line::styled(
+                    fit(if armed { " ↩ Enter again to leave" } else { " ↩ Leave the group" }, width),
+                    if on { sel_style } else { Style::new().fg(Color::Rgb(220, 120, 120)) },
+                ),
+                MemberRow::Person(m) => {
+                    let me = *m == self.me;
+                    let name = if me { format!("{} (you)", self.display_name) } else { self.names.get(m).unwrap_or("…").to_string() };
+                    let dot = if me { Color::Rgb(90, 190, 90) } else { self.presences.get(m).and_then(presence_color).unwrap_or(Color::DarkGray) };
+                    let tail = if armed { "  Delete again: remove" } else if on && !me { "  Enter chat · Del remove" } else { "" };
+                    let base = if on { sel_style } else { Style::new() };
+                    let room = width.saturating_sub(3 + width_of(tail));
+                    Line::from(vec![
+                        Span::styled(" ● ", base.fg(dot)),
+                        Span::styled(fit(&name, room), base),
+                        Span::styled(tail.to_string(), base.fg(if armed { Color::Rgb(230, 120, 120) } else { Color::Gray })),
+                    ])
+                }
+            };
+            if i == 2 {
+                lines.push(Line::styled("─".repeat(width), Style::new().fg(Color::Rgb(60, 60, 60))));
+                row_of_line.push(None);
+            }
+            if matches!(r, MemberRow::Leave) {
+                lines.push(Line::styled("─".repeat(width), Style::new().fg(Color::Rgb(60, 60, 60))));
+                row_of_line.push(None);
+            }
+            lines.push(line);
+            row_of_line.push(Some(i));
+            // what the open row asks for, right under it
+            match (&st.mode, r) {
+                (MembersMode::Rename(name), MemberRow::Rename) => {
+                    lines.push(Line::from(vec![Span::styled("   name: ", Style::new().fg(Color::DarkGray)), Span::raw(name.clone()), Span::styled("▏", Style::new().fg(Color::White))]));
+                    lines.push(Line::styled("   Enter save · empty: members' names · Esc", Style::new().fg(Color::DarkGray)));
+                    row_of_line.extend([None, None]);
+                }
+                (MembersMode::Add(q, n), MemberRow::Add) => {
+                    lines.push(Line::from(vec![Span::styled("   name: ", Style::new().fg(Color::DarkGray)), Span::raw(q.clone()), Span::styled("▏", Style::new().fg(Color::White))]));
+                    row_of_line.push(None);
+                    let members: Vec<String> = rows.iter().filter_map(|r| if let MemberRow::Person(m) = r { Some(m.clone()) } else { None }).collect();
+                    let found = self.people_matches(q, &members);
+                    let shown = found.len().min(6);
+                    for (j, (_, name)) in found.iter().take(6).enumerate() {
+                        let st = if j == (*n).min(shown.saturating_sub(1)) { sel_style } else { Style::new() };
+                        lines.push(Line::styled(fit(&format!("     {name}"), width), st));
+                        row_of_line.push(None);
+                    }
+                    if q.trim().chars().count() >= 2 && found.is_empty() {
+                        lines.push(Line::styled(if self.people_asking.is_some() { "     searching…" } else { "     nobody found" }, Style::new().fg(Color::DarkGray)));
+                        row_of_line.push(None);
+                    }
+                    lines.push(Line::styled("   Enter add · Esc", Style::new().fg(Color::DarkGray)));
+                    row_of_line.push(None);
+                }
+                _ => {}
+            }
+        }
+        // keep the selected row in view
+        let height = inner.height as usize;
+        let sel_line = row_of_line.iter().position(|r| *r == Some(st.sel)).unwrap_or(0);
+        let skip = (sel_line + 3).saturating_sub(height).min(lines.len().saturating_sub(height));
+        for (k, r) in row_of_line.iter().enumerate().skip(skip).take(height) {
+            if let Some(i) = r {
+                self.members_hits.push((inner.y + (k - skip) as u16, *i));
+            }
+        }
+        f.render_widget(Paragraph::new(lines.into_iter().skip(skip).collect::<Vec<_>>()), inner);
     }
 
     fn key_search(&mut self, k: KeyEvent) {
@@ -2988,6 +3330,32 @@ impl App {
                 self.status.clear();
                 self.drag = None;
                 self.input_drag = false;
+                if self.focus == Focus::Members && !inside(self.members_area) {
+                    // a click outside closes the panel
+                    self.close_members();
+                    if self.people_button.is_some_and(inside) {
+                        return;
+                    }
+                }
+                if self.focus == Focus::Members {
+                    if let Some(&(_, i)) = self.members_hits.iter().find(|(ry, _)| *ry == y) {
+                        let conv = self.members.as_ref().map(|m| m.conv.clone()).unwrap_or_default();
+                        let rows = self.member_rows(&conv);
+                        if let Some(st) = self.members.as_mut() {
+                            st.mode = MembersMode::Browse;
+                            st.sel = i;
+                            st.armed = None;
+                        }
+                        // a click picks; on someone it only selects (Enter chats, Del removes)
+                        if !matches!(rows.get(i), Some(MemberRow::Person(_)) | Some(MemberRow::Leave)) {
+                            self.member_action(&conv, i, rows.get(i).cloned(), false, false);
+                        }
+                    }
+                    return;
+                }
+                if self.people_button.is_some_and(inside) {
+                    return self.open_members();
+                }
                 if inside(self.list_area) {
                     self.click_list(y);
                 } else if self.join_button.is_some_and(inside) {
@@ -3441,6 +3809,7 @@ impl App {
         f.render_widget(block, msgs_area);
         // header: who / what this conversation is, then a rule
         self.join_button = None;
+        self.people_button = None;
         let [head, rule, inner] = Layout::vertical([
             Constraint::Length(2),
             Constraint::Length(1),
@@ -3451,7 +3820,12 @@ impl App {
             let (lines, join) = self.header_lines(c, &title, head.width as usize);
             f.render_widget(Paragraph::new(lines), head);
             if let Some((x0, x1)) = join {
-                self.join_button = Some(Rect::new(head.x + x0 as u16, head.y, (x1 - x0) as u16, 1));
+                let r = Rect::new(head.x + x0 as u16, head.y, (x1 - x0) as u16, 1);
+                if c.kind() == ConversationKind::Group {
+                    self.people_button = Some(r);
+                } else {
+                    self.join_button = Some(r);
+                }
             }
         }
         f.render_widget(
@@ -3619,6 +3993,10 @@ impl App {
                 input_area.x + 1 + cursor_pos.1 as u16,
                 input_area.y + 1 + (cursor_pos.0 - offset) as u16,
             ));
+        }
+        self.members_area = Rect::default();
+        if self.focus == Focus::Members && self.members.as_ref().is_some_and(|m| m.conv == id) {
+            self.draw_members(f, msgs_area);
         }
     }
 
@@ -3992,7 +4370,22 @@ impl App {
                 } else {
                     format!(" {} people: {}", others.len() + 1, others.join(", "))
                 };
-                (vec![Span::styled(" 👥 ", dim), Span::styled(title.to_string(), bold)], l2)
+                let n = info.map_or(0, |i| i.thread.members.len());
+                let button = format!(" 👥 {n} people ▾ ");
+                let room = width.saturating_sub(width_of(&button) + 6);
+                let t = fit(title, room).trim_end().to_string();
+                let used = 4 + width_of(&t);
+                let gap = width.saturating_sub(used + width_of(&button) + 1).max(1);
+                join = Some((used + gap, used + gap + width_of(&button)));
+                (
+                    vec![
+                        Span::styled(" 👥 ", dim),
+                        Span::styled(t, bold),
+                        Span::raw(" ".repeat(gap)),
+                        Span::styled(button, bubbles::BUTTON_LABEL.patch(bubbles::BUTTON)),
+                    ],
+                    l2,
+                )
             }
         };
         (vec![Line::from(line1), Line::styled(fit(&line2, width).trim_end().to_string(), dim)], join)
@@ -4008,6 +4401,7 @@ impl App {
                 }
                 Focus::List => "↑↓/jk move · Enter open · / filter · n new chat · o meeting/web · r reload · z compact · q quit",
                 Focus::Filter => "type to filter · Enter open · Esc clear",
+                Focus::Members => "↑↓ pick · Enter rename / add / chat with them / leave · Delete or x remove someone (twice) · Esc close",
                 Focus::Search => "type words · ↑↓ pick · Enter open the chat at that message · Ctrl+F (later) back to these results · Esc close",
                 Focus::NewChat => "type a name · ↑↓ pick · Enter/Tab add · Enter (nothing typed) open the chat · Backspace remove · Esc cancel",
                 Focus::Input if !self.mention_matches().is_empty() => "@ mention · Tab/↑↓ pick · Enter insert · Esc close · 🪪 not in this chat: sends their contact card",
