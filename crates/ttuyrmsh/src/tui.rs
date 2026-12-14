@@ -157,12 +157,18 @@ enum Msg {
 
 type Tx = mpsc::UnboundedSender<Msg>;
 
+/// Pinned messages fetched with a chat's header (the bar cycles through them).
+const PINNED_SHOWN: usize = 5;
+const PIN_BAR_BG: Color = Color::Rgb(34, 36, 42);
+
 /// What the conversation header shows.
 struct ConvInfo {
     thread: ThreadInfo,
     /// 1:1 chats: the other person
     presence: Option<Presence>,
     profile: Option<ShortProfile>,
+    /// the first pinned messages, for the bar under the header
+    pinned_msgs: HashMap<String, Message>,
     fetched: std::time::Instant,
 }
 
@@ -412,6 +418,10 @@ struct App {
     /// (conversation, message id, pages tried): select it once loaded
     jump_to: Option<(String, String, u32)>,
     join_button: Option<Rect>,
+    /// the pinned bar: its text (goes to the message) and its "1/3" (next one)
+    pin_bar: Option<(Rect, Option<Rect>)>,
+    /// which pinned message the bar shows
+    pin_idx: usize,
     /// the message box's buttons on screen
     box_hits: Vec<(Rect, Tool)>,
     /// the open popup's items on screen (item number), and the popup
@@ -720,6 +730,8 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         drawn: (String::new(), 0),
         jump_to: None,
         join_button: None,
+        pin_bar: None,
+        pin_idx: 0,
         box_hits: Vec::new(),
         popup_hits: Vec::new(),
         popup_area: None,
@@ -837,7 +849,14 @@ impl App {
         let (b, tx, id) = (self.backend.clone(), self.tx.clone(), id.to_string());
         tokio::spawn(async move {
             let res = async {
-                let thread = b.client().await?.thread_info(&id).await.unwrap_or_default();
+                let client = b.client().await?;
+                let thread = client.thread_info(&id).await.unwrap_or_default();
+                let mut pinned_msgs = HashMap::new();
+                for mid in thread.pinned.iter().take(PINNED_SHOWN) {
+                    if let Ok(m) = client.message(&id, mid).await {
+                        pinned_msgs.insert(mid.clone(), m);
+                    }
+                }
                 let (presence, profile) = match other {
                     Some(other) => {
                         let mut s = b.session.lock().await;
@@ -853,7 +872,7 @@ impl App {
                     }
                     None => (None, None),
                 };
-                Ok(ConvInfo { thread, presence, profile, fetched: std::time::Instant::now() })
+                Ok(ConvInfo { thread, presence, profile, pinned_msgs, fetched: std::time::Instant::now() })
             }
             .await;
             let _ = tx.send(Msg::Info(id, res.map(Box::new)));
@@ -1589,6 +1608,7 @@ impl App {
         let id = id.to_string();
         self.open = Some(id.clone());
         self.scroll = 0;
+        self.pin_idx = 0;
         self.focus = Focus::Input;
         self.selected_msg = None;
         self.delete_armed = None;
@@ -3163,6 +3183,7 @@ impl App {
                 }
                 if inside(self.list_area) {
                     self.click_list(y);
+                } else if self.click_pin_bar(x, y) {
                 } else if self.join_button.is_some_and(inside) {
                     self.open_in_browser();
                 } else if self.open.as_deref() == Some(REMINDERS_ID) && inside(self.chat_area) {
@@ -3758,12 +3779,18 @@ impl App {
         // header: who / what this conversation is, then a rule
         self.join_button = None;
         self.people_button = None;
-        let [head, rule, inner] = Layout::vertical([
+        self.pin_bar = None;
+        let pinned_n = self.info.get(&id).map_or(0, |i| i.thread.pinned.len().min(PINNED_SHOWN));
+        let [head, rule, bar, inner] = Layout::vertical([
             Constraint::Length(2),
             Constraint::Length(1),
+            Constraint::Length((pinned_n > 0) as u16),
             Constraint::Min(1),
         ])
         .areas(framed);
+        if pinned_n > 0 {
+            self.draw_pin_bar(f, bar, &id, pinned_n);
+        }
         if let Some(c) = &conv {
             let (lines, buttons) = self.header_lines(c, &title, head.width as usize);
             f.render_widget(Paragraph::new(lines), head);
@@ -3955,6 +3982,62 @@ impl App {
 
     /// The saved messages, as cards: who, where and when, then the start
     /// of the message.
+    /// Teams' pinned bar: 📌 who · the text · when, and "1/3" when there
+    /// are more (a click there shows the next one).
+    fn draw_pin_bar(&mut self, f: &mut Frame, area: Rect, conv: &str, n: usize) {
+        self.pin_idx %= n;
+        let Some(mid) = self.info.get(conv).and_then(|i| i.thread.pinned.get(self.pin_idx)).cloned() else { return };
+        let m = self
+            .history
+            .get(conv)
+            .and_then(|h| h.iter().rev().find(|m| m.id.as_deref() == Some(mid.as_str())))
+            .or_else(|| self.info.get(conv).and_then(|i| i.pinned_msgs.get(&mid)));
+        let who = m
+            .and_then(|m| m.imdisplayname.clone())
+            .filter(|n| !n.is_empty())
+            .or_else(|| m.and_then(|m| m.sender_mri()).and_then(|s| self.names.get(s)).map(str::to_string))
+            .unwrap_or_default();
+        let text = m.map(|m| m.preview()).unwrap_or_else(|| "…".into());
+        let when = m.map(|m| message_time(m.time())).unwrap_or_default();
+        let count = if n > 1 { format!(" {}/{n} › ", self.pin_idx + 1) } else { String::new() };
+        let bg = Style::new().bg(PIN_BAR_BG);
+        let width = area.width as usize;
+        let head = format!(" 📌 {who}  ");
+        let tail = format!("  {when} ");
+        let room = width.saturating_sub(width_of(&head) + width_of(&tail) + width_of(&count));
+        let body = fit(&text.replace('\n', " "), room);
+        let line = Line::from(vec![
+            Span::styled(head.clone(), bg.fg(Color::Rgb(150, 150, 150))),
+            Span::styled(body.clone(), bg.add_modifier(Modifier::BOLD)),
+            Span::styled(tail.clone(), bg.fg(Color::Rgb(150, 150, 150))),
+            Span::styled(count.clone(), bg.fg(Color::Rgb(150, 150, 150))),
+        ]);
+        f.render_widget(Paragraph::new(line).style(bg), area);
+        let text_w = (width_of(&head) + width_of(&body) + width_of(&tail)) as u16;
+        let count_at = (n > 1).then(|| Rect::new(area.x + text_w, area.y, width_of(&count) as u16, 1));
+        self.pin_bar = Some((Rect::new(area.x, area.y, text_w, 1), count_at));
+    }
+
+    /// A click on the pinned bar: the next one, or to the message.
+    fn click_pin_bar(&mut self, x: u16, y: u16) -> bool {
+        let Some((text, count)) = self.pin_bar else { return false };
+        let inside = |r: Rect| r.contains(ratatui::layout::Position { x, y });
+        if count.is_some_and(inside) {
+            self.pin_idx += 1;
+            return true;
+        }
+        if !inside(text) {
+            return false;
+        }
+        let Some(conv) = self.open.clone() else { return true };
+        if let Some(mid) = self.info.get(&conv).and_then(|i| i.thread.pinned.get(self.pin_idx)).cloned() {
+            self.focus = Focus::Messages;
+            self.jump_to = Some((conv, mid, 0));
+            self.try_jump();
+        }
+        true
+    }
+
     fn draw_saved(&mut self, f: &mut Frame, area: Rect) {
         let focused = self.focus == Focus::Messages;
         let block = Block::bordered()
