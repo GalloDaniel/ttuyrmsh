@@ -305,6 +305,11 @@ struct App {
     typing: HashMap<String, HashMap<String, std::time::Instant>>,
     /// your own "typing…": the chat it went to, and when
     my_typing: Option<(String, std::time::Instant)>,
+    /// someone is typing in the open chat: the ticker redraws (the dots
+    /// of their bubble move)
+    animating: Arc<std::sync::atomic::AtomicBool>,
+    /// start of the dots' animation
+    epoch: std::time::Instant,
     /// when presence, the open chat's header and the saved list were last
     /// refreshed
     last_presence: std::time::Instant,
@@ -442,6 +447,20 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         last_input_ms: std::sync::atomic::AtomicU64::new(0),
     });
     let (tx, mut rx) = mpsc::unbounded_channel();
+
+    // while someone types in the open chat, a redraw every few hundred ms
+    let animating = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    {
+        let (tx, on) = (tx.clone(), animating.clone());
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(bubbles::TYPING_FRAME_MS)).await;
+                if on.load(std::sync::atomic::Ordering::Relaxed) && tx.send(Msg::Redraw).is_err() {
+                    break;
+                }
+            }
+        });
+    }
 
     // Terminal input lives on its own thread: crossterm's read() blocks.
     {
@@ -608,6 +627,8 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         push_down: None,
         typing: HashMap::new(),
         my_typing: None,
+        animating: animating.clone(),
+        epoch: std::time::Instant::now(),
         last_presence: std::time::Instant::now(),
         last_refresh: std::time::Instant::now(),
         people_button: None,
@@ -1583,7 +1604,7 @@ impl App {
 
     /// Names to look up for forwarded messages and thread/call events.
     fn remember_people(&mut self, msgs: &[Message]) {
-        let mut people: Vec<String> = msgs.iter().filter_map(Message::forwarded_from).collect();
+        let mut people: Vec<String> = msgs.iter().flat_map(Message::forwarded_senders).filter(|m| !m.is_empty()).collect();
         people.extend(msgs.iter().filter_map(Message::activity).flat_map(|a| a.people()));
         if !people.is_empty() {
             self.resolve_mris(people);
@@ -1662,9 +1683,26 @@ impl App {
         });
     }
 
-    /// Opens a link from a message. Teams and SharePoint/OneDrive links go
-    /// to the ttuyrmsh browser window, which is signed in (a default browser may loop on Teams'
-    /// sign-in); anything else to the default browser.
+    /// A file from a message into your Downloads folder, through Graph.
+    fn download_file(&mut self, url: String, name: String) {
+        self.status = format!("downloading {}…", fit(&name, 60).trim_end());
+        let (b, tx) = (self.backend.clone(), self.tx.clone());
+        tokio::spawn(async move {
+            let result = async {
+                let dir = ttuyrmsh_core::share::downloads_dir()?;
+                // the lock only for the token: the download may take long
+                let token = b.session.lock().await.token_for(&b.http, ttuyrmsh_core::share::GRAPH_RESOURCE).await?;
+                ttuyrmsh_core::share::download(&b.http, &token, &url, &name, &dir).await
+            }
+            .await;
+            let status = match result {
+                Ok(path) => format!("saved {}", path.display()),
+                Err(e) => format!("download: {e:#}"),
+            };
+            let _ = tx.send(Msg::Status(status));
+        });
+    }
+
     /// Opens your 1:1 chat with `mri` (made by its first message when new);
     /// yourself: your notes.
     fn chat_with(&mut self, mri: String) {
@@ -1681,6 +1719,9 @@ impl App {
         self.open_conv(&id);
     }
 
+    /// Opens a link from a message. Teams and SharePoint/OneDrive links go
+    /// to the ttuyrmsh browser window, which is signed in (a default browser may loop on Teams'
+    /// sign-in); anything else to the default browser.
     fn open_link(&mut self, url: String) {
         if let Some(mri) = url.strip_prefix(bubbles::PERSON_LINK) {
             return self.chat_with(mri.to_string());
@@ -1754,7 +1795,7 @@ impl App {
                 match res {
                     Ok(page) => {
                         let mut forwarded: Vec<String> =
-                            page.messages.iter().filter_map(Message::forwarded_from).collect();
+                            page.messages.iter().flat_map(Message::forwarded_senders).filter(|m| !m.is_empty()).collect();
                         // people named by thread and call events
                         forwarded.extend(page.messages.iter().filter_map(Message::activity).flat_map(|a| a.people()));
                         merge(self.history.entry(id.clone()).or_default(), page.messages);
@@ -2397,14 +2438,26 @@ impl App {
         self.search_people();
     }
 
+    /// Who is typing in the chat now (MRIs, sorted).
+    fn typing_now(&self, conv: &str) -> Vec<String> {
+        let mut who: Vec<String> = self
+            .typing
+            .get(conv)
+            .into_iter()
+            .flatten()
+            .filter(|(_, at)| at.elapsed() < TYPING_FOR)
+            .map(|(m, _)| m.clone())
+            .collect();
+        who.sort();
+        who
+    }
+
     /// "Ana is typing…" for the chat, when someone is.
     fn typing_line(&self, conv: &str) -> Option<String> {
         let mut who: Vec<String> = self
-            .typing
-            .get(conv)?
+            .typing_now(conv)
             .iter()
-            .filter(|(_, at)| at.elapsed() < TYPING_FOR)
-            .map(|(m, _)| self.names.get(m).map(|n| n.split_whitespace().next().unwrap_or(n).to_string()).unwrap_or_else(|| "someone".into()))
+            .map(|m| self.names.get(m).map(|n| n.split_whitespace().next().unwrap_or(n).to_string()).unwrap_or_else(|| "someone".into()))
             .collect();
         who.sort();
         match who.len() {
@@ -3149,7 +3202,8 @@ impl App {
             T::React { msg, .. } => msg.clone(),
             T::Link(url) if self.picking.is_none() => return self.open_link(url.clone()),
             T::Image(url) if self.picking.is_none() => return self.open_image(url.clone()),
-            T::Link(_) | T::Image(_) | T::Bar(_) => return,
+            T::Download { url, name } if self.picking.is_none() => return self.download_file(url.clone(), name.clone()),
+            T::Link(_) | T::Image(_) | T::Download { .. } | T::Bar(_) => return,
         };
         // picking messages to forward: a click picks or unpicks
         if self.picking.is_some() {
@@ -3176,7 +3230,7 @@ impl App {
                 self.picker = None;
                 self.toggle_reaction(&key);
             }
-            T::Link(_) | T::Image(_) | T::Bar(_) => {}
+            T::Link(_) | T::Image(_) | T::Download { .. } | T::Bar(_) => {}
         }
     }
 
@@ -3668,6 +3722,8 @@ impl App {
             Focus::Messages => self.selected_msg.as_deref(),
             _ => None,
         };
+        let typing = self.typing_now(&id);
+        self.animating.store(!typing.is_empty(), std::sync::atomic::Ordering::Relaxed);
         let opts = bubbles::Opts {
             me: &self.me,
             names: &self.names,
@@ -3679,6 +3735,8 @@ impl App {
             history: self.history_open.as_ref().map(|(k, e)| (k.as_str(), e.as_slice())),
             picked: self.picking.as_ref(),
             pinned: self.info.get(&id).map_or(&[][..], |i| i.thread.pinned.as_slice()),
+            typing: &typing,
+            frame: (self.epoch.elapsed().as_millis() / bubbles::TYPING_FRAME_MS as u128) as usize,
         };
         let rendered = match self.history.get(&id) {
             Some(h) => bubbles::render(h, &opts),

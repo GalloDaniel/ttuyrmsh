@@ -126,6 +126,47 @@ pub fn reply_block(html: &str) -> Option<&str> {
     Some(&html[start..close])
 }
 
+/// Takes the forwarded messages (`<blockquote itemtype=".../Forward">`) out
+/// of a message: the rest of its HTML, and each forward's inner HTML in order.
+pub fn split_forwards(html: &str) -> (String, Vec<String>) {
+    let mut rest = String::new();
+    let mut forwards = Vec::new();
+    let mut at = 0;
+    while let Some(s) = html[at..].find("<blockquote").map(|i| at + i) {
+        let Some(open_end) = html[s..].find('>').map(|i| s + i) else { break };
+        if !html[s..open_end].contains("schema.skype.com/Forward") {
+            rest.push_str(&html[at..=open_end]);
+            at = open_end + 1;
+            continue;
+        }
+        // its own </blockquote>: a forwarded reply has one inside
+        let mut depth = 1;
+        let mut i = open_end + 1;
+        let close = loop {
+            let open = html[i..].find("<blockquote").map(|x| i + x);
+            let Some(c) = html[i..].find("</blockquote>").map(|x| i + x) else { break html.len() };
+            match open {
+                Some(o) if o < c => {
+                    depth += 1;
+                    i = o + 1;
+                }
+                _ => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break c;
+                    }
+                    i = c + 1;
+                }
+            }
+        };
+        rest.push_str(&html[at..s]);
+        forwards.push(html[open_end + 1..close].to_string());
+        at = (close + "</blockquote>".len()).min(html.len());
+    }
+    rest.push_str(&html[at..]);
+    (rest, forwards)
+}
+
 /// Splits a reply into the quote block and the rest of the message HTML.
 /// Returns `None` for messages that don't start with a reply quote.
 pub fn split_reply(html: &str) -> Option<(ReplyQuote, String)> {
@@ -909,6 +950,18 @@ mod tests {
     fn forward_quote_keeps_lines() {
         let html = r#"<p>olha isso</p><blockquote itemtype="http://schema.skype.com/Forward"> <p>linha 1</p> <p>&nbsp;</p> <p>linha 2</p> </blockquote>"#;
         assert_eq!(to_plain(html), "olha isso\n> linha 1\n>\n> linha 2");
+    }
+
+    #[test]
+    fn forwards_split_out() {
+        let fw = |t: &str| format!(r#"<blockquote itemtype="http://schema.skype.com/Forward">{t}</blockquote>"#);
+        let reply = r#"<blockquote itemtype="http://schema.skype.com/Reply"><p>q</p></blockquote>"#;
+        let html = format!("<p>olha</p>{}{}", fw(&format!("{reply}<p>um</p>")), fw("<p>dois</p>"));
+        let (rest, f) = split_forwards(&html);
+        assert_eq!(rest, "<p>olha</p>");
+        assert_eq!(f, [format!("{reply}<p>um</p>"), "<p>dois</p>".to_string()]);
+        let (rest, f) = split_forwards(reply);
+        assert_eq!((rest.as_str(), f.len()), (reply, 0));
     }
 
     #[test]

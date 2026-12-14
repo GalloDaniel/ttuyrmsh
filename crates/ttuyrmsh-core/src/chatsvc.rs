@@ -136,16 +136,25 @@ impl Message {
             .collect()
     }
 
-    /// For forwarded messages, the original sender's MRI.
+    /// For forwarded messages, the original sender's MRI (the first one).
     pub fn forwarded_from(&self) -> Option<String> {
-        let ctx = self.properties.get("originalMessageContext")?;
-        let ctx: Value = match ctx {
-            Value::String(s) => serde_json::from_str(s).ok()?,
-            v => v.clone(),
-        };
-        ctx.get("originalSender")
-            .and_then(Value::as_str)
-            .map(str::to_string)
+        self.forwarded_senders().into_iter().next()
+    }
+
+    /// Who wrote each forwarded message, in the order of its Forward
+    /// quotes (`originalMessageContext`, `originalMessageContext1`, …).
+    pub fn forwarded_senders(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for n in 0.. {
+            let key = if n == 0 { "originalMessageContext".to_string() } else { format!("originalMessageContext{n}") };
+            let Some(ctx) = self.properties.get(&key) else { break };
+            let ctx: Value = match ctx {
+                Value::String(s) => serde_json::from_str(s).unwrap_or_default(),
+                v => v.clone(),
+            };
+            out.push(ctx.get("originalSender").and_then(Value::as_str).unwrap_or_default().to_string());
+        }
+        out
     }
 
     /// Adds or removes `mri`'s `key` reaction locally (optimistic UI update).

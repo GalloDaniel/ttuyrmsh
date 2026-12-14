@@ -96,7 +96,12 @@ emptied at logout) and opens it in your image viewer. Your Teams token is
 only sent to Teams' own media servers, never to other image hosts.
 Click a link to open it: Teams links in the ttuyrmsh
 browser window, which is signed in to Teams; any other link in your
-default browser.
+default browser. A file shows as a 📎 card: a click opens it in that
+window, the ⤓ beside it downloads it to your Downloads folder (through
+Microsoft Graph, as sending files does; `name (2)` when the name is
+taken). Forwarded messages show as Teams shows them: a box with
+"↪ Name" on top, under the comment sent with them. When someone types,
+their name and a bubble of bouncing dots show at the end of the chat.
 
 The chat list follows your Teams sections (VIPs and your own folders, in
 your order, collapsed or not; `Enter` or a click on a section folds it),

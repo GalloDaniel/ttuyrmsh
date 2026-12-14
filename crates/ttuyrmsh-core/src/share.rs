@@ -156,6 +156,46 @@ async fn upload(http: &Client, token: &str, folder: &str, filename: &str, bytes:
     Ok(last)
 }
 
+/// Downloads a file a message links to (its SharePoint / OneDrive address
+/// or sharing link) into `dir`, as `name` ("name (2)" when taken). The
+/// token goes to Graph only: the bytes come from the item's own
+/// pre-signed download address.
+pub async fn download(http: &Client, token: &str, url: &str, name: &str, dir: &std::path::Path) -> Result<std::path::PathBuf> {
+    use base64::Engine;
+    let share = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(url);
+    let item = get(http, token, &format!("{GRAPH}/shares/u!{share}/driveItem")).await?;
+    let from = item["@microsoft.graph.downloadUrl"]
+        .as_str()
+        .ok_or_else(|| anyhow!("{name}: no download address (a folder, or no access)"))?;
+    let resp = http.get(from).send().await.context("downloading")?;
+    if !resp.status().is_success() {
+        bail!("downloading {name}: {}", resp.status());
+    }
+    let bytes = resp.bytes().await.context("downloading")?;
+    let path = free_path(dir, name);
+    std::fs::write(&path, &bytes).with_context(|| format!("writing {}", path.display()))?;
+    Ok(path)
+}
+
+/// Where downloaded files go: your Downloads folder, else your home.
+pub fn downloads_dir() -> Result<std::path::PathBuf> {
+    dirs::download_dir().or_else(dirs::home_dir).ok_or_else(|| anyhow!("no Downloads folder"))
+}
+
+/// `dir/name`, or `dir/stem (2).ext`, … when taken; slashes in the name go.
+fn free_path(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let name: String = name.chars().map(|c| if matches!(c, '/' | '\\' | '\0') { '_' } else { c }).collect();
+    let name = if name.trim_matches('.').is_empty() { "file".to_string() } else { name };
+    let (stem, ext) = match name.rfind('.').filter(|&i| i > 0) {
+        Some(i) => (&name[..i], &name[i..]),
+        None => (name.as_str(), ""),
+    };
+    (1..)
+        .map(|n| dir.join(if n == 1 { name.clone() } else { format!("{stem} ({n}){ext}") }))
+        .find(|p| !p.exists())
+        .unwrap()
+}
+
 async fn get(http: &Client, token: &str, url: &str) -> Result<Value> {
     send_json(http.get(url).bearer_auth(token), "reading OneDrive").await
 }
@@ -189,6 +229,18 @@ fn encode(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn free_names() {
+        let dir = std::env::temp_dir().join(format!("ttuyrmsh-free-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(free_path(&dir, "a.pdf"), dir.join("a.pdf"));
+        std::fs::write(dir.join("a.pdf"), "").unwrap();
+        assert_eq!(free_path(&dir, "a.pdf"), dir.join("a (2).pdf"));
+        assert_eq!(free_path(&dir, "../x"), dir.join(".._x"));
+        assert_eq!(free_path(&dir, ".."), dir.join("file"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn entry_as_teams_sends_it() {

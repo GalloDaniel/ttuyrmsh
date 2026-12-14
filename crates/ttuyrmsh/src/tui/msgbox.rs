@@ -837,11 +837,12 @@ impl App {
                 let room = input_width.saturating_sub(name.chars().count() + 30).max(10);
                 format!(" ↩ replying to {name}: {} · Esc cancels ", fit(&quoted, room).trim_end())
             }
-            None if self.scroll > 0 => format!(" message · ↑{} ", self.scroll),
-            None => match self.typing_line(conv_id) {
-                Some(t) => format!(" message · {t} "),
-                None => " message ".into(),
+            // scrolled up, their typing bubble is out of sight: said here
+            None if self.scroll > 0 => match self.typing_line(conv_id) {
+                Some(t) => format!(" message · ↑{} · {t} ", self.scroll),
+                None => format!(" message · ↑{} ", self.scroll),
             },
+            None => " message ".into(),
         };
         let mut block = Block::bordered().title(title).border_style(self.border(focused));
         if !self.attachments.is_empty() {

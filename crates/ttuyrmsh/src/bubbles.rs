@@ -40,7 +40,14 @@ pub struct Opts<'a> {
     pub picked: Option<&'a std::collections::HashSet<String>>,
     /// ids of the chat's pinned messages (a 📌 under each)
     pub pinned: &'a [String],
+    /// MRIs of who is typing now: a bubble of bouncing dots for each
+    pub typing: &'a [String],
+    /// animation step of those dots (one per `TYPING_FRAME_MS`)
+    pub frame: usize,
 }
+
+/// How long each step of the typing dots lasts.
+pub const TYPING_FRAME_MS: u64 = 220;
 
 /// A link to a person (`person:<mri>`): a click opens your chat with them.
 pub const PERSON_LINK: &str = "person:";
@@ -90,6 +97,8 @@ pub enum Target {
     Link(String),
     /// an image in a message (its URL): download and open
     Image(String),
+    /// a file's ⤓: download it (its address, its name)
+    Download { url: String, name: String },
     /// (layout only) a row of buttons: each one's columns and target
     Bar(Vec<(usize, usize, Target)>),
 }
@@ -428,54 +437,21 @@ fn pad_code_blocks(rows: &mut [Row], bg: Color) {
     }
 }
 
-/// Rows for one message inside a bubble of color `bg`.
-fn message_rows(m: &Message, o: &Opts, bg: Color, accent: Color, max_inner: usize) -> Vec<Row> {
-    let dim = Style::new().fg(DIM).bg(bg);
-    let state = m.properties.get("ttuyrmsh").and_then(|v| v.as_str());
-    let text_style = match state {
-        Some("pending") => Style::new().fg(DIM).bg(bg),
-        Some("failed") => Style::new().fg(Color::LightRed).bg(bg),
-        _ => Style::new().bg(bg),
-    };
+/// Rows for a message's HTML (no reply quote, no forwards) in a bubble of
+/// color `bg`; `people`: mention item ids and their MRIs.
+fn rich_rows(
+    body: &str,
+    people: &[(String, String)],
+    max_inner: usize,
+    text_style: Style,
+    dim: Style,
+    accent: Color,
+    bg: Color,
+) -> Vec<Row> {
     let mut rows = Vec::new();
-    if m.is_removed() {
-        // 🗑 is a text-style emoji: counted one column, drawn two by most
-        // terminals, so one more space keeps the gap
-        let t = "🗑  message deleted";
-        return vec![Row::new(vec![Span::styled(t, dim.add_modifier(Modifier::ITALIC))], width_of(t))];
-    }
-
-    if let Some(imp) = m.importance() {
-        let (t, fg) = match imp {
-            Importance::High => ("❗ IMPORTANT", Color::Rgb(240, 150, 80)),
-            Importance::Urgent => ("❗❗ URGENT", Color::Rgb(250, 90, 90)),
-        };
-        rows.push(Row::new(vec![Span::styled(t, Style::new().fg(fg).bg(bg).add_modifier(Modifier::BOLD))], width_of(t)));
-    }
-    if let Some(orig) = m.forwarded_from() {
-        let who = if orig == o.me {
-            "you".to_string()
-        } else {
-            o.names.get(&orig).unwrap_or("someone").to_string()
-        };
-        let t = format!("↪ forwarded from {who}");
-        let width = width_of(&t);
-        rows.push(Row::new(vec![Span::styled(t, dim.add_modifier(Modifier::ITALIC))], width));
-    }
-    let card = m.card_html();
-    let content = card.as_deref().or(m.content.as_deref()).unwrap_or("");
-    let body = match html::split_reply(content) {
-        Some((quote, rest)) => {
-            rows.extend(reply_rows(&quote, bg, accent, max_inner));
-            rows.push(Row::default());
-            rest
-        }
-        None => content.to_string(),
-    };
-    let mut rich = html::to_rich(&body);
+    let mut rich = html::to_rich(body);
     // mentions: `mention:<itemid>` -> `person:<mri>`, a click opens your
     // chat with them
-    let people = mention_mris(m);
     for l in rich.links.iter_mut() {
         if let Some(item) = l.strip_prefix(html::MENTION_LINK) {
             *l = people.iter().find(|(i, _)| i == item).map_or_else(String::new, |(_, mri)| format!("{PERSON_LINK}{mri}"));
@@ -522,26 +498,143 @@ fn message_rows(m: &Message, o: &Opts, bg: Color, accent: Color, max_inner: usiz
                 let mut row = styled_row(Vec::new(), 0, &l, text_style, bg, &rich.links);
                 // a blank line inside a code block stays in the block
                 row.pre |= is_pre;
-                rows.push(row);
+                // an image alone on its line: padded, as the file cards
+                let image_only = l.iter().any(|c| c.1 & style::IMAGE != 0)
+                    && l.iter().all(|c| c.1 & style::IMAGE != 0 || c.0.is_whitespace());
+                if image_only {
+                    rows.extend(padded_row(row, bg));
+                } else {
+                    rows.push(row);
+                }
             }
         }
     }
     pad_code_blocks(&mut rows, bg);
+    rows
+}
+
+/// A forwarded message as Teams shows it: an inset box like the reply
+/// quote's, "↪ Name" on top and the whole message below.
+fn forward_rows(who: &str, inner: &str, people: &[(String, String)], bg: Color, accent: Color, max_inner: usize) -> Vec<Row> {
+    let qbg = darken(bg);
+    let room = max_inner.saturating_sub(3).max(8);
+    let head = format!("↪ {}", crate::util::fit(who, room.saturating_sub(2)).trim_end());
+    let mut inside = vec![Row::new(vec![Span::styled(head.clone(), Style::new().fg(DIM).bg(qbg))], width_of(&head))];
+    let text = Style::new().fg(Color::Rgb(225, 225, 225)).bg(qbg);
+    inside.extend(rich_rows(inner, people, room, text, Style::new().fg(DIM).bg(qbg), accent, qbg));
+    let box_w = inside.iter().map(|r| r.width).max().unwrap_or(0).min(room) + 3;
+    let edge = |block: &str| Row::new(vec![Span::styled(block.repeat(box_w), Style::new().fg(qbg).bg(bg))], box_w);
+    let mut out = vec![edge("▄")];
+    for mut r in inside {
+        if r.rule {
+            r.spans = vec![Span::styled("─".repeat(box_w - 3), Style::new().fg(DIM).bg(qbg))];
+            r.width = box_w - 3;
+        }
+        let mut spans = vec![Span::styled("▎", Style::new().fg(accent).bg(qbg)), Span::styled(" ", Style::new().bg(qbg))];
+        spans.append(&mut r.spans);
+        spans.push(Span::styled(" ".repeat(box_w.saturating_sub(r.width + 2)), Style::new().bg(qbg)));
+        let hits = r.hits.into_iter().map(|(a, b, t)| (a + 2, b + 2, t)).collect();
+        out.push(Row { spans, width: box_w.max(r.width + 2), hits, pre: false, rule: false });
+    }
+    out.push(edge("▀"));
+    out
+}
+
+/// `row` with half a row of each span's background above and below it
+/// (spans in the bubble's color `bg` stay blank): a card's padding.
+fn padded_row(row: Row, bg: Color) -> [Row; 3] {
+    let edge = |block: &str| Row {
+        spans: row
+            .spans
+            .iter()
+            .map(|s| {
+                let w = width_of(&s.content);
+                match s.style.bg {
+                    Some(c) if c != bg => Span::styled(block.repeat(w), Style::new().fg(c).bg(bg)),
+                    _ => Span::styled(" ".repeat(w), Style::new().bg(bg)),
+                }
+            })
+            .collect(),
+        width: row.width,
+        ..Row::default()
+    };
+    let (top, bottom) = (edge("▄"), edge("▀"));
+    [top, row, bottom]
+}
+
+/// Rows for one message inside a bubble of color `bg`.
+fn message_rows(m: &Message, o: &Opts, bg: Color, accent: Color, max_inner: usize) -> Vec<Row> {
+    let dim = Style::new().fg(DIM).bg(bg);
+    let state = m.properties.get("ttuyrmsh").and_then(|v| v.as_str());
+    let text_style = match state {
+        Some("pending") => Style::new().fg(DIM).bg(bg),
+        Some("failed") => Style::new().fg(Color::LightRed).bg(bg),
+        _ => Style::new().bg(bg),
+    };
+    let mut rows = Vec::new();
+    if m.is_removed() {
+        // 🗑 is a text-style emoji: counted one column, drawn two by most
+        // terminals, so one more space keeps the gap
+        let t = "🗑  message deleted";
+        return vec![Row::new(vec![Span::styled(t, dim.add_modifier(Modifier::ITALIC))], width_of(t))];
+    }
+
+    if let Some(imp) = m.importance() {
+        let (t, fg) = match imp {
+            Importance::High => ("❗ IMPORTANT", Color::Rgb(240, 150, 80)),
+            Importance::Urgent => ("❗❗ URGENT", Color::Rgb(250, 90, 90)),
+        };
+        rows.push(Row::new(vec![Span::styled(t, Style::new().fg(fg).bg(bg).add_modifier(Modifier::BOLD))], width_of(t)));
+    }
+    let card = m.card_html();
+    let content = card.as_deref().or(m.content.as_deref()).unwrap_or("");
+    let body = match html::split_reply(content) {
+        Some((quote, rest)) => {
+            rows.extend(reply_rows(&quote, bg, accent, max_inner));
+            rows.push(Row::default());
+            rest
+        }
+        None => content.to_string(),
+    };
+    // forwarded messages: boxes after the comment, as Teams shows them
+    let (body, forwards) = html::split_forwards(&body);
+    let people = mention_mris(m);
+    rows.extend(rich_rows(&body, &people, max_inner, text_style, dim, accent, bg));
+    let senders = m.forwarded_senders();
+    for (n, inner) in forwards.iter().enumerate() {
+        if !rows.is_empty() {
+            rows.push(Row::default());
+        }
+        let who = match senders.get(n).map(String::as_str) {
+            Some(s) if s == o.me => "you",
+            Some(s) => o.names.get(s).unwrap_or("someone"),
+            None => "someone",
+        };
+        rows.extend(forward_rows(who, inner, &people, bg, accent, max_inner));
+    }
     let files = m.files();
     if !files.is_empty() && !rows.is_empty() {
         // a blank line between the text and the attachments
         rows.push(Row::default());
     }
     for f in files {
-        // "📎 name" as a chip; a click opens it (signed-in browser window)
-        let label = format!(" 📎 {} ", crate::util::fit(&f.name, max_inner.saturating_sub(5)).trim_end());
+        // "📎 name" as a card: a click opens it (signed-in browser window),
+        // ⤓ beside it downloads it
+        let label = format!(" 📎 {} ", crate::util::fit(&f.name, max_inner.saturating_sub(9)).trim_end());
         let w = width_of(&label);
         let style = Style::new().bg(lift(bg)).fg(LINK_FG);
-        let mut row = Row::new(vec![Span::styled(label, style)], w);
+        let mut spans = vec![Span::styled(label, style)];
+        let mut hits = Vec::new();
+        let mut width = w;
         if let Some(url) = f.url {
-            row.hits.push((0, w, Target::Link(url)));
+            hits.push((0, w, Target::Link(url.clone())));
+            spans.push(Span::styled(" ", Style::new().bg(bg)));
+            spans.push(Span::styled(" ⤓ ", Style::new().bg(lift(bg)).fg(Color::Rgb(225, 225, 225))));
+            hits.push((w + 1, w + 4, Target::Download { url, name: f.name.clone() }));
+            width += 4;
         }
-        rows.push(row);
+        let row = Row { spans, width, hits, pre: false, rule: false };
+        rows.extend(padded_row(row, bg));
     }
     if rows.is_empty() {
         rows.push(Row::default());
@@ -864,8 +957,13 @@ fn finish_under(out: &mut Rendered, items: Vec<(Vec<Span<'static>>, Target)>, le
                 .collect::<Vec<_>>(),
         )
     };
-    for (spans, hits) in rows {
-        if padded {
+    for (n, (spans, hits)) in rows.into_iter().enumerate() {
+        if padded && n == 0 && out.lines.last().is_some_and(is_bottom_edge) {
+            // the bubble's ▀ edge and the items' ▄ edge share one row: no
+            // gap between the bubble and its reactions or bar
+            let last = out.lines.pop().unwrap();
+            out.lines.push(merge_edges(&last, &spans));
+        } else if padded {
             out.lines.push(edge(&spans, "▄"));
         }
         let line = out.lines.len();
@@ -874,6 +972,36 @@ fn finish_under(out: &mut Rendered, items: Vec<(Vec<Span<'static>>, Target)>, le
         out.lines.push(Line::from(spans));
         out.lines.extend(bottom);
     }
+}
+
+/// A bubble's bottom edge: only spaces and ▀.
+fn is_bottom_edge(l: &Line) -> bool {
+    l.spans.iter().any(|s| s.content.contains('▀')) && l.spans.iter().all(|s| s.content.chars().all(|c| c == ' ' || c == '▀'))
+}
+
+/// One row with `top`'s ▀ halves above and the backgrounds of `below`'s
+/// spans in the lower halves.
+fn merge_edges(top: &Line<'static>, below: &[Span<'static>]) -> Line<'static> {
+    let cols = |spans: &[Span<'static>], half: fn(&Span) -> Option<Color>| -> Vec<Option<Color>> {
+        spans.iter().flat_map(|s| std::iter::repeat_n(half(s), width_of(&s.content))).collect()
+    };
+    let upper = cols(&top.spans, |s| if s.content.contains('▀') { s.style.fg } else { None });
+    let lower = cols(below, |s| s.style.bg);
+    let mut out: Vec<Span<'static>> = Vec::new();
+    for i in 0..upper.len().max(lower.len()) {
+        let (u, l) = (upper.get(i).copied().flatten(), lower.get(i).copied().flatten());
+        let (ch, style) = match (u, l) {
+            (Some(u), Some(l)) => ("▀", Style::new().fg(u).bg(l)),
+            (Some(u), None) => ("▀", Style::new().fg(u)),
+            (None, Some(l)) => ("▄", Style::new().fg(l)),
+            (None, None) => (" ", Style::new()),
+        };
+        match out.last_mut() {
+            Some(last) if last.style == style && last.content.starts_with(ch) => last.content.to_mut().push_str(ch),
+            _ => out.push(Span::styled(ch.to_string(), style)),
+        }
+    }
+    Line::from(out)
 }
 
 const PANEL_BG: Color = Color::Rgb(40, 43, 52);
@@ -1093,6 +1221,8 @@ pub fn render(history: &[Message], o: &Opts) -> Rendered {
         }
     }
     let mut events = events.into_iter().peekable();
+    // whose messages are the last ones: their typing bubble joins them
+    let mut last_sender: Option<String> = None;
 
     for (r, run) in runs.into_iter().enumerate() {
         while let Some((_, m, a)) = events.next_if(|e| e.0 <= r) {
@@ -1100,6 +1230,7 @@ pub fn render(history: &[Message], o: &Opts) -> Rendered {
         }
         let first = run[0];
         let sender = first.sender_mri().unwrap_or("");
+        last_sender = Some(sender.to_string());
         let mine = sender == o.me;
         let (bg, accent) = person_colors(sender, mine, o.group);
         let sel_idx = o
@@ -1150,8 +1281,59 @@ pub fn render(history: &[Message], o: &Opts) -> Rendered {
     }
     for (_, m, a) in events {
         activity_line(&mut out, m, &a, o);
+        last_sender = None;
+    }
+    for who in o.typing {
+        typing_bubble(&mut out, who, last_sender.as_deref() == Some(who.as_str()), o);
+        last_sender = Some(who.clone());
     }
     out
+}
+
+/// Someone typing, as Teams shows it: their name (in a group, unless their
+/// messages are the last ones) and a bubble of three dots that bounce.
+fn typing_bubble(out: &mut Rendered, who: &str, same_run: bool, o: &Opts) {
+    let (bg, accent) = person_colors(who, false, o.group);
+    if !same_run {
+        if !out.lines.is_empty() {
+            out.lines.push(Line::from(""));
+        }
+        if o.group {
+            let name = o.names.get(who).unwrap_or("someone");
+            let name = crate::util::fit(name, o.width.saturating_sub(3)).trim_end().to_string();
+            out.lines.push(Line::from(vec![
+                Span::raw(" "),
+                Span::styled(name, Style::new().fg(accent).add_modifier(Modifier::BOLD)),
+            ]));
+        }
+    }
+    let style = Style::new().fg(Color::Rgb(225, 225, 225)).bg(bg).add_modifier(Modifier::BOLD);
+    let mut spans = Vec::new();
+    for (i, dot) in typing_dots(o.frame).into_iter().enumerate() {
+        if i > 0 {
+            spans.push(Span::styled(" ", Style::new().bg(bg)));
+        }
+        spans.push(Span::styled(dot.to_string(), style));
+    }
+    // not a message: nothing to click
+    let hits = out.hits.len();
+    draw_bubble(out, vec![Row::new(spans, 5)], "", false, bg, o);
+    out.hits.truncate(hits);
+}
+
+/// The three dots at step `frame`: one at a time rises and falls, left to
+/// right, then a short rest.
+fn typing_dots(frame: usize) -> [char; 3] {
+    const UP: [char; 3] = ['·', '˙', '·'];
+    let mut dots = ['.'; 3];
+    let step = frame % 7;
+    for (i, d) in dots.iter_mut().enumerate() {
+        // dot i moves on steps i..i+3
+        if let Some(k) = step.checked_sub(i).filter(|k| *k < 3) {
+            *d = UP[k];
+        }
+    }
+    dots
 }
 
 /// A thread or call event: one dim, centered line, clickable when it has
@@ -1250,6 +1432,13 @@ mod tests {
     /// may panic, and no line may be wider than the pane. Prints nothing.
     /// `cargo test --release -p ttuyrmsh -- --ignored renders_the_cache`
     #[test]
+    fn typing_dots_bounce() {
+        let frames: Vec<String> = (0..7).map(|f| typing_dots(f).iter().collect()).collect();
+        assert_eq!(frames, ["·..", "˙·.", "·˙·", ".·˙", "..·", "...", "..."]);
+        assert_eq!(typing_dots(7), typing_dots(0));
+    }
+
+    #[test]
     #[ignore]
     fn renders_the_cache() {
         let cache = ttuyrmsh_core::cache::Cache::open_default().unwrap();
@@ -1275,6 +1464,7 @@ mod tests {
             let picked: std::collections::HashSet<String> = msgs.iter().step_by(2).map(key).collect();
             // a few pinned (a 📌 chip before the reactions)
             let pinned: Vec<String> = msgs.iter().step_by(7).filter_map(|m| m.id.clone()).collect();
+            let typing: Vec<String> = msgs.iter().rev().filter_map(|m| m.sender_mri().map(str::to_string)).take(1).chain(["8:orgid:someone".to_string()]).collect();
             for (width, sel) in [30, 60, 120].into_iter().flat_map(|w| [(w, None), (w, last.as_deref()), (w, edited.as_deref())]) {
                 let o = Opts {
                     me: "8:orgid:nobody",
@@ -1288,6 +1478,9 @@ mod tests {
                     // with no selection, the pick boxes
                     picked: sel.is_none().then_some(&picked),
                     pinned: &pinned,
+                    // someone typing, at different steps of the dots
+                    typing: &typing,
+                    frame: width,
                 };
                 let out = render(&msgs, &o);
                 for l in out.lines.iter().filter(|l| l.width() > width) {
