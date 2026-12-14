@@ -209,15 +209,15 @@ impl Composer {
             self.anchor = None;
             return false;
         };
-        self.remove(a, b);
-        self.cursor = a;
+        self.cursor = self.remove(a, b);
         self.anchor = None;
         true
     }
 
     /// Removes `a..b`; a mention cut into goes whole. Table cells keep
-    /// their separators unless the whole row goes.
-    pub fn remove(&mut self, mut a: usize, mut b: usize) {
+    /// their separators unless the whole row goes. Returns where the
+    /// removed text began (before `a` when a mention was cut into).
+    pub fn remove(&mut self, mut a: usize, mut b: usize) -> usize {
         if let Some((s, _)) = self.d.mention_run(a) {
             a = s;
         }
@@ -237,9 +237,10 @@ impl Composer {
                     }
                 }
             }
-            return;
+            return a;
         }
         self.d.remove(a, b);
+        a
     }
 
     /// Inserts typed text with the current style; inside a mention, the
@@ -390,8 +391,7 @@ impl Composer {
         self.checkpoint(Edit::Deleting);
         let a = self.cursor - 1;
         let start = self.d.mention_run(a).map_or(a, |(s, _)| s);
-        self.remove(start, self.cursor);
-        self.cursor = start;
+        self.cursor = self.remove(start, self.cursor);
     }
 
     pub fn delete_forward(&mut self) {
@@ -414,15 +414,14 @@ impl Composer {
         }
         self.checkpoint(Edit::Deleting);
         let end = self.d.mention_run(self.cursor).map_or(self.cursor + 1, |(_, e)| e);
-        self.remove(self.cursor, end);
+        self.cursor = self.remove(self.cursor, end);
     }
 
     /// Deletes from the cursor to `to` (word deletes, Ctrl+U).
     pub fn delete_to(&mut self, to: usize) {
         self.checkpoint(Edit::None);
         let (a, b) = (self.cursor.min(to), self.cursor.max(to));
-        self.remove(a, b);
-        self.cursor = a.min(self.len());
+        self.cursor = self.remove(a, b);
     }
 
     // ---------- formatting ----------
@@ -847,7 +846,7 @@ impl Composer {
                 "# " => Some(Kind::H1),
                 "## " => Some(Kind::H2),
                 "### " => Some(Kind::H3),
-                s if c == ' ' && s.len() > 2 && s[..s.len() - 2].chars().all(|d| d.is_ascii_digit()) && s.ends_with(". ") => Some(Kind::Numbered),
+                s if c == ' ' && s.strip_suffix(". ").is_some_and(|n| !n.is_empty() && n.chars().all(|d| d.is_ascii_digit())) => Some(Kind::Numbered),
                 _ => None,
             };
             if let Some(kind) = kind {
@@ -1263,6 +1262,103 @@ fn table_rows(d: &Draft, a: usize, b: usize, width: usize, selected: &dyn Fn(usi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accents_before_a_space() {
+        // "cê " once sliced "ê" in half looking for "1. " (crashed the TUI)
+        let mut c = Composer::default();
+        for ch in "cê é quase um pai pra mim. É 12. ".chars() {
+            c.type_char(ch);
+        }
+        assert_eq!(c.plain(), "cê é quase um pai pra mim. É 12. ");
+        let mut c = Composer::default();
+        for ch in "12. x".chars() {
+            c.type_char(ch);
+        }
+        assert_eq!((c.plain().as_str(), c.block().kind), ("x", Kind::Numbered));
+    }
+
+    /// Random edits must never panic: thousands of steps, checking the
+    /// draft stays consistent and lays out at a few widths.
+    #[test]
+    fn random_edits_never_panic() {
+        let seeds: u64 = std::env::var("FUZZ_SEEDS").ok().and_then(|v| v.parse().ok()).unwrap_or(200);
+        for seed in 0..seeds {
+            let mut rng = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let mut next = |n: usize| {
+                rng ^= rng << 13;
+                rng ^= rng >> 7;
+                rng ^= rng << 17;
+                (rng % n as u64) as usize
+            };
+            let mut c = Composer::default();
+            let mut log = Vec::new();
+            for _ in 0..300 {
+                let op = next(40);
+                log.push(op);
+                let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let mut c2 = c.clone();
+                    let len = c2.len();
+                    match op {
+                        0..=9 => c2.type_char(['a', ' ', '*', '`', '-', '#', '>', '1', '.', '~', '_', 'é', '🚀'][op % 13]),
+                        10 => c2.newline(),
+                        11 => c2.backspace(),
+                        12 => c2.delete_forward(),
+                        13 => c2.move_to(op * 7 % (len + 1)),
+                        14 => {
+                            c2.anchor = Some(len / 3);
+                            c2.cursor = len;
+                        }
+                        15 => c2.select_all(),
+                        16 => c2.toggle_flag(flag::BOLD),
+                        17 => c2.toggle_flag(flag::CODE),
+                        18 => c2.set_color(3),
+                        19 => c2.set_highlight(2),
+                        20 => c2.toggle_kind(Kind::Bullet),
+                        21 => c2.toggle_kind(Kind::Quote),
+                        22 => c2.toggle_kind(Kind::Code),
+                        23 => c2.indent(1),
+                        24 => c2.indent(-1),
+                        25 => c2.clear_format(),
+                        26 => c2.set_link("https://example.com", "ex"),
+                        27 => c2.put_mention(c2.cursor, Mention { name: "Ana B".into(), mri: "8:orgid:x".into(), contact: false }),
+                        28 => c2.insert_rule(),
+                        29 => c2.insert_table(2, 2),
+                        30 => c2.insert_row(true),
+                        31 => c2.insert_col(false),
+                        32 => c2.delete_row(),
+                        33 => c2.delete_col(),
+                        34 => c2.delete_table(),
+                        35 => {
+                            c2.next_cell(false);
+                        }
+                        36 => c2.undo_redo(true),
+                        37 => c2.undo_redo(false),
+                        38 => c2.paste("x\ny  z\n"),
+                        _ => {
+                            let to = c2.word_left();
+                            c2.delete_to(to);
+                        }
+                    }
+                    assert!(c2.cursor <= c2.len(), "cursor past the end");
+                    assert_eq!(c2.d.marks.len(), c2.d.text.len(), "marks out of step");
+                    assert_eq!(c2.d.blocks.len(), c2.d.line_count(), "blocks out of step");
+                    for w in [1, 5, 40] {
+                        c2.layout(w);
+                    }
+                    let _ = c2.d.to_html();
+                    let _ = c2.line_move(true);
+                    let _ = c2.line_move(false);
+                    let _ = c2.word_right();
+                    c2
+                }));
+                match res {
+                    Ok(c2) => c = c2,
+                    Err(_) => panic!("seed {seed}: ops {log:?} on {:?}", c.d.text.iter().collect::<String>()),
+                }
+            }
+        }
+    }
 
     fn typed(s: &str) -> Composer {
         let mut c = Composer::default();
