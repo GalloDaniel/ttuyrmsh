@@ -1534,6 +1534,20 @@ impl App {
                 self.mark_read(&id, &m);
             }
         }
+        // a "Mark as unread" goes when the chat is opened, as in Teams
+        if self.conv(&id).is_some_and(|c| c.marked_unread()) {
+            if let Some(c) = self.convs.iter_mut().find(|c| c.id == id) {
+                if let Some(p) = c.properties.as_object_mut() {
+                    p.insert("consumptionHorizonBookmark".into(), json!(format!("0;{};0", chrono::Utc::now().timestamp_millis())));
+                }
+            }
+            let (b, id) = (self.backend.clone(), id.clone());
+            tokio::spawn(async move {
+                if let Ok(c) = b.client().await {
+                    let _ = c.clear_unread_mark(&id).await;
+                }
+            });
+        }
         if let Some(cache) = self.backend.cache.clone() {
             // memory holds the open conversation only; the rest is on disk
             self.history.retain(|k, _| *k == id);
@@ -1677,7 +1691,8 @@ impl App {
                 self.unread = self
                     .convs
                     .iter()
-                    .filter(|c| c.is_unread(&self.me) && Some(&c.id) != self.open.as_ref())
+                    // the open chat is being read, unless marked unread
+                    .filter(|c| c.is_unread(&self.me) && (Some(&c.id) != self.open.as_ref() || c.marked_unread()))
                     .map(|c| c.id.clone())
                     .collect();
                 self.sort_convs();
@@ -2949,8 +2964,8 @@ impl App {
             KeyCode::Char('h') => self.open_history(),
             KeyCode::Char('+') => self.open_picker(),
             KeyCode::Char('d') | KeyCode::Delete => self.delete_selected(),
-            KeyCode::Char('u') => self.not_mapped("marking as unread"),
-            KeyCode::Char('p') => self.not_mapped("pinning"),
+            KeyCode::Char('u') => self.mark_unread(),
+            KeyCode::Char('p') => self.pin_selected(),
             KeyCode::Char('m' | '.') => {
                 // by the ⋯ button when it is on screen
                 let sel = self.selected_msg.clone().unwrap_or_default();
@@ -3280,9 +3295,72 @@ impl App {
         self.focus = Focus::Input;
     }
 
-    /// A message action whose Teams service is still to be mapped (ROADMAP).
-    fn not_mapped(&mut self, what: &str) {
-        self.status = format!("{what} is not done yet: Teams' service for it still has to be mapped");
+    /// The selected message and its server id (not a local echo).
+    fn selected_on_server(&mut self) -> Option<(String, Message, String)> {
+        let (conv, m) = (self.open.clone()?, self.selected_message()?);
+        match m.id.clone().filter(|_| m.properties.get("ttuyrmsh").is_none()) {
+            Some(id) => Some((conv, m, id)),
+            None => {
+                self.status = "wait for the message to reach the server first".into();
+                None
+            }
+        }
+    }
+
+    /// Pins the selected message for everyone, or unpins it.
+    fn pin_selected(&mut self) {
+        let Some((conv, _, id)) = self.selected_on_server() else { return };
+        let pin = !self.info.get(&conv).is_some_and(|i| i.thread.pinned.contains(&id));
+        // shown at once; the server's list comes back with the next info
+        if let Some(i) = self.info.get_mut(&conv) {
+            i.thread.pinned.retain(|p| *p != id);
+            if pin {
+                i.thread.pinned.insert(0, id.clone());
+            }
+        }
+        self.status = if pin { "📌 pinned for everyone".into() } else { "unpinned".into() };
+        let (b, tx) = (self.backend.clone(), self.tx.clone());
+        tokio::spawn(async move {
+            if let Err(e) = async { b.client().await?.set_pinned(&conv, &id, pin).await }.await {
+                let _ = tx.send(Msg::Status(format!("{} failed: {e:#}", if pin { "pin" } else { "unpin" })));
+            }
+        });
+    }
+
+    /// Teams reminds you of the selected message (choice `n` of REMIND).
+    fn remind_selected(&mut self, n: u8) {
+        let Some((conv, _, id)) = self.selected_on_server() else { return };
+        let (_, at) = msgbox::remind_at(n, chrono::Local::now());
+        self.status = format!("⏰ Teams will remind you {}", at.format("%a %H:%M"));
+        let (b, tx) = (self.backend.clone(), self.tx.clone());
+        tokio::spawn(async move {
+            if let Err(e) = async { b.client().await?.remind(&conv, &id, at.timestamp_millis()).await }.await {
+                let _ = tx.send(Msg::Status(format!("reminder failed: {e:#}")));
+            }
+        });
+    }
+
+    /// Teams' "Mark as unread" from the selected message on; back to the
+    /// list, where the chat shows unread until opened again.
+    fn mark_unread(&mut self) {
+        let Some((conv, m, _)) = self.selected_on_server() else { return };
+        self.unread.insert(conv.clone());
+        // as the server will have it, so a refresh keeps it until it does
+        if let Some(c) = self.convs.iter_mut().find(|c| c.id == conv) {
+            if let Some(p) = c.properties.as_object_mut() {
+                let (id, now) = (m.sort_key().0, chrono::Utc::now().timestamp_millis());
+                p.insert("consumptionHorizonBookmark".into(), json!(format!("{};{now};0", id.saturating_sub(1))));
+            }
+        }
+        self.selected_msg = None;
+        self.focus = Focus::List;
+        self.status = "marked as unread".into();
+        let (b, tx) = (self.backend.clone(), self.tx.clone());
+        tokio::spawn(async move {
+            if let Err(e) = async { b.client().await?.mark_unread(&conv, &m).await }.await {
+                let _ = tx.send(Msg::Status(format!("mark as unread failed: {e:#}")));
+            }
+        });
     }
 
     fn forward_to_selected(&mut self) {
@@ -3573,6 +3651,7 @@ impl App {
             picker: self.picker.as_ref(),
             history: self.history_open.as_ref().map(|(k, e)| (k.as_str(), e.as_slice())),
             picked: self.picking.as_ref(),
+            pinned: self.info.get(&id).map_or(&[][..], |i| i.thread.pinned.as_slice()),
         };
         let rendered = match self.history.get(&id) {
             Some(h) => bubbles::render(h, &opts),
@@ -4365,6 +4444,20 @@ fn message_link(conv: &str, id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remind_times() {
+        use chrono::TimeZone;
+        // Monday 10:52:38
+        let now = chrono::Local.with_ymd_and_hms(2026, 12, 14, 10, 52, 38).unwrap();
+        let at = |n| msgbox::remind_at(n, now).1.format("%a %H:%M:%S").to_string();
+        assert_eq!(at(0), "Mon 11:13:00");
+        assert_eq!(at(1), "Mon 11:53:00");
+        assert_eq!(at(2), "Mon 13:53:00");
+        assert_eq!(at(3), "Tue 09:00:00");
+        assert_eq!(at(4), "Mon 09:00:00");
+        assert_eq!(msgbox::remind_at(4, now).1.format("%d").to_string(), "21");
+    }
 
     fn version(content: &str, props: serde_json::Value) -> Message {
         serde_json::from_value(json!({

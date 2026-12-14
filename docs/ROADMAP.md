@@ -48,17 +48,12 @@ screen lives in memory.
 
 ## Open questions
 
-- **Pin, Remind me and Mark as unread** (the message ⋯ menu) are in the
-  menu but say "not done yet": their Teams services are not mapped. The
-  `ThreadActivity/PinnedItemsUpdate` event says who pinned but not what,
-  and pinned messages are not in the thread properties we cache. Moving
-  `consumptionhorizon` back is accepted (200) but ignored (tried on Notes,
-  2026-12-14), so Teams marks unread some other way. To map: a HAR from
-  Teams web while pinning and unpinning a message, setting a reminder and
-  marking a message unread (the Notes chat is enough), reduced locally
-  like the calendar's (step 9).
 - **Forwarding several messages** sends one forward per message, in order.
-  Whether Teams sends them as one message instead is not known (same HAR).
+  Whether Teams sends them as one message instead is not known (a HAR of
+  Teams web forwarding several would tell).
+- **Removing a reminder**: in the reminder HAR, editing one first set `r`
+  to the current time, maybe how Teams removes it. Not offered until
+  confirmed (it might fire the reminder at once).
 
 ## Known issue to check first
 
@@ -227,8 +222,19 @@ to be confirmed with `inventory`):
    - **Message actions as in Teams**: under the selected message a bar
      (quick reactions, ☺+, ❝ reply or ✎ edit on yours, ⋯); the ⋯ menu has
      forward (one or several, picked with boxes), copy link, copy text,
-     save, remind me, delete, pin, mark as unread, history. Done, except
-     remind / pin / unread (see Open questions).
+     save, remind me, delete, pin, mark as unread, history. Done. Mapped
+     from HARs of Teams web (2026-12-14), reduced locally:
+     - pin: `PUT /v1/threads/{id}/properties?name=pinnedItems`, the whole
+       list as a JSON string `[{"itemId", "itemType": "Message"}]`, newest
+       first; read from `GET /v1/threads/{id}` `properties.pinnedItems`
+       (Notes too). The `PinnedItemsUpdate` event does not say what.
+     - remind me: `PUT /v1/users/ME/conversations/{id}/rcmetadata/{msg}`
+       `{"r": <when, ms>, "mid": <msg>}`; Teams reminds in its activity
+       feed (the `48:reminders` stream).
+     - mark as unread: not the read marker (moving it back is ignored) but
+       `consumptionHorizonBookmark` = "<msg id - 1>;<now>;<cmid>"; cleared
+       to "0;<now>;0" when the chat is opened (we do it too: the read
+       marker alone does not move when already at the last message).
    - **Rich text message box, as in Teams.** One line until you format;
      the format button (`Alt+X`) opens a toolbar on top (B I U S, lists,
      highlight, font color, quote, link, code block, ⋯ more, 🗑 discard).

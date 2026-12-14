@@ -303,7 +303,25 @@ impl Conversation {
             .unwrap_or(0)
     }
 
+    /// When the read marker was last moved (ms), its second field.
+    fn read_at_ms(&self) -> u64 {
+        let h = self.properties.get("consumptionhorizon").and_then(Value::as_str).unwrap_or("");
+        h.split(';').nth(1).and_then(|t| t.parse().ok()).unwrap_or(0)
+    }
+
+    /// "Mark as unread" (`consumptionHorizonBookmark`, "<id - 1>;<at>;<cmid>")
+    /// that no read since has cleared. Cleared, it reads "0;<at>;0".
+    pub fn marked_unread(&self) -> bool {
+        let b = self.properties.get("consumptionHorizonBookmark").and_then(Value::as_str).unwrap_or("");
+        let mut f = b.split(';').map(|t| t.parse::<u64>().unwrap_or(0));
+        let (id, at) = (f.next().unwrap_or(0), f.next().unwrap_or(0));
+        id > 0 && at > self.read_at_ms()
+    }
+
     pub fn is_unread(&self, me: &str) -> bool {
+        if self.marked_unread() {
+            return true;
+        }
         match &self.last_message {
             Some(m) => {
                 m.is_chat()
@@ -359,6 +377,8 @@ pub struct ThreadInfo {
     pub members: Vec<String>,
     pub topic: Option<String>,
     pub meeting: Option<Meeting>,
+    /// ids of the pinned messages, most recently pinned first
+    pub pinned: Vec<String>,
 }
 
 pub struct ChatClient {
@@ -613,7 +633,8 @@ impl ChatClient {
 
     /// Members, topic and meeting details of a conversation.
     pub async fn thread_info(&self, conv_id: &str) -> Result<ThreadInfo> {
-        if conv_id.starts_with("48:") {
+        // Notes has a thread (its pins live there); other 48: streams not
+        if conv_id.starts_with("48:") && conv_id != NOTES_ID {
             return Ok(ThreadInfo::default());
         }
         let v = self
@@ -641,11 +662,75 @@ impl ChatClient {
                     cancelled: m["isCancelled"].as_bool().unwrap_or(false),
                 }
             });
+        // a JSON string: [{"itemId": "<message id>", "itemType": "Message"}]
+        let pinned = v["properties"]["pinnedItems"]
+            .as_str()
+            .and_then(|p| serde_json::from_str::<Vec<Value>>(p).ok())
+            .into_iter()
+            .flatten()
+            .filter(|i| i["itemType"].as_str() == Some("Message"))
+            .filter_map(|i| i["itemId"].as_str().map(str::to_string))
+            .collect();
         Ok(ThreadInfo {
             members,
             topic: v["properties"]["topic"].as_str().filter(|t| !t.is_empty()).map(str::to_string),
             meeting,
+            pinned,
         })
+    }
+
+    /// Pins (for everyone) or unpins a message. The thread keeps the whole
+    /// list, so it is read fresh, changed and written back; a pin goes first.
+    pub async fn set_pinned(&self, conv_id: &str, message_id: &str, pin: bool) -> Result<()> {
+        let mut ids = self.thread_info(conv_id).await?.pinned;
+        ids.retain(|i| i != message_id);
+        if pin {
+            ids.insert(0, message_id.to_string());
+        }
+        let items: Vec<Value> = ids.iter().map(|i| json!({ "itemId": i, "itemType": "Message" })).collect();
+        let body = json!({ "pinnedItems": serde_json::to_string(&items)? });
+        let path = format!("/v1/threads/{}/properties?name=pinnedItems", encode(conv_id));
+        self.put_ok(&path, &body, if pin { "pin" } else { "unpin" }).await
+    }
+
+    /// Teams' "Remind me": Teams reminds you of the message at `at_ms`
+    /// (in its activity feed, on every device).
+    pub async fn remind(&self, conv_id: &str, message_id: &str, at_ms: i64) -> Result<()> {
+        let mid: u64 = message_id.parse().context("reminders need a server message id")?;
+        let path = format!("/v1/users/ME/conversations/{}/rcmetadata/{mid}", encode(conv_id));
+        self.put_ok(&path, &json!({ "r": at_ms, "mid": mid }), "remind").await
+    }
+
+    /// Teams' "Mark as unread": the chat shows unread from `message` on,
+    /// until it is read again.
+    pub async fn mark_unread(&self, conv_id: &str, message: &Message) -> Result<()> {
+        let id = message.sort_key().0;
+        if id == 0 {
+            bail!("the message has no server id yet");
+        }
+        let cmid = message.clientmessageid.clone().unwrap_or_else(|| id.to_string());
+        let now = chrono::Utc::now().timestamp_millis();
+        let body = json!({ "consumptionHorizonBookmark": format!("{};{now};{cmid}", id - 1) });
+        let path = format!("/v1/users/ME/conversations/{}/properties?name=consumptionHorizonBookmark", encode(conv_id));
+        self.put_ok(&path, &body, "mark unread").await
+    }
+
+    /// Clears a "Mark as unread", as opening the chat in Teams does (the
+    /// read marker alone does not, when it is already at the last message).
+    pub async fn clear_unread_mark(&self, conv_id: &str) -> Result<()> {
+        let now = chrono::Utc::now().timestamp_millis();
+        let body = json!({ "consumptionHorizonBookmark": format!("0;{now};0") });
+        let path = format!("/v1/users/ME/conversations/{}/properties?name=consumptionHorizonBookmark", encode(conv_id));
+        self.put_ok(&path, &body, "clear unread").await
+    }
+
+    async fn put_ok(&self, path: &str, body: &Value, what: &str) -> Result<()> {
+        let resp = self.req(reqwest::Method::PUT, path).json(body).send().await?;
+        let status = resp.status();
+        if !status.is_success() {
+            bail!("{what}: HTTP {status}: {}", resp.text().await.unwrap_or_default());
+        }
+        Ok(())
     }
 
     /// Up to `page_size` messages at or after `since_ms`, oldest first.
@@ -929,5 +1014,21 @@ mod tests {
         let id = "19:aaa_bbb@unq.gbl.spaces";
         assert_eq!(one_on_one_id("8:orgid:bbb", "8:orgid:aaa"), id);
         assert_eq!(one_on_one_id("8:orgid:aaa", "8:orgid:bbb"), id);
+    }
+
+    #[test]
+    fn marked_unread_until_read_again() {
+        let conv = |props: serde_json::Value| -> Conversation {
+            serde_json::from_value(json!({ "id": "19:x@thread.v2", "properties": props })).unwrap()
+        };
+        // marked at 2000, last read at 1500: unread, even with no message
+        let c = conv(json!({ "consumptionhorizon": "1000;1500;7", "consumptionHorizonBookmark": "999;2000;7" }));
+        assert!(c.marked_unread() && c.is_unread("8:orgid:me"));
+        // read again at 2500: cleared
+        let c = conv(json!({ "consumptionhorizon": "1000;2500;7", "consumptionHorizonBookmark": "999;2000;7" }));
+        assert!(!c.marked_unread() && !c.is_unread("8:orgid:me"));
+        // cleared by opening it ("0;<at>;0"), the read marker unchanged
+        let c = conv(json!({ "consumptionhorizon": "1000;1500;7", "consumptionHorizonBookmark": "0;2600;0" }));
+        assert!(!c.marked_unread());
     }
 }

@@ -38,6 +38,8 @@ pub struct Opts<'a> {
     pub history: Option<(&'a str, &'a [crate::diff::Entry])>,
     /// picking messages to forward: the keys picked (a box by each message)
     pub picked: Option<&'a std::collections::HashSet<String>>,
+    /// ids of the chat's pinned messages (a 📌 under each)
+    pub pinned: &'a [String],
 }
 
 /// Stable identity of a message in the UI: the server id, or for local
@@ -721,14 +723,16 @@ fn under_bubble(out: &mut Rendered, m: &Message, left: usize, selected: bool, bg
         let e = Span::styled(emoji.clone(), heart(&emoji, st));
         vec![Span::styled(" ", st), e, Span::styled(format!(" {n} "), st)]
     };
-    // the reactions first, in the same place selected or not
-    let mut items: Vec<(Vec<Span<'static>>, Target)> = reactions
+    // pinned, then the reactions, in the same place selected or not
+    let pin = m.id.as_ref().is_some_and(|id| o.pinned.contains(id));
+    let pin = pin.then(|| (vec![Span::styled(" 📌 ", Style::new().bg(bg))], Target::Message(msg.clone())));
+    let mut items: Vec<(Vec<Span<'static>>, Target)> = pin.into_iter().collect();
+    items.extend(reactions
         .iter()
         .map(|r| {
             let by_me = r.users.iter().any(|u| u == o.me);
             (chip(emoji_for(&r.key), r.users.len(), by_me), Target::React { msg: msg.clone(), key: r.key.clone() })
-        })
-        .collect();
+        }));
     if selected {
         let mut push = |spans: Vec<Span<'static>>, target: Target| {
             let mut v = vec![Span::styled(" ", button)];
@@ -1200,6 +1204,8 @@ mod tests {
             let entries = vec![("edited".to_string(), crate::diff::words("um texto qualquer", "outro texto bem mais comprido que o primeiro"))];
             // picking to forward: every other message picked
             let picked: std::collections::HashSet<String> = msgs.iter().step_by(2).map(key).collect();
+            // a few pinned (a 📌 chip before the reactions)
+            let pinned: Vec<String> = msgs.iter().step_by(7).filter_map(|m| m.id.clone()).collect();
             for (width, sel) in [30, 60, 120].into_iter().flat_map(|w| [(w, None), (w, last.as_deref()), (w, edited.as_deref())]) {
                 let o = Opts {
                     me: "8:orgid:nobody",
@@ -1212,6 +1218,7 @@ mod tests {
                     history: edited.as_deref().map(|k| (k, entries.as_slice())),
                     // with no selection, the pick boxes
                     picked: sel.is_none().then_some(&picked),
+                    pinned: &pinned,
                 };
                 let out = render(&msgs, &o);
                 for l in out.lines.iter().filter(|l| l.width() > width) {

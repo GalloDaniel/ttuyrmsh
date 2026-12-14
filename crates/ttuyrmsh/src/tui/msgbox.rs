@@ -105,7 +105,8 @@ enum MsgAct {
     CopyLink,
     CopyText,
     Save,
-    Remind,
+    /// which of `REMIND` (when)
+    Remind(u8),
     Delete,
     Pin,
     Unread,
@@ -151,6 +152,29 @@ fn item(label: &str, key: &'static str, act: Act, on: bool) -> Item {
 
 fn sep() -> Item {
     item("", "", Act::Sep, false)
+}
+
+/// "Remind me" choices, as Teams offers them.
+pub(super) const REMIND: [&str; 5] = ["In 20 minutes", "In 1 hour", "In 3 hours", "Tomorrow", "Next week"];
+
+/// A "Remind me" choice from `now`: its label and when. Hours from now are
+/// rounded up to the minute; tomorrow and next week (Monday) at 9:00.
+pub(super) fn remind_at(n: u8, now: chrono::DateTime<chrono::Local>) -> (&'static str, chrono::DateTime<chrono::Local>) {
+    use chrono::{Datelike, Duration, TimeZone, Timelike};
+    let label = REMIND[(n as usize).min(REMIND.len() - 1)];
+    let nine = |days: i64| {
+        let d = (now + Duration::days(days)).date_naive().and_hms_opt(9, 0, 0).unwrap_or_default();
+        chrono::Local.from_local_datetime(&d).earliest().unwrap_or(now + Duration::days(days))
+    };
+    let at = match n {
+        0 => now + Duration::minutes(20),
+        1 => now + Duration::hours(1),
+        2 => now + Duration::hours(3),
+        3 => return (label, nine(1)),
+        _ => return (label, nine(7 - now.weekday().num_days_from_monday() as i64)),
+    };
+    let up = if at.second() > 0 || at.nanosecond() > 0 { Duration::seconds(60 - at.second() as i64) } else { Duration::zero() };
+    (label, (at + up).with_nanosecond(0).unwrap_or(at))
 }
 
 /// The emoji panel's columns.
@@ -225,7 +249,8 @@ impl App {
                 if own {
                     v.push(item("Delete", "D", Act::Msg(MsgAct::Delete), true));
                 }
-                v.push(item("Pin for everyone", "P", Act::Msg(MsgAct::Pin), true));
+                let pinned = self.open.as_ref().and_then(|c| self.info.get(c)).is_some_and(|i| m.id.as_ref().is_some_and(|id| i.thread.pinned.contains(id)));
+                v.push(item(if pinned { "Unpin" } else { "Pin for everyone" }, "P", Act::Msg(MsgAct::Pin), m.id.is_some()));
                 v.push(sep());
                 v.push(item("Mark as unread", "U", Act::Msg(MsgAct::Unread), m.id.is_some()));
                 if m.is_edited() {
@@ -237,13 +262,12 @@ impl App {
                 item("This message", "F", Act::Msg(MsgAct::ForwardOne), true),
                 item("Several messages…", "", Act::Msg(MsgAct::ForwardMany), true),
             ],
-            Menu::Remind => vec![
-                item("In 20 minutes", "", Act::Msg(MsgAct::Remind), true),
-                item("In 1 hour", "", Act::Msg(MsgAct::Remind), true),
-                item("In 3 hours", "", Act::Msg(MsgAct::Remind), true),
-                item("Tomorrow", "", Act::Msg(MsgAct::Remind), true),
-                item("Next week", "", Act::Msg(MsgAct::Remind), true),
-            ],
+            Menu::Remind => (0..REMIND.len() as u8)
+                .map(|n| {
+                    let (label, at) = remind_at(n, chrono::Local::now());
+                    Item { label: format!("{label} ({})", at.format("%a %H:%M")), ..item("", "", Act::Msg(MsgAct::Remind(n)), true) }
+                })
+                .collect(),
             Menu::Highlights => std::iter::once(item("No highlight", "", Act::Highlight(0), true))
                 .chain(HIGHLIGHTS.iter().enumerate().map(|(i, (name, _))| Item {
                     swatch: Some(composer::highlight_of(i as u8 + 1)),
@@ -359,10 +383,9 @@ impl App {
             MsgAct::Save => self.toggle_save(),
             MsgAct::Delete => self.delete_selected(),
             MsgAct::History => self.open_history(),
-            // Teams' services for these are not mapped yet (ROADMAP)
-            MsgAct::Unread => self.not_mapped("marking as unread"),
-            MsgAct::Remind => self.not_mapped("reminding"),
-            MsgAct::Pin => self.not_mapped("pinning"),
+            MsgAct::Unread => self.mark_unread(),
+            MsgAct::Remind(n) => self.remind_selected(n),
+            MsgAct::Pin => self.pin_selected(),
         }
     }
 
