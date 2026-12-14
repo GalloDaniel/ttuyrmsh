@@ -433,6 +433,13 @@ struct App {
     pin_bar: Option<(Rect, Option<Rect>)>,
     /// which pinned message the bar shows
     pin_idx: usize,
+    /// the last drawn conversation's newest message and line count: new
+    /// ones below don't move the view when scrolled up
+    bottom_seen: Option<(String, Option<String>, usize)>,
+    /// messages that came in below while scrolled up
+    new_below: usize,
+    /// the "↓ N new" button on screen
+    jump_button: Option<Rect>,
     /// the message box's buttons on screen
     box_hits: Vec<(Rect, Tool)>,
     /// the open popup's items on screen (item number), and the popup
@@ -750,6 +757,9 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         join_button: None,
         pin_bar: None,
         pin_idx: 0,
+        bottom_seen: None,
+        new_below: 0,
+        jump_button: None,
         box_hits: Vec::new(),
         popup_hits: Vec::new(),
         popup_area: None,
@@ -1664,6 +1674,7 @@ impl App {
         self.open = Some(id.clone());
         self.scroll = 0;
         self.pin_idx = 0;
+        self.new_below = 0;
         self.focus = Focus::Input;
         self.selected_msg = None;
         self.delete_armed = None;
@@ -3233,6 +3244,11 @@ impl App {
                 if self.people_button.is_some_and(inside) {
                     return self.open_members();
                 }
+                if self.jump_button.is_some_and(inside) {
+                    self.scroll = 0;
+                    self.new_below = 0;
+                    return;
+                }
                 if inside(self.list_area) {
                     self.click_list(x, y);
                 } else if self.click_pin_bar(x, y) {
@@ -3617,6 +3633,7 @@ impl App {
         self.chat_area = Rect::default();
         self.input_area = Rect::default();
         self.hits.clear();
+        self.jump_button = None;
         self.draw_list(f, left);
         self.draw_chat(f, right);
         self.draw_status(f, status);
@@ -3942,6 +3959,21 @@ impl App {
             rendered_selected = rendered_selected.map(|(a, b)| (a + 1, b + 1));
         }
         self.drawn = (id.clone(), lines.len());
+        // new messages below while scrolled up: the view stays, as in Teams,
+        // and they are counted for the ↓ button
+        let h = self.history.get(&id);
+        let newest = h.and_then(|h| h.last()).and_then(|m| m.id.clone());
+        if let Some((seen_id, seen_newest, seen_total)) = self.bottom_seen.take() {
+            if seen_id == id && seen_newest != newest && self.scroll > 0 {
+                self.scroll += lines.len().saturating_sub(seen_total);
+                let after = h.map_or(0, |h| {
+                    let at = h.iter().rposition(|m| m.id == seen_newest);
+                    at.map_or(0, |i| h[i + 1..].iter().filter(|m| !bubbles::is_own(m, &self.me)).count())
+                });
+                self.new_below += after;
+            }
+        }
+        self.bottom_seen = Some((id.clone(), newest, lines.len()));
         // keep the selected message on screen after keyboard moves; the
         // wheel may scroll it away
         if let (Some((a, b)), true) = (rendered_selected, std::mem::take(&mut self.follow_selection)) {
@@ -3956,6 +3988,9 @@ impl App {
         }
         let max_scroll = lines.len().saturating_sub(height);
         self.scroll = self.scroll.min(max_scroll);
+        if self.scroll == 0 {
+            self.new_below = 0;
+        }
         let end = lines.len() - self.scroll;
         let start = end.saturating_sub(height);
         // bottom-align short conversations
@@ -3974,6 +4009,20 @@ impl App {
                     target: h.target,
                 });
             }
+        }
+        // scrolled up: ↓ to the end, with how many came in meanwhile
+        self.jump_button = None;
+        if self.scroll > 0 && inner.height > 1 {
+            let label = if self.new_below > 0 { format!(" ↓ {} new ", self.new_below) } else { " ↓ ".to_string() };
+            let w = width_of(&label) as u16;
+            let at = Rect::new(inner.right().saturating_sub(w + 1), inner.bottom() - 1, w, 1);
+            let st = if self.new_below > 0 {
+                Style::new().bg(Color::Rgb(70, 76, 98)).fg(Color::White).add_modifier(Modifier::BOLD)
+            } else {
+                Style::new().bg(bubbles::BUTTON_BG).fg(Color::White)
+            };
+            f.render_widget(Paragraph::new(label).style(st), at);
+            self.jump_button = Some(at);
         }
 
         self.draw_box(f, input_area, boxed, &id, area);
