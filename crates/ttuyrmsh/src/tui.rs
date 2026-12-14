@@ -44,6 +44,8 @@ const POLL: Duration = Duration::from_secs(5);
 const POLL_PUSHED: Duration = Duration::from_secs(30);
 /// someone typing shows this long after their last signal
 const TYPING_FOR: Duration = Duration::from_secs(8);
+/// while you type, "typing…" goes out again this often
+const TYPING_EVERY: Duration = Duration::from_secs(4);
 /// backfill: between pages, after an error, and once everything is in
 const BACKFILL_PAUSE: Duration = Duration::from_secs(3);
 const BACKFILL_BACKOFF: Duration = Duration::from_secs(30);
@@ -302,6 +304,8 @@ struct App {
     push_down: Option<String>,
     /// who is typing where, since when
     typing: HashMap<String, HashMap<String, std::time::Instant>>,
+    /// your own "typing…": the chat it went to, and when
+    my_typing: Option<(String, std::time::Instant)>,
     /// when presence, the open chat's header and the saved list were last
     /// refreshed
     last_presence: std::time::Instant,
@@ -555,57 +559,44 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
 
     // Push: events as they happen; each one wakes the sync.
     {
+        use ttuyrmsh_core::trouter::{self, Push};
+        let (ptx, mut prx) = mpsc::unbounded_channel();
+        let b = backend.clone();
+        let tokens = move || {
+            let b = b.clone();
+            async move {
+                let mut s = b.session.lock().await;
+                s.ensure_fresh(&b.http).await?;
+                let ic3 = s.token_for(&b.http, trouter::IC3_RESOURCE).await?;
+                anyhow::Ok((s.skype_token.clone(), ic3))
+            }
+        };
+        tokio::spawn(trouter::keep_up(backend.http.clone(), trouter::endpoint_id("endpoint_id"), tokens, ptx));
         let backend = backend.clone();
         let tx = tx.clone();
         tokio::spawn(async move {
-            use ttuyrmsh_core::trouter;
-            let epid = endpoint_id();
-            let mut backoff = Duration::from_secs(5);
-            loop {
-                let tokens = async {
-                    let mut s = backend.session.lock().await;
-                    s.ensure_fresh(&backend.http).await?;
-                    let ic3 = s.token_for(&backend.http, trouter::IC3_RESOURCE).await?;
-                    anyhow::Ok((s.skype_token.clone(), ic3))
-                }
-                .await;
-                let conn = match tokens {
-                    Ok((skype, ic3)) => trouter::Connection::open(&backend.http, &skype, &ic3, &epid).await,
-                    Err(e) => Err(e),
-                };
-                match conn {
-                    Ok(mut c) => {
+            while let Some(p) = prx.recv().await {
+                let sent = match p {
+                    Push::Up => {
                         backend.pushed.store(true, std::sync::atomic::Ordering::Relaxed);
-                        backoff = Duration::from_secs(5);
-                        let _ = tx.send(Msg::Push(None));
-                        // what came while connecting
                         backend.wake.notify_one();
-                        let why = loop {
-                            match c.next().await {
-                                Ok(body) => match trouter::typing(&body) {
-                                    Some(t) => {
-                                        if tx.send(Msg::Typing(t)).is_err() {
-                                            return;
-                                        }
-                                    }
-                                    None => backend.wake.notify_one(),
-                                },
-                                Err(e) => break e,
-                            }
-                        };
+                        tx.send(Msg::Push(None))
+                    }
+                    Push::Down(why) => {
                         backend.pushed.store(false, std::sync::atomic::Ordering::Relaxed);
-                        if tx.send(Msg::Push(Some(format!("{why:#}")))).is_err() {
-                            return;
-                        }
+                        tx.send(Msg::Push(Some(why)))
                     }
-                    Err(e) => {
-                        if tx.send(Msg::Push(Some(format!("{e:#}")))).is_err() {
-                            return;
+                    Push::Event(body) => match trouter::typing(&body) {
+                        Some(t) => tx.send(Msg::Typing(t)),
+                        None => {
+                            backend.wake.notify_one();
+                            Ok(())
                         }
-                        backoff = (backoff * 2).min(Duration::from_secs(300));
-                    }
+                    },
+                };
+                if sent.is_err() {
+                    return;
                 }
-                tokio::time::sleep(backoff).await;
             }
         });
     }
@@ -650,6 +641,7 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         members: None,
         push_down: None,
         typing: HashMap::new(),
+        my_typing: None,
         last_presence: std::time::Instant::now(),
         last_refresh: std::time::Instant::now(),
         people_button: None,
@@ -1021,6 +1013,8 @@ impl App {
             return;
         }
         self.leave_armed = None;
+        // the message itself ends "typing…" on the other side
+        self.my_typing = None;
         // a new group: made with this message
         let group = match self.fresh.get_mut(&conv) {
             Some(f) if f.creating => {
@@ -2055,6 +2049,49 @@ impl App {
         self.backend
             .last_input_ms
             .store(chrono::Utc::now().timestamp_millis() as u64, std::sync::atomic::Ordering::Relaxed);
+        let before = (self.focus == Focus::Input).then(|| self.input.clone());
+        self.dispatch_input(ev);
+        self.signal_typing(before);
+    }
+
+    /// Your own "typing…" for the open chat: sent while the draft changes
+    /// (at most every `TYPING_EVERY`), cleared when the draft is emptied or
+    /// you leave the chat without sending. Not for edits, `/commands` or
+    /// chats that do not exist yet.
+    fn signal_typing(&mut self, before: Option<Vec<char>>) {
+        let here = self
+            .open
+            .clone()
+            .filter(|c| c != SAVED_ID && !self.fresh.contains_key(c) && self.editing.is_none());
+        let draft = self.input.iter().find(|c| !c.is_whitespace()).is_some_and(|&c| c != '/');
+        let changed = before.is_some_and(|b| b != self.input);
+        if let Some((conv, at)) = self.my_typing.clone() {
+            let stale = at.elapsed() >= TYPING_FOR;
+            if stale || here.as_deref() != Some(conv.as_str()) || !draft {
+                self.my_typing = None;
+                if !stale {
+                    self.send_typing(conv, false);
+                }
+            }
+        }
+        let (Some(conv), true, true) = (here, draft, changed) else { return };
+        if self.my_typing.as_ref().is_some_and(|(_, at)| at.elapsed() < TYPING_EVERY) {
+            return;
+        }
+        self.my_typing = Some((conv.clone(), std::time::Instant::now()));
+        self.send_typing(conv, true);
+    }
+
+    fn send_typing(&self, conv: String, still: bool) {
+        let (b, name) = (self.backend.clone(), self.display_name.clone());
+        tokio::spawn(async move {
+            if let Ok(client) = b.client().await {
+                let _ = client.typing(&conv, &name, still).await;
+            }
+        });
+    }
+
+    fn dispatch_input(&mut self, ev: CtEvent) {
         match ev {
             CtEvent::Key(k) if k.kind == KeyEventKind::Press => self.on_key(k),
             CtEvent::Mouse(m) => self.on_mouse(m),
@@ -4563,20 +4600,6 @@ impl App {
             f.render_widget(Paragraph::new(s).style(Style::new().fg(Color::DarkGray)), Rect::new(right, area.y, w, 1));
         }
     }
-}
-
-/// This installation's push endpoint id: made once, kept next to the
-/// session (a new one each run would leave registrations behind).
-fn endpoint_id() -> String {
-    let path = ttuyrmsh_core::session::cache_dir().ok().map(|d| d.join("endpoint_id"));
-    if let Some(id) = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).map(|s| s.trim().to_string()).filter(|s| s.len() == 36) {
-        return id;
-    }
-    let id = ttuyrmsh_core::trouter::new_endpoint_id();
-    if let Some(p) = path {
-        let _ = std::fs::write(p, &id);
-    }
-    id
 }
 
 fn width_of(s: &str) -> usize {

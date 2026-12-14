@@ -79,7 +79,7 @@ enum Cmd {
     },
     /// Follow new messages live (Ctrl+C to stop)
     Watch {
-        /// Seconds between checks
+        /// Seconds between checks while push is unavailable (with push, news shows at once)
         #[arg(long, default_value_t = 5)]
         interval: u64,
         /// Also replay messages from the last N minutes
@@ -473,18 +473,62 @@ async fn delete(http: &Client, chat: &str, message: &str) -> Result<()> {
 }
 
 async fn watch(http: &Client, interval: u64, since_minutes: u64, notify: bool) -> Result<()> {
-    let mut s = load(http).await?;
+    use ttuyrmsh_core::trouter::{self, Push};
+    let session = std::sync::Arc::new(tokio::sync::Mutex::new(load(http).await?));
+    let me = session.lock().await.me.clone();
     let mut names = Names::load();
     let start = chrono::Utc::now().timestamp_millis() as u64 - since_minutes * 60_000;
     let mut sync = ChatSync::new(start);
     let base = Duration::from_secs(interval.max(1));
     let mut delay = base;
-    eprintln!("watching for new messages every {}s (Ctrl+C to stop)", base.as_secs());
+    eprintln!("watching for new messages (Ctrl+C to stop)");
     let cache = open_cache();
+
+    // push wakes the loop as things happen; polling stays as a safety net
+    let (ptx, mut prx) = tokio::sync::mpsc::unbounded_channel();
+    let tokens = {
+        let (session, http) = (session.clone(), http.clone());
+        move || {
+            let (session, http) = (session.clone(), http.clone());
+            async move {
+                let mut s = session.lock().await;
+                s.ensure_fresh(&http).await?;
+                let ic3 = s.token_for(&http, trouter::IC3_RESOURCE).await?;
+                anyhow::Ok((s.skype_token.clone(), ic3))
+            }
+        }
+    };
+    // its own endpoint, so a TUI running at the same time keeps its push
+    tokio::spawn(trouter::keep_up(http.clone(), trouter::endpoint_id("endpoint_id_watch"), tokens, ptx));
+    let mut pushed: Option<bool> = None;
+    let on_push = |p: Push, pushed: &mut Option<bool>| -> bool {
+        match p {
+            Push::Up => {
+                if *pushed != Some(true) {
+                    eprintln!("push connected: new messages show as they arrive");
+                }
+                *pushed = Some(true);
+                true
+            }
+            Push::Down(why) => {
+                if *pushed != Some(false) {
+                    eprintln!("push unavailable ({why}): checking every {}s", base.as_secs());
+                }
+                *pushed = Some(false);
+                false
+            }
+            // typing is for the TUI
+            Push::Event(body) => trouter::typing(&body).is_none(),
+        }
+    };
+
     loop {
         let result = async {
-            s.ensure_fresh(http).await?;
-            let client = ChatClient::new(http.clone(), &s);
+            let client = {
+                let mut s = session.lock().await;
+                s.ensure_fresh(http).await?;
+                ChatClient::new(http.clone(), &s)
+            };
             let client = match &cache {
                 Some(c) => client.with_cache(c.clone()),
                 None => client,
@@ -505,13 +549,14 @@ async fn watch(http: &Client, interval: u64, since_minutes: u64, notify: bool) -
                     })
                     .collect();
                 let wanted: Vec<String> =
-                    events.iter().filter_map(|(conversation, _)| conversation.other_member(&s.me)).collect();
+                    events.iter().filter_map(|(conversation, _)| conversation.other_member(&me)).collect();
                 if !wanted.is_empty() {
+                    let s = session.lock().await.clone();
                     let _ = names.resolve(http, &s, wanted).await;
                 }
                 for (conversation, message) in events {
-                    let mine = message.sender_mri() == Some(s.me.as_str());
-                    let title = conversation.title(&s.me, &names);
+                    let mine = message.sender_mri() == Some(me.as_str());
+                    let title = conversation.title(&me, &names);
                     let who = if mine {
                         "me".to_string()
                     } else {
@@ -535,9 +580,29 @@ async fn watch(http: &Client, interval: u64, since_minutes: u64, notify: bool) -
                 eprintln!("warning: {e:#} (retrying in {}s)", delay.as_secs());
             }
         }
-        tokio::time::sleep(delay).await;
+        // until the next check is due, or push says something happened
+        let wait = if delay > base { delay } else if pushed == Some(true) { POLL_PUSHED.max(base) } else { base };
+        let due = tokio::time::sleep(wait);
+        tokio::pin!(due);
+        loop {
+            tokio::select! {
+                _ = &mut due => break,
+                Some(p) = prx.recv() => {
+                    if on_push(p, &mut pushed) {
+                        break;
+                    }
+                }
+            }
+        }
+        // a burst of events makes one check
+        while let Ok(p) = prx.try_recv() {
+            on_push(p, &mut pushed);
+        }
     }
 }
+
+/// `watch` with push connected: polling is only a safety net.
+const POLL_PUSHED: Duration = Duration::from_secs(30);
 
 
 async fn open(http: &Client, chat: &str) -> Result<()> {

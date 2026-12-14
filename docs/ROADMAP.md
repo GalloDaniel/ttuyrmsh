@@ -237,8 +237,13 @@ to be confirmed with `inventory`):
    event wakes the sync (a message sent from elsewhere shows in ~0.5 s);
    polling drops to every 30 s while push is up, back to 5 s (and "push
    off" on the status bar) while it is down; reconnects with backoff.
-   "Ana is typing…" shows in the message box title. Not yet: sending your
-   own typing; the CLI `watch` still polls.
+   "Ana is typing…" shows in the message box title. Your own typing goes
+   out too (`Control/Typing` every 4 s while the draft changes,
+   `Control/ClearTyping` when it is emptied or you switch chats; not for
+   edits, `/commands` or chats not made yet). `ttuyrmsh watch` uses push
+   as well (`trouter::keep_up`, shared with the TUI), on its own endpoint
+   id (`endpoint_id_watch`) so a TUI open at the same time keeps its
+   connection.
    - Incoming call notification ("Ana is calling"), with a key that opens
      the call in the browser to answer. Starting a call opens a Teams call
      link the same way. The browser costs RAM only during the call.

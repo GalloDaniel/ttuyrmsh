@@ -215,6 +215,75 @@ impl Connection {
     }
 }
 
+/// What a kept-up push connection reports.
+pub enum Push {
+    /// connected (again): what came while connecting is worth a sync
+    Up,
+    /// lost or could not connect, and why; it retries on its own
+    Down(String),
+    /// an event's body
+    Event(Value),
+}
+
+/// Keeps a push connection up while `tx` has a receiver: reconnects with
+/// a backoff (5 s doubling to 5 min). `tokens` gives a fresh (skype token,
+/// ic3 token) for each attempt.
+pub async fn keep_up<F, Fut>(http: Client, epid: String, mut tokens: F, tx: tokio::sync::mpsc::UnboundedSender<Push>)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<(String, String)>>,
+{
+    let mut backoff = Duration::from_secs(5);
+    loop {
+        let conn = match tokens().await {
+            Ok((skype, ic3)) => Connection::open(&http, &skype, &ic3, &epid).await,
+            Err(e) => Err(e),
+        };
+        let why = match conn {
+            Ok(mut c) => {
+                backoff = Duration::from_secs(5);
+                if tx.send(Push::Up).is_err() {
+                    return;
+                }
+                loop {
+                    match c.next().await {
+                        Ok(body) => {
+                            if tx.send(Push::Event(body)).is_err() {
+                                return;
+                            }
+                        }
+                        Err(e) => break e,
+                    }
+                }
+            }
+            Err(e) => {
+                backoff = (backoff * 2).min(Duration::from_secs(300));
+                e
+            }
+        };
+        if tx.send(Push::Down(format!("{why:#}"))).is_err() {
+            return;
+        }
+        tokio::time::sleep(backoff).await;
+    }
+}
+
+/// This installation's endpoint id, kept in the cache folder under `name`:
+/// made once (a new one each run would leave registrations behind). Each
+/// process connected at the same time needs its own, so the TUI and
+/// `watch` use different names.
+pub fn endpoint_id(name: &str) -> String {
+    let path = crate::session::cache_dir().ok().map(|d| d.join(name));
+    if let Some(id) = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).map(|s| s.trim().to_string()).filter(|s| s.len() == 36) {
+        return id;
+    }
+    let id = new_endpoint_id();
+    if let Some(p) = path {
+        let _ = std::fs::write(p, &id);
+    }
+    id
+}
+
 /// Typing in a chat, from a pushed event: (conversation, who, still typing).
 pub fn typing(body: &Value) -> Option<(String, String, bool)> {
     let r = &body["resource"];

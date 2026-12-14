@@ -845,6 +845,24 @@ impl ChatClient {
         Ok(v.get("OriginalArrivalTime").and_then(Value::as_u64).map(|t| t.to_string()))
     }
 
+    /// Tells the chat you are typing (`still`) or stopped without sending.
+    /// Other clients show "typing…" for a few seconds after each signal.
+    pub async fn typing(&self, conv_id: &str, display_name: &str, still: bool) -> Result<()> {
+        let body = json!({
+            "content": "",
+            "messagetype": if still { "Control/Typing" } else { "Control/ClearTyping" },
+            "contenttype": "Application/Message",
+            "imdisplayname": display_name,
+        });
+        let path = format!("/v1/users/ME/conversations/{}/messages", encode(conv_id));
+        self.req(reqwest::Method::POST, &path)
+            .json(&body)
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(())
+    }
+
     /// Forwards `message` to `target_id`.
     ///
     /// Teams' own forward also attaches `originalMessageContext` (original
