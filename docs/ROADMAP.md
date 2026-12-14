@@ -451,7 +451,7 @@ to be confirmed with `inventory`):
   spacing, the chat list chips. Next, all agreed on 2026-12-14, in this
   order:
   - [x] draft per chat (today the text follows you to the next chat)
-  - [ ] "↓ N new" when scrolled up; a click goes to the end
+  - [x] "↓ N new" when scrolled up; a click goes to the end
   - [ ] day separators (Today, Yesterday, the date)
   - [ ] a click on a reply's quote goes to the quoted message
   - [ ] previous / next chat and "go to chat" from anywhere
