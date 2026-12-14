@@ -181,6 +181,8 @@ struct App {
     reply_to: Option<Message>,
     /// images to send with the next message (files: only paths in RAM)
     attachments: Vec<std::path::PathBuf>,
+    /// the message box shows the Preview tab (Ctrl+P)
+    preview: bool,
     /// one of your messages being edited in the input box
     editing: Option<Message>,
     /// a message's versions, open under it: (message key, entries)
@@ -410,6 +412,7 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         selected_msg: None,
         reply_to: None,
         attachments: Vec::new(),
+        preview: false,
         editing: None,
         history_open: None,
         picker: None,
@@ -757,30 +760,12 @@ impl App {
         if text.is_empty() && self.attachments.is_empty() {
             return;
         }
-        let images = std::mem::take(&mut self.attachments);
-        let html = match self.reply_to.take() {
-            Some(m) => {
-                let name = self.sender_name(&m);
-                html::reply_html(
-                    &bubbles::key(&m),
-                    m.sender_mri().unwrap_or_default(),
-                    &name,
-                    m.content.as_deref().unwrap_or(""),
-                    &text,
-                )
-            }
-            None if text.is_empty() => String::new(),
-            None => html::from_markdown(&text),
-        };
+        let html = self.draft_html(&text);
         // shown as image boxes until the server copy comes back
-        let echo_html = images.iter().fold(html.clone(), |mut h, p| {
-            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            h.push_str(&format!(
-                r#"<p><img src="" alt="{}" itemtype="http://schema.skype.com/AMSImage"></p>"#,
-                html::escape(&name)
-            ));
-            h
-        });
+        let echo_html = self.with_image_boxes(&html);
+        self.reply_to = None;
+        self.preview = false;
+        let images = std::mem::take(&mut self.attachments);
         let cmid = new_client_message_id();
         let now = chrono::Utc::now();
         let echo = Message {
@@ -842,6 +827,70 @@ impl App {
                 let _ = tx.send(Msg::ChangeFailed { conv, old: Box::new(old), error: format!("not edited: {e:#}") });
             }
         });
+    }
+
+    /// The HTML the message box would send now (without its images).
+    fn draft_html(&self, text: &str) -> String {
+        match &self.reply_to {
+            Some(m) => {
+                let name = self.sender_name(m);
+                html::reply_html(&bubbles::key(m), m.sender_mri().unwrap_or_default(), &name, m.content.as_deref().unwrap_or(""), text)
+            }
+            None if text.is_empty() => String::new(),
+            None => html::from_markdown(text),
+        }
+    }
+
+    /// `html` plus a box for each attached image, as their bubble shows
+    /// them until the server's copy arrives.
+    fn with_image_boxes(&self, html: &str) -> String {
+        self.attachments.iter().fold(html.to_string(), |mut h, p| {
+            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            h.push_str(&format!(
+                r#"<p><img src="" alt="{}" itemtype="http://schema.skype.com/AMSImage"></p>"#,
+                html::escape(&name)
+            ));
+            h
+        })
+    }
+
+    /// The Preview tab: the draft as its bubble will look, through the
+    /// same Markdown -> HTML -> bubble path as sending and receiving.
+    fn preview_lines(&self, width: usize) -> Vec<Line<'static>> {
+        let text: String = self.input.iter().collect();
+        let html = self.with_image_boxes(&self.draft_html(text.trim()));
+        if html.is_empty() {
+            return vec![Line::styled("nothing to preview yet", Style::new().fg(Color::DarkGray))];
+        }
+        let now = chrono::Utc::now();
+        let m = Message {
+            id: Some("preview".into()),
+            messagetype: Some("RichText/Html".into()),
+            content: Some(html),
+            from: Some(self.me.clone()),
+            imdisplayname: Some(self.display_name.clone()),
+            originalarrivaltime: Some(now.to_rfc3339()),
+            composetime: None,
+            clientmessageid: None,
+            version: None,
+            properties: json!({}),
+        };
+        let none = HashSet::new();
+        let opts = bubbles::Opts {
+            me: &self.me,
+            names: &self.names,
+            width,
+            selected: None,
+            group: false,
+            compact: true,
+            saved: &none,
+            picker: None,
+            history: None,
+        };
+        // the bubble only: no day line or time above it
+        let lines = bubbles::render(std::slice::from_ref(&m), &opts).lines;
+        let first = lines.iter().position(|l| l.spans.iter().any(|s| s.style.bg.is_some())).unwrap_or(0);
+        lines.into_iter().skip(first).collect()
     }
 
     /// Alt+V: the clipboard's image, attached (saved to the private
@@ -1758,6 +1807,7 @@ impl App {
             KeyCode::Enter => self.send(),
             KeyCode::Char('o') if ctrl => self.open_in_browser(),
             KeyCode::Char('v') if alt => self.attach_clipboard(),
+            KeyCode::Char('p') if ctrl => self.preview = !self.preview,
             KeyCode::Backspace if self.cursor == 0 && self.input.is_empty() && !self.attachments.is_empty() => {
                 self.attachments.pop();
             }
@@ -2363,7 +2413,11 @@ impl App {
 
         let input_width = area.width.saturating_sub(2) as usize;
         let (input_lines, cursor_pos) = layout_input(&self.input, self.cursor, input_width.max(1));
-        let input_h = input_lines.len().clamp(1, 6) as u16 + 2;
+        let preview = self.preview.then(|| self.preview_lines(input_width));
+        let input_h = match &preview {
+            Some(p) => p.len().clamp(1, 12) as u16 + 2,
+            None => input_lines.len().clamp(1, 6) as u16 + 2,
+        };
         let [msgs_area, input_area] =
             Layout::vertical([Constraint::Min(3), Constraint::Length(input_h)]).areas(area);
 
@@ -2489,12 +2543,10 @@ impl App {
         let focused = self.focus == Focus::Input;
         let visible_rows = (input_h - 2) as usize;
         let offset = cursor_pos.0.saturating_sub(visible_rows - 1);
-        let text: Vec<Line> = input_lines
-            .iter()
-            .skip(offset)
-            .take(visible_rows)
-            .map(|l| Line::from(l.clone()))
-            .collect();
+        let text: Vec<Line> = match preview {
+            Some(p) => p.into_iter().take(visible_rows).collect(),
+            None => input_lines.iter().skip(offset).take(visible_rows).map(|l| Line::from(l.clone())).collect(),
+        };
         let input_title = match &self.reply_to {
             _ if self.editing.is_some() => " ✎ editing your message · Enter saves · Esc cancels ".to_string(),
             Some(m) => {
@@ -2506,6 +2558,19 @@ impl App {
             None if self.scroll > 0 => format!(" message · ↑{} ", self.scroll),
             None => " message ".into(),
         };
+        // the tabs: Write · Preview (Ctrl+P switches)
+        let tab = |name: &str, on: bool| {
+            let st = if on { Style::new().fg(Color::White).add_modifier(Modifier::BOLD | Modifier::UNDERLINED) } else { Style::new().fg(Color::DarkGray) };
+            Span::styled(name.to_string(), st)
+        };
+        let input_title = Line::from(vec![
+            Span::raw(input_title),
+            Span::styled("│ ", Style::new().fg(Color::DarkGray)),
+            tab("Write", !self.preview),
+            Span::styled(" · ", Style::new().fg(Color::DarkGray)),
+            tab("Preview", self.preview),
+            Span::styled(" Ctrl+P ", Style::new().fg(Color::DarkGray)),
+        ]);
         let mut block = Block::bordered().title(input_title).border_style(self.border(focused));
         if !self.attachments.is_empty() {
             let names: Vec<String> = self
@@ -2519,7 +2584,7 @@ impl App {
         }
         f.render_widget(Paragraph::new(text).block(block), input_area);
         self.input_area = input_area;
-        if focused {
+        if focused && !self.preview {
             f.set_cursor_position((
                 input_area.x + 1 + cursor_pos.1 as u16,
                 input_area.y + 1 + (cursor_pos.0 - offset) as u16,
@@ -2820,7 +2885,7 @@ impl App {
                 Focus::Filter => "type to filter · Enter open · Esc clear",
                 Focus::Input if self.editing.is_some() => "Enter save the edit · Alt+Enter newline · Esc cancel the edit",
                 Focus::Input if self.reply_to.is_some() => "Enter send reply · Alt+Enter newline · Esc cancel reply",
-                Focus::Input => "Enter send · Alt+Enter newline · **b** *i* ~~s~~ `code` ```block``` > - 1. · Alt+V paste image · drop image files · Ctrl+Z/Y undo · ↑ messages · Esc chats · F2 mouse",
+                Focus::Input => "Enter send · Alt+Enter newline · **b** *i* ~~s~~ `code` ```block``` > - 1. · Ctrl+P preview · Alt+V paste image · drop image files · Ctrl+Z/Y undo · ↑ messages · Esc chats · F2 mouse",
                 Focus::Messages if self.open.as_deref() == Some(SAVED_ID) => {
                     "↑↓ pick · Enter go to the message · s un-save · y copy · r refresh · Esc chats"
                 }

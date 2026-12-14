@@ -210,7 +210,8 @@ to be confirmed with `inventory`):
    - **Message box tabs**: Write · Preview, later · Claude (the talkback,
      step 11). Preview shows the message exactly as its bubble will look,
      reusing the same Markdown → HTML → bubble path used for sending and
-     receiving. Switching tabs never sends anything.
+     receiving. Switching tabs never sends anything. Done (`Ctrl+P`; the
+     tabs are in the box's title, keys keep editing the draft).
    - Images first (Teams media service, the `amsreferences` field).
      Done: `upload.rs` (the service wants `x-ms-client-version`), `send
      --file`, and in the TUI `Alt+V` (clipboard: PowerShell on WSL,
