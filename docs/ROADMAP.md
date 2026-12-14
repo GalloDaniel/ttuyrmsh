@@ -450,7 +450,7 @@ to be confirmed with `inventory`):
   pty snapshot) and close the gaps. Done so far: the pinned bar, block
   spacing, the chat list chips. Next, all agreed on 2026-12-14, in this
   order:
-  - [ ] draft per chat (today the text follows you to the next chat)
+  - [x] draft per chat (today the text follows you to the next chat)
   - [ ] "↓ N new" when scrolled up; a click goes to the end
   - [ ] day separators (Today, Yesterday, the date)
   - [ ] a click on a reply's quote goes to the quoted message

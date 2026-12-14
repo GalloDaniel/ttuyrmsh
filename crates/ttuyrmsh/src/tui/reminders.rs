@@ -63,6 +63,12 @@ impl App {
     }
 
     pub(super) fn open_reminders(&mut self) {
+        if self.editing.take().is_some() {
+            self.clear_input();
+        }
+        if self.open.as_deref() != Some(REMINDERS_ID) {
+            self.swap_draft(REMINDERS_ID);
+        }
         self.open = Some(REMINDERS_ID.to_string());
         self.focus = Focus::Messages;
         self.selected_msg = None;

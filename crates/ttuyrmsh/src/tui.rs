@@ -173,6 +173,14 @@ struct ConvInfo {
     fetched: std::time::Instant,
 }
 
+/// A chat's unsent message while another chat is open.
+struct Draft {
+    compose: Composer,
+    formatting: bool,
+    reply_to: Option<Message>,
+    attachments: Vec<(std::path::PathBuf, bool)>,
+}
+
 /// A row of the chat list.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum ListRow {
@@ -316,6 +324,8 @@ struct App {
     /// (path, is an image): images show in the message, other files go to
     /// OneDrive, shared with the organization
     attachments: Vec<(std::path::PathBuf, bool)>,
+    /// what was being written in the other chats, as Teams keeps it
+    drafts: HashMap<String, Draft>,
     /// the suggestion picked among those for the @ being typed
     mention_sel: usize,
     /// where the @ is whose suggestions Esc closed
@@ -663,6 +673,7 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         selected_msg: None,
         reply_to: None,
         attachments: Vec::new(),
+        drafts: HashMap::new(),
         mention_sel: 0,
         mention_closed: None,
         people_found: HashMap::new(),
@@ -1332,6 +1343,29 @@ impl App {
         });
     }
 
+    /// Leaving the open chat for `to`: what was being written stays with
+    /// its chat, and `to`'s comes back.
+    pub(super) fn swap_draft(&mut self, to: &str) {
+        let draft = Draft {
+            compose: std::mem::take(&mut self.compose),
+            formatting: std::mem::take(&mut self.formatting),
+            reply_to: self.reply_to.take(),
+            attachments: std::mem::take(&mut self.attachments),
+        };
+        let kept = !draft.compose.is_empty() || draft.reply_to.is_some() || !draft.attachments.is_empty();
+        if let (Some(from), true) = (self.open.clone(), kept) {
+            self.drafts.insert(from, draft);
+        }
+        self.mention_closed = None;
+        self.popup = None;
+        if let Some(d) = self.drafts.remove(to) {
+            self.compose = d.compose;
+            self.formatting = d.formatting;
+            self.reply_to = d.reply_to;
+            self.attachments = d.attachments;
+        }
+    }
+
     fn clear_input(&mut self) {
         self.mention_closed = None;
         self.compose = Composer::default();
@@ -1602,6 +1636,12 @@ impl App {
     }
 
     fn open_saved(&mut self) {
+        if self.editing.take().is_some() {
+            self.clear_input();
+        }
+        if self.open.as_deref() != Some(SAVED_ID) {
+            self.swap_draft(SAVED_ID);
+        }
         self.open = Some(SAVED_ID.to_string());
         self.focus = Focus::Messages;
         self.selected_msg = None;
@@ -1614,16 +1654,19 @@ impl App {
 
     fn open_conv(&mut self, id: &str) {
         let id = id.to_string();
+        // an edit belongs to its chat: another chat drops it
+        if self.editing.take().is_some() {
+            self.clear_input();
+        }
+        if self.open.as_deref() != Some(id.as_str()) {
+            self.swap_draft(&id);
+        }
         self.open = Some(id.clone());
         self.scroll = 0;
         self.pin_idx = 0;
         self.focus = Focus::Input;
         self.selected_msg = None;
         self.delete_armed = None;
-        // an edit belongs to its chat: another chat drops it
-        if self.editing.take().is_some() {
-            self.clear_input();
-        }
         let stale = self.info.get(&id).is_none_or(|i| i.fetched.elapsed().as_secs() > 60);
         if stale {
             self.load_info(&id);
@@ -3717,6 +3760,9 @@ impl App {
                     // @: you were mentioned there since you last opened it
                     if self.mentioned.contains(&c.id) {
                         Span::styled("@ ", Style::new().fg(Color::Rgb(250, 180, 80)).add_modifier(Modifier::BOLD))
+                    } else if !unread && self.drafts.contains_key(&c.id) {
+                        // something unsent waits there
+                        Span::styled("✎ ", Style::new().fg(Color::Rgb(150, 150, 150)))
                     } else {
                         Span::styled(if unread { "● " } else { "  " }, Style::new().fg(Color::Cyan))
                     },
