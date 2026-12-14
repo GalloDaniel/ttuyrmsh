@@ -329,7 +329,12 @@ struct App {
     /// key of the message `d` was pressed on once: a second `d` deletes it
     delete_armed: Option<String>,
     /// (source conversation id, message) waiting for a target chat
-    forwarding: Option<(String, Message)>,
+    /// messages being forwarded (oldest first), from chat `.0`
+    forwarding: Option<(String, Vec<Message>)>,
+    /// picking messages to forward: the keys picked
+    picking: Option<std::collections::HashSet<String>>,
+    /// screen row of the ⋯ button a message menu opened from
+    menu_row: u16,
     /// bubbles without the half-block padding rows
     compact: bool,
 
@@ -616,6 +621,8 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         picker_cols: 1,
         delete_armed: None,
         forwarding: None,
+        picking: None,
+        menu_row: 0,
         compact: false,
         focus: Focus::List,
         status: "loading chats…".into(),
@@ -2900,6 +2907,12 @@ impl App {
             return self.key_picker(k);
         }
         self.picker = None;
+        if self.popup.is_some() {
+            return self.key_popup(k);
+        }
+        if self.picking.is_some() {
+            return self.key_picking(k);
+        }
         if k.code == KeyCode::Esc && self.history_open.take().is_some() {
             return;
         }
@@ -2908,7 +2921,7 @@ impl App {
             self.status.clear();
         }
         // a deleted message: only its history
-        let acts = matches!(k.code, KeyCode::Enter | KeyCode::Char('r' | 'f' | 'y' | 's' | 'e' | 'd' | '+' | '1'..='6'));
+        let acts = matches!(k.code, KeyCode::Enter | KeyCode::Delete | KeyCode::Char('r' | 'q' | 'f' | 'y' | 'c' | 's' | 'e' | 'd' | 'u' | 'p' | 'm' | '.' | '+' | '1'..='6'));
         if acts && self.selected_message().is_some_and(|m| m.is_removed()) {
             self.status = "this message was deleted · h shows what it said".into();
             return;
@@ -2926,14 +2939,25 @@ impl App {
                 self.selected_msg = None;
                 self.focus = Focus::List;
             }
-            KeyCode::Enter | KeyCode::Char('r') => self.reply_selected(),
+            KeyCode::Enter | KeyCode::Char('r' | 'q') => self.reply_selected(),
             KeyCode::Char('f') => self.start_forward(),
+            KeyCode::Char('F') => self.start_picking(),
             KeyCode::Char('y') => self.copy_selected(),
+            KeyCode::Char('c') => self.copy_link(),
             KeyCode::Char('s') => self.toggle_save(),
             KeyCode::Char('e') => self.edit_selected(),
             KeyCode::Char('h') => self.open_history(),
             KeyCode::Char('+') => self.open_picker(),
-            KeyCode::Char('d') => self.delete_selected(),
+            KeyCode::Char('d') | KeyCode::Delete => self.delete_selected(),
+            KeyCode::Char('u') => self.not_mapped("marking as unread"),
+            KeyCode::Char('p') => self.not_mapped("pinning"),
+            KeyCode::Char('m' | '.') => {
+                // by the ⋯ button when it is on screen
+                let sel = self.selected_msg.clone().unwrap_or_default();
+                let at = self.hits.iter().find(|h| h.target == bubbles::Target::More(sel.clone())).map(|h| (h.x0, h.y));
+                let (x, y) = at.unwrap_or((self.chat_area.x + 2, self.chat_area.bottom().saturating_sub(2)));
+                self.open_message_menu(x, y);
+            }
             KeyCode::Char('z') => self.compact = !self.compact,
             KeyCode::Char('o') => self.open_in_browser(),
             KeyCode::Char(c @ '1'..='6') => {
@@ -3087,11 +3111,18 @@ impl App {
         };
         use bubbles::Target as T;
         let msg = match &target {
-            T::Message(k) | T::Reply(k) | T::Forward(k) | T::Copy(k) | T::Save(k) | T::Edit(k) | T::Delete(k) | T::History(k) | T::ReactMenu(k) => k.clone(),
+            T::Message(k) | T::Reply(k) | T::Edit(k) | T::More(k) | T::History(k) | T::ReactMenu(k) => k.clone(),
             T::React { msg, .. } => msg.clone(),
-            T::Link(url) => return self.open_link(url.clone()),
-            T::Image(url) => return self.open_image(url.clone()),
+            T::Link(url) if self.picking.is_none() => return self.open_link(url.clone()),
+            T::Image(url) if self.picking.is_none() => return self.open_image(url.clone()),
+            T::Link(_) | T::Image(_) | T::Bar(_) => return,
         };
+        // picking messages to forward: a click picks or unpicks
+        if self.picking.is_some() {
+            self.selected_msg = Some(msg);
+            self.focus = Focus::Messages;
+            return self.toggle_pick();
+        }
         if self.selected_msg.as_ref() != Some(&msg) {
             self.picker = None;
             self.history_open = None;
@@ -3101,18 +3132,18 @@ impl App {
         match target {
             T::Message(_) => {}
             T::Reply(_) => self.reply_selected(),
-            T::Forward(_) => self.start_forward(),
-            T::Copy(_) => self.copy_selected(),
-            T::Save(_) => self.toggle_save(),
             T::Edit(_) => self.edit_selected(),
-            T::Delete(_) => self.delete_selected(),
+            T::More(_) => {
+                let at = self.hits.iter().find(|h| h.target == target).map_or((x, y), |h| (h.x0, h.y));
+                self.open_message_menu(at.0, at.1);
+            }
             T::History(_) => self.open_history(),
             T::ReactMenu(_) => self.open_picker(),
             T::React { key, .. } => {
                 self.picker = None;
                 self.toggle_reaction(&key);
             }
-            T::Link(_) | T::Image(_) => {}
+            T::Link(_) | T::Image(_) | T::Bar(_) => {}
         }
     }
 
@@ -3171,10 +3202,76 @@ impl App {
         let (Some(conv), Some(m)) = (self.open.clone(), self.selected_message()) else {
             return;
         };
-        self.forwarding = Some((conv, m));
+        self.forward_these(conv, vec![m]);
+    }
+
+    fn forward_these(&mut self, conv: String, messages: Vec<Message>) {
+        let n = messages.len();
+        self.forwarding = Some((conv, messages));
         self.selected_msg = None;
         self.focus = Focus::List;
-        self.status = "forward: pick the target chat and press Enter (/ filters, Esc cancels)".into();
+        let what = if n == 1 { "forward".to_string() } else { format!("forward {n} messages") };
+        self.status = format!("{what}: pick the target chat and press Enter (/ filters, Esc cancels)");
+    }
+
+    /// "Forward several messages": boxes by the messages, Space picks.
+    fn start_picking(&mut self) {
+        let Some(k) = self.selected_msg.clone() else { return };
+        self.picking = Some(std::iter::once(k).collect());
+        self.history_open = None;
+        self.status.clear();
+    }
+
+    fn toggle_pick(&mut self) {
+        let Some(k) = self.selected_msg.clone() else { return };
+        // a deleted message or an event cannot go
+        let can = self.selected_message().is_some_and(|m| !m.is_removed() && m.is_chat());
+        let Some(p) = self.picking.as_mut() else { return };
+        if !p.remove(&k) && can {
+            p.insert(k);
+        }
+    }
+
+    /// Keys while picking messages to forward.
+    fn key_picking(&mut self, k: KeyEvent) {
+        match k.code {
+            KeyCode::Up | KeyCode::Char('k') => self.move_message_selection(-1),
+            KeyCode::Down | KeyCode::Char('j') => self.move_message_selection(1),
+            KeyCode::Char(' ') | KeyCode::Char('x') => self.toggle_pick(),
+            KeyCode::Esc => {
+                self.picking = None;
+                self.status = "forward cancelled".into();
+            }
+            KeyCode::Enter | KeyCode::Char('f') => {
+                let (Some(conv), Some(picked)) = (self.open.clone(), self.picking.take()) else { return };
+                // oldest first, as they were said
+                let messages: Vec<Message> = self
+                    .history
+                    .get(&conv)
+                    .map(|h| h.iter().filter(|m| picked.contains(&bubbles::key(m))).cloned().collect())
+                    .unwrap_or_default();
+                if messages.is_empty() {
+                    self.status = "nothing picked".into();
+                    return;
+                }
+                self.forward_these(conv, messages);
+            }
+            _ => {}
+        }
+    }
+
+    /// Teams' link to the selected message (opens it in Teams).
+    fn copy_link(&mut self) {
+        let (Some(conv), Some(m)) = (self.open.clone(), self.selected_message()) else { return };
+        let Some(id) = m.id.clone().filter(|_| m.properties.get("ttuyrmsh").is_none()) else {
+            self.status = "wait for the message to reach the server first".into();
+            return;
+        };
+        let url = message_link(&conv, &id);
+        self.status = match copy_to_clipboard(&url) {
+            Ok(_) => "link copied".into(),
+            Err(e) => format!("copy failed: {e:#}"),
+        };
     }
 
     fn cancel_forward(&mut self) {
@@ -3183,26 +3280,37 @@ impl App {
         self.focus = Focus::Input;
     }
 
+    /// A message action whose Teams service is still to be mapped (ROADMAP).
+    fn not_mapped(&mut self, what: &str) {
+        self.status = format!("{what} is not done yet: Teams' service for it still has to be mapped");
+    }
+
     fn forward_to_selected(&mut self) {
         let Some(target) = self.selected_id() else { return };
-        let Some((_source, message)) = self.forwarding.take() else { return };
+        let Some((_source, messages)) = self.forwarding.take() else { return };
         let target_title = self.conv(&target).map(|c| self.title(c)).unwrap_or_default();
         self.filter.clear();
         self.focus = Focus::Input;
         self.select_id(self.open.clone().as_deref());
         let (b, tx, name) = (self.backend.clone(), self.tx.clone(), self.display_name.clone());
         tokio::spawn(async move {
-            let cmid = new_client_message_id();
+            let n = messages.len();
+            // one by one, in order: a failure stops the rest
             let res = async {
-                b.client()
-                    .await?
-                    .forward(&target, &message, &name, &cmid)
-                    .await
+                let client = b.client().await?;
+                for (i, message) in messages.iter().enumerate() {
+                    client
+                        .forward(&target, message, &name, &new_client_message_id())
+                        .await
+                        .map_err(|e| e.context(format!("after {i} of {n}")))?;
+                }
+                anyhow::Ok(())
             }
             .await;
             b.wake.notify_one();
+            let what = if n == 1 { String::new() } else { format!("{n} messages ") };
             let _ = tx.send(Msg::Status(match res {
-                Ok(_) => format!("forwarded to {target_title}"),
+                Ok(_) => format!("forwarded {what}to {target_title}"),
                 Err(e) => format!("forward failed: {e:#}"),
             }));
         });
@@ -3462,9 +3570,9 @@ impl App {
             selected,
             group: conv.as_ref().is_some_and(|c| c.kind() != ConversationKind::OneOnOne),
             compact: self.compact,
-            saved: &self.saved_ids,
             picker: self.picker.as_ref(),
             history: self.history_open.as_ref().map(|(k, e)| (k.as_str(), e.as_slice())),
+            picked: self.picking.as_ref(),
         };
         let rendered = match self.history.get(&id) {
             Some(h) => bubbles::render(h, &opts),
@@ -3936,7 +4044,8 @@ impl App {
                     "↑↓ pick · Enter go to the message · s un-save · y copy · r refresh · Esc chats"
                 }
                 Focus::Messages if self.picker.is_some() => "type to search · ←↑↓→ pick · Enter react · Backspace · Esc close",
-                Focus::Messages => "↑↓ select message · Enter reply · actions under the message (keys or click) · + react · z compact · Esc back to typing",
+                Focus::Messages if self.picking.is_some() => "FORWARD SEVERAL · ↑↓ move · Space pick · Enter choose the chat · Esc cancel",
+                Focus::Messages => "↑↓ select · Enter/r reply · e edit · m or ⋯ more · f forward (F several) · c copy link · y copy text · s save · u unread · d delete · 1-4 or + react · h history · Esc back",
             };
             (hints.to_string(), Style::new().fg(Color::DarkGray))
         };
@@ -4247,6 +4356,11 @@ fn merge(existing: &mut Vec<Message>, new: Vec<Message>) {
     existing.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
 }
 
+
+/// Teams' link to a chat message, as its "Copy link" makes it.
+fn message_link(conv: &str, id: &str) -> String {
+    format!("https://teams.microsoft.com/l/message/{conv}/{id}?context=%7B%22contextType%22%3A%22chat%22%7D")
+}
 
 #[cfg(test)]
 mod tests {

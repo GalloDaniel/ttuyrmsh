@@ -13,7 +13,7 @@ use ttuyrmsh_core::activity::{Activity, Importance};
 use ttuyrmsh_core::chatsvc::Message;
 use ttuyrmsh_core::html;
 use ttuyrmsh_core::profiles::Names;
-use ttuyrmsh_core::reactions::emoji_for;
+use ttuyrmsh_core::reactions::{emoji_for, QUICK};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ttuyrmsh_core::html::style;
@@ -32,12 +32,12 @@ pub struct Opts<'a> {
     pub group: bool,
     /// no half-block padding rows
     pub compact: bool,
-    /// ids of saved messages (their save button reads "unsave")
-    pub saved: &'a std::collections::HashSet<String>,
     /// the emoji picker, open under the selected message
     pub picker: Option<&'a crate::picker::Picker>,
     /// versions shown under the selected message: (message key, entries)
     pub history: Option<(&'a str, &'a [crate::diff::Entry])>,
+    /// picking messages to forward: the keys picked (a box by each message)
+    pub picked: Option<&'a std::collections::HashSet<String>>,
 }
 
 /// Stable identity of a message in the UI: the server id, or for local
@@ -54,14 +54,11 @@ pub enum Target {
     /// a message bubble (by `key`)
     Message(String),
     Reply(String),
-    Forward(String),
-    Copy(String),
-    /// save / un-save (Teams' bookmark)
-    Save(String),
-    /// edit / delete one of your own messages
+    /// edit one of your own messages
     Edit(String),
-    Delete(String),
-    /// earlier versions of an edited or deleted message
+    /// the ⋯ menu: forward, copy link, save, delete, mark unread…
+    More(String),
+    /// earlier versions of a deleted message
     History(String),
     /// open the emoji picker on a message
     ReactMenu(String),
@@ -71,6 +68,8 @@ pub enum Target {
     Link(String),
     /// an image in a message (its URL): download and open
     Image(String),
+    /// (layout only) a row of buttons: each one's columns and target
+    Bar(Vec<(usize, usize, Target)>),
 }
 
 /// A clickable range: line index into `Rendered::lines`, columns [x0, x1).
@@ -642,14 +641,22 @@ fn draw_bubble(
 ) -> usize {
     let inner_w = rows.iter().map(|r| r.width).max().unwrap_or(1).max(1);
     let bubble_w = inner_w + 2;
-    // others: 1 col margin on the left; mine: flush right with 1 col margin
-    let lead = if mine { o.width.saturating_sub(bubble_w + 1) } else { 1 };
+    // others: 1 col margin on the left (4 with the pick boxes); mine:
+    // flush right with 1 col margin
+    let lead = if mine { o.width.saturating_sub(bubble_w + 1) } else if o.picked.is_some() { 4 } else { 1 };
     let start = out.lines.len();
     let frame = |middle: Vec<Span<'static>>| -> Line<'static> {
         let mut spans = vec![Span::raw(" ".repeat(lead))];
         spans.extend(middle);
         Line::from(spans)
     };
+    // picking: a box by the message's first line, on the pane's left
+    let pick_line = start + !o.compact as usize;
+    let pick_box = o.picked.map(|p| {
+        let on = p.contains(msg);
+        let st = if on { Style::new().fg(MARKER).add_modifier(Modifier::BOLD) } else { Style::new().fg(DIM) };
+        Span::styled(if on { "☑" } else { "☐" }, st)
+    });
     if !o.compact {
         out.lines.push(frame(vec![Span::styled("▄".repeat(bubble_w), Style::new().fg(bg))]));
     }
@@ -674,7 +681,12 @@ fn draw_bubble(
             middle.push(Span::styled(" ".repeat(inner_w - row.width + 1), Style::new().bg(bg)));
             middle
         };
-        out.lines.push(frame(middle));
+        let mut l = frame(middle);
+        if let Some(b) = pick_box.clone().filter(|_| line == pick_line && lead >= 3) {
+            // " ☐" in the margin's first columns
+            l.spans.splice(0..1, [Span::raw(" "), b, Span::raw(" ".repeat(lead - 2))]);
+        }
+        out.lines.push(l);
     }
     if !o.compact {
         out.lines.push(frame(vec![Span::styled("▀".repeat(bubble_w), Style::new().fg(bg))]));
@@ -688,9 +700,9 @@ fn draw_bubble(
 
 /// The line under a bubble, from the bubble's left edge. Not selected:
 /// the message's reactions as chips in the bubble's color (yours
-/// highlighted). Selected: the same chips, then the actions (reply,
-/// forward, copy, save) and the six quick reactions. Each item is
-/// clickable as a whole.
+/// highlighted). Selected: the same chips, then a bar as in Teams: the
+/// quick reactions, ☺+ (every emoji), ❝ reply (✎ edit on your own) and
+/// ⋯ (the rest, in a menu). Each item is clickable as a whole.
 fn under_bubble(out: &mut Rendered, m: &Message, left: usize, selected: bool, bg: Color, accent: Color, o: &Opts) {
     let msg = key(m);
     let reactions = m.reactions();
@@ -728,19 +740,35 @@ fn under_bubble(out: &mut Rendered, m: &Message, left: usize, selected: bool, bg
             push(vec![Span::styled("h", key_st), Span::styled(" history", label)], Target::History(msg.clone()));
             return finish_under(out, items, left, o);
         }
-        push(vec![Span::styled("r", key_st), Span::styled(" reply", label)], Target::Reply(msg.clone()));
-        push(vec![Span::styled("f", key_st), Span::styled(" forward", label)], Target::Forward(msg.clone()));
-        push(vec![Span::styled("y", key_st), Span::styled(" copy", label)], Target::Copy(msg.clone()));
-        let save = if o.saved.contains(&msg) { " unsave" } else { " save" };
-        push(vec![Span::styled("s", key_st), Span::styled(save, label)], Target::Save(msg.clone()));
+        // one bar: the quick reactions, then the buttons
+        let mut bar: Vec<Span<'static>> = Vec::new();
+        let mut targets = Vec::new();
+        let mut x = 0;
+        let mut add = |bar: &mut Vec<Span<'static>>, spans: Vec<Span<'static>>, target: Option<Target>| {
+            let w: usize = spans.iter().map(|s| width_of(&s.content)).sum();
+            if let Some(t) = target {
+                targets.push((x, x + w, t));
+            }
+            x += w;
+            bar.extend(spans);
+        };
+        let sep = Style::new().bg(BUTTON_BG).fg(Color::Rgb(90, 94, 106));
+        add(&mut bar, vec![Span::styled(" ", button)], None);
+        for (k, _) in QUICK.iter().take(4) {
+            let e = emoji_for(k);
+            let mine = reactions.iter().any(|r| r.key == *k && r.users.iter().any(|u| u == o.me));
+            let st = if mine { button.bg(lift(BUTTON_BG)) } else { button };
+            add(&mut bar, vec![Span::styled(" ", st), Span::styled(e.clone(), heart(&e, st)), Span::styled(" ", st)], Some(Target::React { msg: msg.clone(), key: k.to_string() }));
+        }
+        add(&mut bar, vec![Span::styled(" ☺+ ", label)], Some(Target::ReactMenu(msg.clone())));
+        add(&mut bar, vec![Span::styled("│", sep)], None);
         if is_own(m, o.me) {
-            push(vec![Span::styled("e", key_st), Span::styled(" edit", label)], Target::Edit(msg.clone()));
-            push(vec![Span::styled("d", key_st), Span::styled(" delete", label)], Target::Delete(msg.clone()));
+            add(&mut bar, vec![Span::styled(" ✎ ", label)], Some(Target::Edit(msg.clone())));
+        } else {
+            add(&mut bar, vec![Span::styled(" ❝ ", label)], Some(Target::Reply(msg.clone())));
         }
-        if m.is_edited() {
-            push(vec![Span::styled("h", key_st), Span::styled(" history", label)], Target::History(msg.clone()));
-        }
-        push(vec![Span::styled("+", key_st), Span::styled(" react", label)], Target::ReactMenu(msg.clone()));
+        add(&mut bar, vec![Span::styled(" ⋯ ", key_st), Span::styled(" ", button)], Some(Target::More(msg.clone())));
+        items.push((bar, Target::Bar(targets)));
     }
     finish_under(out, items, left, o);
 }
@@ -769,7 +797,15 @@ fn finish_under(out: &mut Rendered, items: Vec<(Vec<Span<'static>>, Target)>, le
             spans.push(Span::raw(" ".repeat(gap)));
             x += gap;
         }
-        out.hits.push(Hit { line: out.lines.len(), x0: x, x1: x + w, target });
+        match target {
+            // a bar: one hit per button
+            Target::Bar(parts) => {
+                for (a, b, t) in parts {
+                    out.hits.push(Hit { line: out.lines.len(), x0: x + a, x1: x + b, target: t });
+                }
+            }
+            target => out.hits.push(Hit { line: out.lines.len(), x0: x, x1: x + w, target }),
+        }
         x += w;
         spans.extend(item);
     }
@@ -1030,8 +1066,8 @@ pub fn render(history: &[Message], o: &Opts) -> Rendered {
             let start = out.lines.len();
             let k = key(m);
             let left = draw_bubble(&mut out, rows, &k, mine, bubble_bg, o);
-            under_bubble(&mut out, m, left, selected, bubble_bg, accent, o);
-            if selected {
+            under_bubble(&mut out, m, left, selected && o.picked.is_none(), bubble_bg, accent, o);
+            if selected && o.picked.is_none() {
                 panels(&mut out, m, left, o);
             }
             if selected {
@@ -1145,7 +1181,6 @@ mod tests {
     fn renders_the_cache() {
         let cache = ttuyrmsh_core::cache::Cache::open_default().unwrap();
         let names = Names::default();
-        let saved = std::collections::HashSet::new();
         let mut total = 0;
         // too wide lines, letters and digits masked: their shape tells
         // where they come from without showing any text
@@ -1163,6 +1198,8 @@ mod tests {
                 p
             });
             let entries = vec![("edited".to_string(), crate::diff::words("um texto qualquer", "outro texto bem mais comprido que o primeiro"))];
+            // picking to forward: every other message picked
+            let picked: std::collections::HashSet<String> = msgs.iter().step_by(2).map(key).collect();
             for (width, sel) in [30, 60, 120].into_iter().flat_map(|w| [(w, None), (w, last.as_deref()), (w, edited.as_deref())]) {
                 let o = Opts {
                     me: "8:orgid:nobody",
@@ -1171,9 +1208,10 @@ mod tests {
                     selected: sel,
                     group: true,
                     compact: false,
-                    saved: &saved,
                     picker: picker.as_ref(),
                     history: edited.as_deref().map(|k| (k, entries.as_slice())),
+                    // with no selection, the pick boxes
+                    picked: sel.is_none().then_some(&picked),
                 };
                 let out = render(&msgs, &o);
                 for l in out.lines.iter().filter(|l| l.width() > width) {

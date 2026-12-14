@@ -74,6 +74,42 @@ pub(super) enum Menu {
     Attach,
     Colors,
     Highlights,
+    /// a message's ⋯ menu, and its submenus
+    Message,
+    Forward,
+    Remind,
+}
+
+impl Menu {
+    /// The menu a submenu goes back to.
+    fn parent(self) -> Option<Menu> {
+        match self {
+            Menu::Paragraph | Menu::TableInsert | Menu::TableDelete => Some(Menu::More),
+            Menu::Forward | Menu::Remind => Some(Menu::Message),
+            _ => None,
+        }
+    }
+
+    /// Opened from a message (placed by its ⋯ button), not the box.
+    pub(super) fn of_message(self) -> bool {
+        matches!(self, Menu::Message | Menu::Forward | Menu::Remind)
+    }
+}
+
+/// What a message's menu does.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum MsgAct {
+    Reply,
+    ForwardOne,
+    ForwardMany,
+    CopyLink,
+    CopyText,
+    Save,
+    Remind,
+    Delete,
+    Pin,
+    Unread,
+    History,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -97,6 +133,7 @@ enum Act {
     PasteImage,
     Color(u8),
     Highlight(u8),
+    Msg(MsgAct),
 }
 
 /// A menu line: label, key, what it does, usable now, color swatch.
@@ -169,6 +206,44 @@ impl App {
                     ..item(name, "", Act::Color(i as u8 + 1), true)
                 }))
                 .collect(),
+            Menu::Message => {
+                let Some(m) = self.selected_message() else { return Vec::new() };
+                let own = bubbles::is_own(&m, &self.me);
+                let saved = self.saved_ids.contains(&bubbles::key(&m));
+                let mut v = Vec::new();
+                if own {
+                    // on the bar, others' messages have ❝ where yours have ✎
+                    v.push(item("Reply", "R", Act::Msg(MsgAct::Reply), true));
+                }
+                v.extend([
+                    item("Forward", "F ›", Act::Sub(Menu::Forward), true),
+                    item("Copy link", "C", Act::Msg(MsgAct::CopyLink), m.id.is_some()),
+                    item("Copy text", "Y", Act::Msg(MsgAct::CopyText), true),
+                    item(if saved { "Remove from saved" } else { "Save this message" }, "S", Act::Msg(MsgAct::Save), true),
+                    item("Remind me", "›", Act::Sub(Menu::Remind), true),
+                ]);
+                if own {
+                    v.push(item("Delete", "D", Act::Msg(MsgAct::Delete), true));
+                }
+                v.push(item("Pin for everyone", "P", Act::Msg(MsgAct::Pin), true));
+                v.push(sep());
+                v.push(item("Mark as unread", "U", Act::Msg(MsgAct::Unread), m.id.is_some()));
+                if m.is_edited() {
+                    v.push(item("Edit history", "H", Act::Msg(MsgAct::History), true));
+                }
+                v
+            }
+            Menu::Forward => vec![
+                item("This message", "F", Act::Msg(MsgAct::ForwardOne), true),
+                item("Several messages…", "", Act::Msg(MsgAct::ForwardMany), true),
+            ],
+            Menu::Remind => vec![
+                item("In 20 minutes", "", Act::Msg(MsgAct::Remind), true),
+                item("In 1 hour", "", Act::Msg(MsgAct::Remind), true),
+                item("In 3 hours", "", Act::Msg(MsgAct::Remind), true),
+                item("Tomorrow", "", Act::Msg(MsgAct::Remind), true),
+                item("Next week", "", Act::Msg(MsgAct::Remind), true),
+            ],
             Menu::Highlights => std::iter::once(item("No highlight", "", Act::Highlight(0), true))
                 .chain(HIGHLIGHTS.iter().enumerate().map(|(i, (name, _))| Item {
                     swatch: Some(composer::highlight_of(i as u8 + 1)),
@@ -265,8 +340,36 @@ impl App {
                 self.popup = None;
                 return self.attach_clipboard();
             }
+            Act::Msg(a) => {
+                self.popup = None;
+                return self.message_act(a);
+            }
         }
         self.popup = None;
+    }
+
+    /// A message menu's choice, on the selected message.
+    fn message_act(&mut self, a: MsgAct) {
+        match a {
+            MsgAct::Reply => self.reply_selected(),
+            MsgAct::ForwardOne => self.start_forward(),
+            MsgAct::ForwardMany => self.start_picking(),
+            MsgAct::CopyLink => self.copy_link(),
+            MsgAct::CopyText => self.copy_selected(),
+            MsgAct::Save => self.toggle_save(),
+            MsgAct::Delete => self.delete_selected(),
+            MsgAct::History => self.open_history(),
+            // Teams' services for these are not mapped yet (ROADMAP)
+            MsgAct::Unread => self.not_mapped("marking as unread"),
+            MsgAct::Remind => self.not_mapped("reminding"),
+            MsgAct::Pin => self.not_mapped("pinning"),
+        }
+    }
+
+    /// The ⋯ menu of the selected message, by its button (`x`, `y`).
+    pub(super) fn open_message_menu(&mut self, x: u16, y: u16) {
+        self.menu_row = y;
+        self.popup = Some(Popup::Menu { kind: Menu::Message, sel: 0, x });
     }
 
     /// The system's file chooser, in the background.
@@ -471,7 +574,7 @@ impl App {
         }
     }
 
-    fn key_popup(&mut self, k: KeyEvent) {
+    pub(super) fn key_popup(&mut self, k: KeyEvent) {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         match &self.popup {
             Some(Popup::Menu { kind, sel, x }) => {
@@ -485,10 +588,19 @@ impl App {
                 }
                 let at = usable.iter().position(|&n| n == sel).unwrap_or(0);
                 let to = |n: usize| Some(Popup::Menu { kind, sel: usable[n % usable.len()], x });
+                // a message menu: its keys pick at once
+                let letter = match k.code {
+                    KeyCode::Char(c) if kind.of_message() && !ctrl => Some(c.to_ascii_uppercase()),
+                    KeyCode::Delete if kind == Menu::Message => Some('D'),
+                    _ => None,
+                };
+                if let Some(it) = letter.and_then(|l| items.iter().find(|i| i.on && i.key.starts_with(l))) {
+                    return self.act(it.act);
+                }
                 match k.code {
-                    // a submenu goes back to "…"
-                    KeyCode::Esc | KeyCode::Left if matches!(kind, Menu::Paragraph | Menu::TableInsert | Menu::TableDelete) => {
-                        self.popup = Some(Popup::Menu { kind: Menu::More, sel: 0, x })
+                    // a submenu goes back to its menu
+                    KeyCode::Esc | KeyCode::Left if kind.parent().is_some() => {
+                        self.popup = kind.parent().map(|kind| Popup::Menu { kind, sel: 0, x })
                     }
                     KeyCode::Esc => self.popup = None,
                     KeyCode::Up => self.popup = to(at + usable.len() - 1),
@@ -900,8 +1012,16 @@ impl App {
         let x = x_at.min(pane.right().saturating_sub(w)).max(pane.x);
         // above the conversation's bottom border
         let floor = input.y.saturating_sub(1);
-        let y = floor.saturating_sub(h).max(pane.y);
-        let r = Rect::new(x, y, w.min(pane.width), h.min(floor.saturating_sub(pane.y)));
+        let by_message = matches!(p, Popup::Menu { kind, .. } if kind.of_message());
+        let y = if by_message && self.menu_row + 1 + h <= floor {
+            // under the message's ⋯ button, else above it
+            self.menu_row + 1
+        } else if by_message {
+            self.menu_row.saturating_sub(h).max(pane.y)
+        } else {
+            floor.saturating_sub(h).max(pane.y)
+        };
+        let r = Rect::new(x, y, w.min(pane.width), h.min(floor.saturating_sub(y)));
         f.render_widget(ratatui::widgets::Clear, r);
         let block = Block::bordered().border_style(Style::new().fg(Color::Rgb(90, 90, 110))).style(panel);
         let inner = block.inner(r);

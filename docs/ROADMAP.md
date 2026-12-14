@@ -46,6 +46,20 @@ screen lives in memory.
 - **Stay on the internal chat service** (chatsvc), not Microsoft Graph, and
   stay focused on chats.
 
+## Open questions
+
+- **Pin, Remind me and Mark as unread** (the message ⋯ menu) are in the
+  menu but say "not done yet": their Teams services are not mapped. The
+  `ThreadActivity/PinnedItemsUpdate` event says who pinned but not what,
+  and pinned messages are not in the thread properties we cache. Moving
+  `consumptionhorizon` back is accepted (200) but ignored (tried on Notes,
+  2026-12-14), so Teams marks unread some other way. To map: a HAR from
+  Teams web while pinning and unpinning a message, setting a reminder and
+  marking a message unread (the Notes chat is enough), reduced locally
+  like the calendar's (step 9).
+- **Forwarding several messages** sends one forward per message, in order.
+  Whether Teams sends them as one message instead is not known (same HAR).
+
 ## Known issue to check first
 
 `Message::is_chat()` (`crates/ttuyrmsh-core/src/chatsvc.rs`) accepts only
@@ -210,6 +224,11 @@ to be confirmed with `inventory`):
      code, list, numbered, quote, link, table, image, preview); formatting
      goes into the draft as Markdown, so the Write tab shows what was done.
      **Replaced** by the rich text box below.
+   - **Message actions as in Teams**: under the selected message a bar
+     (quick reactions, ☺+, ❝ reply or ✎ edit on yours, ⋯); the ⋯ menu has
+     forward (one or several, picked with boxes), copy link, copy text,
+     save, remind me, delete, pin, mark as unread, history. Done, except
+     remind / pin / unread (see Open questions).
    - **Rich text message box, as in Teams.** One line until you format;
      the format button (`Alt+X`) opens a toolbar on top (B I U S, lists,
      highlight, font color, quote, link, code block, ⋯ more, 🗑 discard).
