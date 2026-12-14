@@ -27,6 +27,16 @@ cargo build --release
 ./target/release/ttuyrmsh --help
 ```
 
+Working on it, the `fast` profile builds in seconds instead of minutes
+(optimized, but no LTO): `cargo build --profile fast` (binary in
+`target/fast/`), `cargo test --profile fast`. The `preview` test draws a
+sample chat as text and compares it to `crates/ttuyrmsh/tests/preview.txt`:
+a visual change shows as a diff (`TTUYRMSH_PREVIEW=write` takes it).
+Before a commit, `cargo test --profile fast -p ttuyrmsh -- --ignored
+renders_the_cache` draws every chat on this computer at three widths.
+On Linux, linking with mold (`-C link-arg=-fuse-ld=mold` in
+`~/.cargo/config.toml`) saves more.
+
 ## Usage
 
 ```sh

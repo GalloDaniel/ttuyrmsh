@@ -33,3 +33,13 @@ url = "2"
 lto = true
 codegen-units = 1
 strip = true
+
+# For working on it: optimized as release (the TUI and the cache render stay
+# quick) but without LTO and in parallel, incremental. `cargo build
+# --profile fast`, `cargo test --profile fast`; binary in target/fast/.
+[profile.fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+strip = false

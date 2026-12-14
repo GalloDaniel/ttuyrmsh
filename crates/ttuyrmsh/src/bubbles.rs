@@ -553,6 +553,23 @@ fn forward_rows(who: &str, inner: &str, people: &[(String, String)], bg: Color, 
     out
 }
 
+/// What goes by a message's time at the top: "(edited)", 🔖 when saved,
+/// ⏰ with a reminder (empty when none).
+fn marks(m: &Message, o: &Opts) -> String {
+    let id = m.id.as_deref().unwrap_or("");
+    let mut v = Vec::new();
+    if m.is_edited() && !m.is_removed() {
+        v.push("(edited)");
+    }
+    if o.saved.contains(id) {
+        v.push("🔖");
+    }
+    if o.reminded.contains(id) {
+        v.push("⏰");
+    }
+    v.iter().map(|x| format!(" {x}")).collect()
+}
+
 /// `row` with half a row of each span's background above and below it
 /// (spans in the bubble's color `bg` stay blank): a card's padding.
 fn padded_row(row: Row, bg: Color) -> [Row; 3] {
@@ -660,43 +677,6 @@ fn message_rows(m: &Message, o: &Opts, bg: Color, accent: Color, max_inner: usiz
     }
     if rows.is_empty() {
         rows.push(Row::default());
-    }
-    // "(edited)", and for a message saved or with a reminder its time with
-    // 🔖 / ⏰, as Teams marks them by the time
-    let id = m.id.as_deref().unwrap_or("");
-    let mut marks = Vec::new();
-    if o.saved.contains(id) {
-        marks.push("🔖");
-    }
-    if o.reminded.contains(id) {
-        marks.push("⏰");
-    }
-    let mut tail = Vec::new();
-    if m.is_edited() {
-        tail.push("(edited)".to_string());
-    }
-    if !marks.is_empty() {
-        tail.push(format!("{} {}", message_time(m.time()), marks.join(" ")));
-    }
-    if !tail.is_empty() {
-        let t = tail.join(" · ");
-        let w = width_of(&t);
-        match rows.last_mut() {
-            // on the last line when it fits, else on its own; in a narrow
-            // pane one line each, cut to the bubble
-            Some(last) if last.width + w + 1 <= max_inner && !last.rule && !last.pre => {
-                last.spans.push(Span::styled(format!(" {t}"), dim));
-                last.width += w + 1;
-            }
-            _ if w <= max_inner => rows.push(Row::new(vec![Span::styled(t, dim)], w)),
-            _ => {
-                for part in tail {
-                    let part = crate::util::fit(&part, max_inner).trim_end().to_string();
-                    let w = width_of(&part);
-                    rows.push(Row::new(vec![Span::styled(part, dim)], w));
-                }
-            }
-        }
     }
     if state == Some("failed") {
         rows.push(Row::new(
@@ -1290,7 +1270,7 @@ pub fn render(history: &[Message], o: &Opts) -> Rendered {
         if !out.lines.is_empty() {
             out.lines.push(Line::from(""));
         }
-        let time = message_time(first.time());
+        let time = format!("{}{}", message_time(first.time()), marks(first, o));
         let dim = Style::new().fg(DIM);
         if mine {
             let pad = o.width.saturating_sub(width_of(&time) + 1);
@@ -1313,6 +1293,14 @@ pub fn render(history: &[Message], o: &Opts) -> Rendered {
         }
 
         for (i, m) in run.iter().enumerate() {
+            // past the first, a message edited, saved or with a reminder
+            // says so by its own time, on a line of its own
+            let mk = marks(m, o);
+            if i > 0 && !mk.is_empty() {
+                let t = format!("{}{mk}", message_time(m.time()));
+                let pad = if mine { o.width.saturating_sub(width_of(&t) + 1) } else { 1 };
+                out.lines.push(Line::from(vec![Span::raw(" ".repeat(pad)), Span::styled(t, dim)]));
+            }
             let selected = Some(i) == sel_idx;
             let bubble_bg = if selected { lift(bg) } else { bg };
             let rows = message_rows(m, o, bubble_bg, accent, max_inner);
@@ -1473,6 +1461,91 @@ fn activity_text(a: &Activity, o: &Opts) -> (String, Option<String>) {
 mod tests {
     use super::*;
 
+    /// A group chat with every kind of bubble, drawn as text: compared to
+    /// `tests/preview.txt`, to see a visual change as a diff. Digits are
+    /// `#` (times follow the clock and the time zone). After a change meant
+    /// to show: `TTUYRMSH_PREVIEW=write cargo test --profile fast preview`.
+    #[test]
+    fn preview() {
+        let mk = |id: &str, from: &str, name: &str, content: &str, props: serde_json::Value| -> Message {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "clientmessageid": id, "from": format!("https://x/v1/users/ME/contacts/{from}"),
+                "imdisplayname": name, "content": content, "messagetype": "RichText/Html",
+                "originalarrivaltime": "2026-03-02T13:00:00.000Z", "composetime": "2026-03-02T13:00:00.000Z",
+                "properties": props,
+            }))
+            .unwrap()
+        };
+        let (me, ana, bia) = ("8:orgid:me", "8:orgid:ana", "8:orgid:bia");
+        let reply = |author: &str, mri: &str, text: &str| {
+            format!(r#"<blockquote itemscope="" itemtype="http://schema.skype.com/Reply" itemid="1772456400000"><strong itemprop="mri" itemid="{mri}">{author}</strong><span itemprop="time" itemid="1772456400000"></span><p itemprop="preview">{text}</p></blockquote>"#)
+        };
+        let msgs = vec![
+            mk("1", ana, "Ana", "<p>bom dia! o <b>deploy</b> saiu?</p>", serde_json::json!({
+                "emotions": [{"key": "like", "users": [{"mri": me}, {"mri": bia}]}, {"key": "heart", "users": [{"mri": bia}]}],
+            })),
+            mk("2", ana, "Ana", "<p>e o relatório também</p>", serde_json::json!({
+                "files": "[{\"fileName\":\"relatorio.pdf\",\"objectUrl\":\"https://x.sharepoint.com/r.pdf\"}]",
+            })),
+            mk("3", me, "Eu", &format!("{}<p>saiu sim, <i>ontem</i> à noite: <a href=\"https://x.io\">notas</a></p>", reply("Display Name", ana, "bom dia! o deploy saiu?")), serde_json::json!({
+                "edittime": "1772456500000",
+            })),
+            mk("4", bia, "Bia", r#"<p>olha isso</p><blockquote itemtype="http://schema.skype.com/Forward"><p>texto encaminhado da Caio</p><p>linha dois</p></blockquote>"#, serde_json::json!({
+                "originalMessageContext": "{\"originalSender\":\"8:orgid:caio\"}",
+            })),
+            mk("5", bia, "Bia", r#"<p><span itemtype="http://schema.skype.com/Mention" itemid="0">Ana</span> vê se é isso</p><pre>cargo build --profile fast</pre>"#, serde_json::json!({
+                "mentions": "[{\"itemid\":\"0\",\"mri\":\"8:orgid:ana\"}]",
+            })),
+        ];
+        let mut names = Names::default();
+        for (mri, n) in [(ana, "Ana"), (bia, "Bia"), ("8:orgid:caio", "Caio")] {
+            names.insert(mri.into(), n.into());
+        }
+        let saved: std::collections::HashSet<String> = ["2".to_string(), "3".to_string()].into();
+        let reminded: std::collections::HashSet<String> = ["3".to_string(), "4".to_string()].into();
+        let pinned = vec!["2".to_string()];
+        let typing = vec![bia.to_string()];
+        let mut out = String::new();
+        // as it is, and with Ana's first message selected (the bar)
+        for selected in [None, Some("1")] {
+            let o = Opts {
+                me,
+                me_name: "Eu",
+                names: &names,
+                width: 64,
+                selected,
+                group: true,
+                compact: false,
+                picker: None,
+                history: None,
+                picked: None,
+                pinned: &pinned,
+                typing: &typing,
+                frame: 2,
+                saved: &saved,
+                reminded: &reminded,
+            };
+            out.push_str(&format!("── selected: {selected:?}\n"));
+            for l in render(&msgs, &o).lines {
+                let t: String = l.spans.iter().map(|s| s.content.as_ref()).collect();
+                out.push_str(t.trim_end());
+                out.push('\n');
+            }
+        }
+        let out: String = out.chars().map(|c| if c.is_ascii_digit() { '#' } else { c }).collect();
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/preview.txt");
+        if std::env::var("TTUYRMSH_PREVIEW").as_deref() == Ok("write") {
+            std::fs::write(path, &out).unwrap();
+            return;
+        }
+        let want = std::fs::read_to_string(path).unwrap_or_default();
+        if out != want {
+            let got = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/preview.got.txt");
+            std::fs::write(got, &out).unwrap();
+            panic!("the preview changed: diff {path} {got} (TTUYRMSH_PREVIEW=write takes it)");
+        }
+    }
+
     fn text(lines: &[Vec<Cell>]) -> Vec<String> {
         lines.iter().map(|l| l.iter().map(|c| c.0).collect()).collect()
     }
@@ -1492,13 +1565,16 @@ mod tests {
     fn renders_the_cache() {
         let cache = ttuyrmsh_core::cache::Cache::open_default().unwrap();
         let names = Names::default();
-        let mut total = 0;
         // too wide lines, letters and digits masked: their shape tells
         // where they come from without showing any text
-        let mut wide = std::collections::BTreeSet::new();
-        for conv in cache.conversations(1000).unwrap() {
-            let msgs = cache.messages_before(&conv.id, None, 100_000).unwrap();
-            total += msgs.len();
+        let wide = std::sync::Mutex::new(std::collections::BTreeSet::new());
+        let total = std::sync::atomic::AtomicUsize::new(0);
+        // the disk on this thread (its connection is not shared), the
+        // drawing on every core
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<Message>>(4);
+        let rx = std::sync::Mutex::new(rx);
+        let check = |msgs: Vec<Message>| {
+            total.fetch_add(msgs.len(), std::sync::atomic::Ordering::Relaxed);
             // the last message selected with the picker open, and the last
             // edited one with its history: their panels are checked too
             let last = msgs.iter().rev().find(|m| m.is_chat()).map(key);
@@ -1551,10 +1627,27 @@ mod tests {
                         continue;
                     }
                     let content = shape.trim_end().chars().count();
-                    wide.insert((std::cmp::Reverse(content), format!("{width}: {:?}", shape.trim_end())));
+                    wide.lock().unwrap().insert((std::cmp::Reverse(content), format!("{width}: {:?}", shape.trim_end())));
                 }
             }
-        }
+        };
+        std::thread::scope(|scope| {
+            let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
+            for _ in 0..workers {
+                scope.spawn(|| loop {
+                    let next = rx.lock().unwrap().recv();
+                    match next {
+                        Ok(msgs) => check(msgs),
+                        Err(_) => break,
+                    }
+                });
+            }
+            for conv in cache.conversations(1000).unwrap() {
+                tx.send(cache.messages_before(&conv.id, None, 100_000).unwrap()).unwrap();
+            }
+            drop(tx);
+        });
+        let (total, wide) = (total.into_inner(), wide.into_inner().unwrap());
         eprintln!("rendered {total} messages");
         let worst: Vec<String> = wide.into_iter().take(6).map(|(_, s)| s).collect();
         assert!(worst.is_empty(), "lines wider than the pane, widest first:\n{}", worst.join("\n"));
