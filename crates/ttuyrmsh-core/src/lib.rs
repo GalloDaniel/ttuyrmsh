@@ -6,6 +6,7 @@ pub mod backfill;
 pub mod browser;
 pub mod cache;
 pub mod chatsvc;
+pub mod draft;
 pub mod html;
 pub mod media;
 pub mod profiles;

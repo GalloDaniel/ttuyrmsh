@@ -665,14 +665,14 @@ fn chat_blocks(text: &str) -> String {
 }
 
 /// Links that may leave the message: web pages and mail.
-fn safe_url(url: &str) -> bool {
+pub(crate) fn safe_url(url: &str) -> bool {
     let u = url.to_ascii_lowercase();
     (u.starts_with("https://") || u.starts_with("http://") || u.starts_with("mailto:"))
         && !url.contains(char::is_whitespace)
 }
 
 /// Escaped text with bare `http(s)://` URLs as links (GitHub's autolinks).
-fn autolink(text: &str) -> String {
+pub(crate) fn autolink(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
     while let Some(i) = rest.find("http") {
@@ -733,28 +733,34 @@ pub fn with_mentions(html: &str, people: &[Mention]) -> (String, String) {
         };
         let Some((at, len)) = found else { continue };
         let id = list.len();
-        let span = if p.contact {
-            format!(
-                r#"<span title="ID card" type="(idcard)" class="animated-emoticon-20-idcard" itemscope="Share_Contact_Card"><img itemscope="" itemtype="http://schema.skype.com/Emoji" itemid="idcard" src="{}" title="ID card" alt="🪪" style="width:20px; height:20px"></span><span itemtype="http://schema.skype.com/Mention" itemscope="Share_Contact_Card" itemid="{id}">{}</span>"#,
-                IDCARD_SRC.trim(),
-                escape(&p.name)
-            )
-        } else {
-            format!(
-                r#"<span itemscope="" itemtype="http://schema.skype.com/Mention" itemid="{id}">{}</span>"#,
-                escape(&p.name)
-            )
-        };
-        out.replace_range(at..at + len, &span);
-        list.push(serde_json::json!({
-            "@type": "http://schema.skype.com/Mention",
-            "itemid": id.to_string(),
-            "mri": p.mri,
-            "mentionType": if p.contact { "share-contact" } else { "person" },
-            "displayName": p.name,
-        }));
+        out.replace_range(at..at + len, &mention_span(id, p, &escape(&p.name)));
+        list.push(mention_entry(id, p));
     }
     (out, serde_json::Value::Array(list).to_string())
+}
+
+/// The HTML of mention number `id`, around `inner` (escaped text): a
+/// contact card for someone outside the chat.
+pub(crate) fn mention_span(id: usize, p: &Mention, inner: &str) -> String {
+    if p.contact {
+        format!(
+            r#"<span title="ID card" type="(idcard)" class="animated-emoticon-20-idcard" itemscope="Share_Contact_Card"><img itemscope="" itemtype="http://schema.skype.com/Emoji" itemid="idcard" src="{}" title="ID card" alt="🪪" style="width:20px; height:20px"></span><span itemtype="http://schema.skype.com/Mention" itemscope="Share_Contact_Card" itemid="{id}">{inner}</span>"#,
+            IDCARD_SRC.trim(),
+        )
+    } else {
+        format!(r#"<span itemscope="" itemtype="http://schema.skype.com/Mention" itemid="{id}">{inner}</span>"#)
+    }
+}
+
+/// Mention number `id` in the `mentions` property.
+pub(crate) fn mention_entry(id: usize, p: &Mention) -> serde_json::Value {
+    serde_json::json!({
+        "@type": "http://schema.skype.com/Mention",
+        "itemid": id.to_string(),
+        "mri": p.mri,
+        "mentionType": if p.contact { "share-contact" } else { "person" },
+        "displayName": p.name,
+    })
 }
 
 /// Where `needle` first sits in text: not inside a tag, not in code, not
@@ -782,6 +788,17 @@ pub fn reply_html(
     quoted_html: &str,
     text: &str,
 ) -> String {
+    reply_with(message_id, sender_mri, sender_name, quoted_html, &from_markdown(text))
+}
+
+/// A reply whose own part is already HTML.
+pub fn reply_with(
+    message_id: &str,
+    sender_mri: &str,
+    sender_name: &str,
+    quoted_html: &str,
+    body: &str,
+) -> String {
     let mut quoted = preview(quoted_html);
     if quoted.chars().count() > 120 {
         quoted = quoted.chars().take(119).collect::<String>() + "…";
@@ -792,7 +809,6 @@ pub fn reply_html(
         mri = escape(sender_mri),
         name = escape(sender_name),
         quoted = escape(&quoted),
-        body = from_markdown(text),
     )
 }
 
