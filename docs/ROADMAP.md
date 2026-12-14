@@ -255,7 +255,11 @@ to be confirmed with `inventory`):
    `/members`, `/leave` (Enter twice). Not yet: roles in `/members`.
 8. **Search**: local first with SQLite FTS5 over the cache filled by the
    backfill (instant, no network, no new token), server search for what
-   was never downloaded. **Adaptive cards** rendering.
+   was never downloaded. Local done: a contentless FTS5 table (`search`, the
+   text stays only in the compressed `raw`; accents ignored), filled as
+   messages are stored and, for what came before, in steps at start
+   (305k messages: 7.5 s, +10% file size; a search takes ~6 ms). `Ctrl+F`
+   in the TUI, `ttuyrmsh search` in the CLI. Not yet: server search. **Adaptive cards** rendering.
 9. **Calendar**, built from what Teams itself offers. Same RAM rule as
    history: events in SQLite, only the visible ones in memory.
    - **Map first.** Export a HAR from the Teams web calendar while

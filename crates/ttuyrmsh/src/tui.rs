@@ -156,6 +156,19 @@ enum Focus {
     Messages,
     /// picking people for a new chat (`n`)
     NewChat,
+    /// searching the cached messages (Ctrl+F)
+    Search,
+}
+
+/// The message search: what is typed and what the cache found.
+#[derive(Default)]
+struct Search {
+    query: String,
+    /// (conversation, message), newest first
+    found: Vec<(String, Message)>,
+    sel: usize,
+    /// where Esc goes back to
+    back: Option<Focus>,
 }
 
 /// The new chat being set up: who, and the name being typed.
@@ -234,6 +247,7 @@ struct App {
     people_found: HashMap<String, Vec<(String, String)>>,
     people_asking: Option<String>,
     new_chat: Option<NewChat>,
+    search: Option<Search>,
     /// chats made here, by id, until the service lists them
     fresh: HashMap<String, Fresh>,
     /// `/leave` waits for a second Enter in this chat
@@ -511,6 +525,7 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         people_found: HashMap::new(),
         people_asking: None,
         new_chat: None,
+        search: None,
         fresh: HashMap::new(),
         leave_armed: None,
         editing: None,
@@ -568,6 +583,15 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
     }
     app.load_convs();
     app.load_saved();
+    // the search index, for messages stored before it existed: in steps,
+    // so the cache stays free for the screen
+    if let Some(cache) = app.backend.cache.clone() {
+        tokio::task::spawn_blocking(move || {
+            while let Ok(true) = cache.index_some(2000) {
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        });
+    }
 
     let mut terminal = ratatui::init();
     let _ = execute!(std::io::stdout(), EnableBracketedPaste);
@@ -1917,6 +1941,19 @@ impl App {
             self.quit = true;
             return;
         }
+        if ctrl && k.code == KeyCode::Char('f') && self.focus != Focus::Search {
+            if self.backend.cache.is_none() {
+                self.status = "search needs the cache (it could not be opened)".into();
+                return;
+            }
+            // the last results again, after opening one of them
+            let back = Some(self.focus);
+            let mut st = self.search.take().unwrap_or_default();
+            st.back = back;
+            self.search = Some(st);
+            self.focus = Focus::Search;
+            return;
+        }
         match k.code {
             KeyCode::F(2) => {
                 self.mouse = !self.mouse;
@@ -1944,6 +1981,7 @@ impl App {
             Focus::Input => self.key_input(k),
             Focus::Messages => self.key_messages(k),
             Focus::NewChat => self.key_new_chat(k),
+            Focus::Search => self.key_search(k),
         }
     }
 
@@ -2244,6 +2282,119 @@ impl App {
             _ => {}
         }
         self.search_people();
+    }
+
+    fn key_search(&mut self, k: KeyEvent) {
+        let Some(st) = self.search.as_mut() else {
+            self.focus = Focus::List;
+            return;
+        };
+        let mut changed = false;
+        match k.code {
+            KeyCode::Esc => {
+                self.focus = st.back.filter(|f| *f != Focus::Search && (*f != Focus::Input || self.open.is_some())).unwrap_or(Focus::List);
+                self.search = None;
+                return;
+            }
+            KeyCode::Down => st.sel = (st.sel + 1).min(st.found.len().saturating_sub(1)),
+            KeyCode::Up => st.sel = st.sel.saturating_sub(1),
+            KeyCode::PageDown => st.sel = (st.sel + 10).min(st.found.len().saturating_sub(1)),
+            KeyCode::PageUp => st.sel = st.sel.saturating_sub(10),
+            KeyCode::Enter => return self.open_search_result(),
+            KeyCode::Backspace => changed = st.query.pop().is_some(),
+            KeyCode::Char('u') if k.modifiers.contains(KeyModifiers::CONTROL) => {
+                st.query.clear();
+                changed = true;
+            }
+            KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => {
+                st.query.push(c);
+                changed = true;
+            }
+            _ => {}
+        }
+        if changed {
+            let q = st.query.clone();
+            st.sel = 0;
+            st.found = match &self.backend.cache {
+                Some(cache) if q.trim().chars().count() >= 2 => cache.search(&q, 200).unwrap_or_default(),
+                _ => Vec::new(),
+            };
+        }
+    }
+
+    /// Enter on a search result: its chat, with the message selected.
+    fn open_search_result(&mut self) {
+        let Some(st) = self.search.take() else { return };
+        let Some((conv, m)) = st.found.get(st.sel).cloned() else {
+            self.search = Some(st);
+            return;
+        };
+        let Some(mid) = m.id.clone() else { return };
+        if self.conv(&conv).is_none() {
+            self.status = "that chat isn't in your chat list".into();
+            self.search = Some(st);
+            return;
+        }
+        self.filter.clear();
+        self.select_id(Some(&conv));
+        self.open_conv(&conv);
+        self.jump_to = Some((conv, mid, 0));
+        self.try_jump();
+        // back to the same results with Ctrl+F
+        self.search = Some(Search { sel: st.sel, ..st });
+        if self.focus == Focus::Search {
+            self.focus = Focus::Input;
+        }
+    }
+
+    /// The search panel: the words, then each message found (chat, when,
+    /// who, and the text around the first word).
+    fn draw_search(&mut self, f: &mut Frame, area: Rect) {
+        self.chat_area = Rect::default();
+        self.input_area = Rect::default();
+        let Some(st) = &self.search else { return };
+        let count = match st.found.len() {
+            _ if st.query.trim().chars().count() < 2 => String::new(),
+            0 => " · nothing found ".into(),
+            200 => " · the newest 200 ".into(),
+            n => format!(" · {n} found "),
+        };
+        let block = Block::bordered()
+            .title(Line::from(vec![
+                Span::styled(" Search messages ", Style::new().add_modifier(Modifier::BOLD)),
+                Span::styled(count, Style::new().fg(Color::DarkGray)),
+            ]))
+            .border_style(self.border(true));
+        let inner = block.inner(area);
+        f.render_widget(block, area);
+        let width = inner.width as usize;
+        let dim = Style::new().fg(Color::DarkGray);
+        let mut lines = vec![
+            Line::from(vec![Span::styled(" 🔍 ", dim), Span::raw(st.query.clone())]),
+            Line::styled("─".repeat(width), Style::new().fg(Color::Rgb(60, 60, 60))),
+        ];
+        if st.query.trim().chars().count() < 2 {
+            lines.push(Line::styled("  Type words to find messages in every chat (2+ letters; accents and case don't matter).", dim));
+            lines.push(Line::styled("  It searches what is on this computer: chats the history download has reached.", dim));
+        }
+        let words: Vec<String> = fold(&st.query).split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect();
+        // two lines a result; keep the selected one on screen
+        let per = 3usize;
+        let room = (inner.height as usize).saturating_sub(lines.len()) / per;
+        let first = st.sel.saturating_sub(room.saturating_sub(1));
+        for (i, (conv, m)) in st.found.iter().enumerate().skip(first).take(room.max(1)) {
+            let on = i == st.sel;
+            let bg = if on { Style::new().bg(Color::Rgb(45, 50, 70)) } else { Style::new() };
+            let chat = self.conv(conv).map(|c| self.title(c)).unwrap_or_else(|| "(not in your list)".into());
+            let who = if m.sender_mri() == Some(self.me.as_str()) { "you".to_string() } else { self.sender_name(m) };
+            let head = format!(" {} · {} · {}", chat, crate::util::dated_time(m.time()), who);
+            lines.push(Line::from(Span::styled(fit(&head, width), bg.add_modifier(Modifier::BOLD))));
+            lines.push(snippet_line(&html::to_plain(m.content.as_deref().unwrap_or("")), &words, width, bg));
+            lines.push(Line::from(""));
+        }
+        f.render_widget(Paragraph::new(lines), inner);
+        let x = (inner.x as usize + 4 + width_of(&st.query)).min(inner.right().saturating_sub(1) as usize) as u16;
+        f.set_cursor_position((x, inner.y));
     }
 
     /// A chat made here, as the list shows it until the service has it.
@@ -3250,6 +3401,9 @@ impl App {
         if self.focus == Focus::NewChat {
             return self.draw_new_chat(f, area);
         }
+        if self.focus == Focus::Search {
+            return self.draw_search(f, area);
+        }
         let Some(id) = self.open.clone() else {
             let hint = Paragraph::new(vec![
                 Line::from(""),
@@ -3854,6 +4008,7 @@ impl App {
                 }
                 Focus::List => "↑↓/jk move · Enter open · / filter · n new chat · o meeting/web · r reload · z compact · q quit",
                 Focus::Filter => "type to filter · Enter open · Esc clear",
+                Focus::Search => "type words · ↑↓ pick · Enter open the chat at that message · Ctrl+F (later) back to these results · Esc close",
                 Focus::NewChat => "type a name · ↑↓ pick · Enter/Tab add · Enter (nothing typed) open the chat · Backspace remove · Esc cancel",
                 Focus::Input if !self.mention_matches().is_empty() => "@ mention · Tab/↑↓ pick · Enter insert · Esc close · 🪪 not in this chat: sends their contact card",
                 Focus::Input if self.editing.is_some() => "Enter save the edit · Alt+Enter newline · Esc cancel the edit",
@@ -3894,6 +4049,43 @@ fn width_of(s: &str) -> usize {
 }
 
 /// Lowercase without the accents of Latin letters, for name search.
+/// One line of `text` around the first of `words` (folded), the words
+/// highlighted.
+fn snippet_line(text: &str, words: &[String], width: usize, base: Style) -> Line<'static> {
+    let flat: Vec<char> = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().collect();
+    let folded: Vec<char> = flat.iter().map(|c| fold(&c.to_string()).chars().next().unwrap_or(*c)).collect();
+    let at_word = |i: usize| i == 0 || !folded[i - 1].is_alphanumeric();
+    // where each word starts matching
+    let hits: Vec<(usize, usize)> = (0..folded.len())
+        .filter(|&i| at_word(i))
+        .filter_map(|i| words.iter().find(|w| folded[i..].starts_with(&w.chars().collect::<Vec<_>>())).map(|w| (i, w.chars().count())))
+        .collect();
+    let start = hits.first().map_or(0, |(i, _)| i.saturating_sub(width / 4));
+    let mut spans = vec![Span::styled("  ", base)];
+    let mut used = 2;
+    let mut i = start;
+    if start > 0 {
+        spans.push(Span::styled("…", base.fg(Color::DarkGray)));
+        used += 1;
+    }
+    let hl = base.fg(Color::Yellow).add_modifier(Modifier::BOLD);
+    while i < flat.len() && used < width {
+        let (len, st) = match hits.iter().find(|(h, _)| *h == i) {
+            Some((_, n)) => (*n, hl),
+            None => (1, base.fg(Color::Rgb(200, 200, 200))),
+        };
+        let piece: String = flat[i..(i + len).min(flat.len())].iter().collect();
+        let w = width_of(&piece);
+        if used + w > width {
+            break;
+        }
+        used += w;
+        spans.push(Span::styled(piece, st));
+        i += len;
+    }
+    Line::from(spans)
+}
+
 fn fold(s: &str) -> String {
     s.to_lowercase()
         .chars()

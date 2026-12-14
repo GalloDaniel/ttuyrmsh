@@ -107,6 +107,13 @@ enum Cmd {
     },
     /// Count the people of your recent 1:1 chats by presence (no names)
     Presence,
+    /// Find messages in the local cache (every word, accents ignored)
+    Search {
+        #[arg(long, default_value_t = 30)]
+        limit: u32,
+        #[arg(required = true, trailing_var_arg = true)]
+        words: Vec<String>,
+    },
     /// Send a text message to a chat (prints the new message's id)
     Send {
         chat: String,
@@ -162,6 +169,7 @@ async fn main() -> Result<()> {
         Cmd::Delete { chat, message } => delete(&http, &chat, &message).await,
         Cmd::Backfill => backfill(&http).await,
         Cmd::Presence => presence(&http).await,
+        Cmd::Search { limit, words } => search(&words.join(" "), limit),
         Cmd::Inventory { chats, limit, json } => inventory::run(&http, chats, limit, json).await,
     }
 }
@@ -418,6 +426,29 @@ async fn send(http: &Client, chat: &str, text: &str, files: &[std::path::PathBuf
     match sent {
         Some(mid) => println!("sent (message {mid})"),
         None => println!("sent"),
+    }
+    Ok(())
+}
+
+fn search(query: &str, limit: u32) -> Result<()> {
+    let cache = open_cache().ok_or_else(|| anyhow::anyhow!("the cache could not be opened"))?;
+    while cache.index_some(5000)? {}
+    let me = Session::load().map(|s| s.me).unwrap_or_default();
+    let names = Names::load();
+    let titles: std::collections::HashMap<String, String> = cache
+        .conversations(5000)?
+        .into_iter()
+        .map(|c| (c.id.clone(), c.title(&me, &names)))
+        .collect();
+    let found = cache.search(query, limit)?;
+    for (conv, m) in &found {
+        let who = if m.sender_mri() == Some(me.as_str()) { "me".to_string() } else { m.imdisplayname.clone().unwrap_or_else(|| "?".into()) };
+        let text: String = html::to_plain(m.content.as_deref().unwrap_or("")).split_whitespace().collect::<Vec<_>>().join(" ");
+        let text: String = text.chars().take(160).collect();
+        println!("[{}] {} · {}: {}", short_time(m.time()), titles.get(conv).map(String::as_str).unwrap_or("?"), who, text);
+    }
+    if found.is_empty() {
+        println!("nothing found (the cache has what the TUI and `backfill` downloaded)");
     }
     Ok(())
 }

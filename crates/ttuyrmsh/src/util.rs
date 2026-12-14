@@ -20,6 +20,11 @@ pub fn short_time(iso: Option<&str>) -> String {
     }
 }
 
+/// "11/12/25 14:29": with the year, for search results.
+pub fn dated_time(iso: Option<&str>) -> String {
+    iso.and_then(local).map(|t| t.format("%d/%m/%y %H:%M").to_string()).unwrap_or_default()
+}
+
 /// "14:29" today, "11/12" otherwise.
 pub fn compact_time(iso: Option<&str>) -> String {
     let Some(t) = iso.and_then(local) else { return String::new() };

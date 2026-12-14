@@ -81,6 +81,15 @@ CREATE TABLE IF NOT EXISTS message_versions (
 CREATE UNIQUE INDEX IF NOT EXISTS message_versions_key ON message_versions (conv, id, version);
 ";
 
+/// Full-text search over message text: contentless (the text is in `raw`
+/// already), rowids of `messages`, accents ignored. Made when missing,
+/// filled as messages are stored and, for older ones, by `index_some`.
+const SEARCH_SCHEMA: &str = "
+CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(
+    text, content = '', contentless_delete = 1,
+    tokenize = 'unicode61 remove_diacritics 2'
+);";
+
 /// Bumped when the tables or `DICT` change. Version 2 is converted (it
 /// can hold hours of backfill); anything older is dropped and filled again.
 const SCHEMA_VERSION: i32 = 3;
@@ -226,6 +235,7 @@ impl Cache {
             conn.execute_batch(SCHEMA)?;
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}; VACUUM;"))?;
         }
+        conn.execute_batch(SEARCH_SCHEMA)?;
         Ok(Self { conn: Mutex::new(conn), nums: Mutex::new(HashMap::new()) })
     }
 
@@ -265,7 +275,8 @@ impl Cache {
             )?;
             let mut put = tx.prepare_cached(
                 "INSERT INTO messages (conv, id, version, sender, type, raw) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                 ON CONFLICT (conv, id) DO UPDATE SET version = ?3, sender = ?4, type = ?5, raw = ?6",
+                 ON CONFLICT (conv, id) DO UPDATE SET version = ?3, sender = ?4, type = ?5, raw = ?6
+                 RETURNING rowid",
             )?;
             for raw in raws {
                 let (Some(conv_id), Some(id)) = (raw["conversationid"].as_str(), ms(&raw["id"])) else {
@@ -282,7 +293,9 @@ impl Cache {
                     keep.execute(params![conv, id, old_version, old_raw])?;
                 }
                 let sender = raw["from"].as_str().and_then(|f| f.rsplit('/').next());
-                put.execute(params![conv, id, version, sender, raw["messagetype"].as_str(), pack(raw)])?;
+                let rowid: i64 =
+                    put.query_row(params![conv, id, version, sender, raw["messagetype"].as_str(), pack(raw)], |r| r.get(0))?;
+                index(&tx, rowid, raw)?;
             }
         }
         tx.commit()?;
@@ -403,6 +416,59 @@ impl Cache {
         Ok(())
     }
 
+    /// Indexes up to `n` stored messages past the last one indexed this way
+    /// (stored before the index, or by an older ttuyrmsh); false once none
+    /// are left.
+    pub fn index_some(&self, n: u32) -> Result<bool> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let mark: i64 = tx
+            .query_row("SELECT value FROM meta WHERE key = 'search_mark'", [], |r| r.get::<_, String>(0))
+            .optional()?
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        let rows: Vec<(i64, Vec<u8>)> = tx
+            .prepare_cached("SELECT rowid, raw FROM messages WHERE rowid > ?1 ORDER BY rowid LIMIT ?2")?
+            .query_map(params![mark, n], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let Some(&(next, _)) = rows.last() else { return Ok(false) };
+        for (rowid, raw) in &rows {
+            if let Ok(v) = serde_json::from_slice::<Value>(&unpack(raw)?) {
+                index(&tx, *rowid, &v)?;
+            }
+        }
+        tx.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('search_mark', ?1)", [next.to_string()])?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Messages whose text has every word of `query` (each as a word start,
+    /// accents and case ignored), newest first, with their conversation.
+    pub fn search(&self, query: &str, limit: u32) -> Result<Vec<(String, Message)>> {
+        let words: Vec<String> = query
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(|w| format!("\"{w}\"*"))
+            .collect();
+        if words.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.conn();
+        let mut q = conn.prepare_cached(
+            "SELECT c.id, m.raw FROM search JOIN messages m ON m.rowid = search.rowid JOIN convs c ON c.n = m.conv
+             WHERE search MATCH ?1 ORDER BY m.id DESC LIMIT ?2",
+        )?;
+        let rows = q.query_map(params![words.join(" "), limit], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (conv, raw) = row?;
+            if let Ok(m) = serde_json::from_slice(&unpack(&raw)?) {
+                out.push((conv, m));
+            }
+        }
+        Ok(out)
+    }
+
     /// (conversations, messages, earlier versions) stored.
     pub fn counts(&self) -> Result<(u64, u64, u64)> {
         let conn = self.conn();
@@ -412,6 +478,35 @@ impl Cache {
         };
         Ok((n("conversations")?, n("messages")?, n("message_versions")?))
     }
+}
+
+/// What search finds of a message: its text, a card's text, file names.
+/// Deleted and system messages: nothing.
+fn search_text(raw: &Value) -> String {
+    let Ok(m) = serde_json::from_value::<Message>(raw.clone()) else { return String::new() };
+    if !m.is_chat() {
+        return String::new();
+    }
+    let mut text = crate::html::to_plain(m.content.as_deref().unwrap_or(""));
+    if let Some(card) = m.card_html() {
+        text.push('\n');
+        text.push_str(&crate::html::to_plain(&card));
+    }
+    for f in m.files() {
+        text.push('\n');
+        text.push_str(&f.name);
+    }
+    text
+}
+
+/// (Re)indexes one stored message.
+fn index(conn: &Connection, rowid: i64, raw: &Value) -> Result<()> {
+    conn.prepare_cached("DELETE FROM search WHERE rowid = ?1")?.execute([rowid])?;
+    let text = search_text(raw);
+    if !text.trim().is_empty() {
+        conn.prepare_cached("INSERT INTO search (rowid, text) VALUES (?1, ?2)")?.execute(params![rowid, text])?;
+    }
+    Ok(())
 }
 
 /// Version 2 -> 3: conversations by number, blobs with the dictionary.
@@ -491,6 +586,38 @@ mod tests {
 
     fn texts(v: &[Message]) -> Vec<String> {
         v.iter().map(|m| m.content.clone().unwrap_or_default()).collect()
+    }
+
+    fn found(c: &Cache, q: &str) -> Vec<Message> {
+        c.search(q, 10).unwrap().into_iter().map(|(_, m)| m).collect()
+    }
+
+    #[test]
+    fn search_words_accents_edits() {
+        let c = Cache::in_memory().unwrap();
+        c.put_messages(&[
+            raw("19:a", 1, 1, "<p>Relatório de ação pronto</p>"),
+            raw("19:b", 2, 2, "<p>o relatorio sai amanhã</p>"),
+            raw("19:a", 3, 3, "<p>nada a ver</p>"),
+        ])
+        .unwrap();
+        // every word, as a word start, accents ignored; newest first
+        assert_eq!(texts(&found(&c, "relat")), ["<p>o relatorio sai amanhã</p>", "<p>Relatório de ação pronto</p>"]);
+        assert_eq!(texts(&found(&c, "acao RELATORIO")), ["<p>Relatório de ação pronto</p>"]);
+        assert_eq!(c.search("amanha", 10).unwrap()[0].0, "19:b");
+        assert!(c.search("  \"*( ", 10).unwrap().is_empty());
+        // an edit replaces what is found; a deletion finds nothing
+        c.put_messages(&[raw("19:a", 1, 5, "<p>planilha nova</p>")]).unwrap();
+        assert!(c.search("acao", 10).unwrap().is_empty());
+        assert_eq!(c.search("planilha", 10).unwrap().len(), 1);
+        c.put_messages(&[raw("19:a", 1, 6, "")]).unwrap();
+        assert!(c.search("planilha", 10).unwrap().is_empty());
+        // messages from before the index: filled in steps
+        c.conn().execute_batch("DELETE FROM search").unwrap();
+        assert!(c.search("relatorio", 10).unwrap().is_empty());
+        while c.index_some(1).unwrap() {}
+        assert_eq!(c.search("relatorio", 10).unwrap().len(), 1);
+        assert!(!c.index_some(1).unwrap());
     }
 
     #[test]
