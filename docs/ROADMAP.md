@@ -464,8 +464,15 @@ to be confirmed with `inventory`):
   - [x] who reacted: right-click a reaction chip (the left button toggles it, as in Teams) or `w` on a selected message; names in the status line. Not on hover: every mouse move would redraw
   - [x] search in this chat: `Ctrl+F` or the header's 🔍 start in the open chat, `Tab` widens to every chat
   - [x] "new messages" line, opening at the first unread (from the read marker when opened; the line stays until another chat opens; unread past the first page: no line)
-  - [ ] the chat's menu in the list and the header's ⋯: mark unread, move
-        to section, remove from section, copy link, hide
+  - [x] the chat's menu in the list and the header's ⋯: mark read/unread, move
+        to section, remove from section, copy link, hide (right-click, `m`,
+        Shift+F10; `/` still finds a hidden chat, whose menu shows it again;
+        a collapsed section opens for the chat selected in it). Recorded in
+        Teams web on Notes: sections are one POST of `AddItem`/`RemoveItem`
+        actions with the `folderHierarchyVersion`; hide is the
+        `unpinnedTime` and `historyHiddenTime` properties. Left out:
+        "New section", reordering inside a section, and hiding the history
+        before `historyHiddenTime` as Teams web does
   - [ ] the pinned bar's menu: unpin, all pinned
   - [ ] unread count in the terminal title
   - [ ] mute a chat

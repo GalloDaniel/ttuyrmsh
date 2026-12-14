@@ -295,6 +295,20 @@ impl Conversation {
         self.last_message.as_ref().map(|m| m.sort_key().0).unwrap_or(0)
     }
 
+    /// Hidden from the chat list (Teams' "Hide", `unpinnedTime`) until a
+    /// message comes after it.
+    pub fn is_hidden(&self) -> bool {
+        let v = self.properties.get("unpinnedTime");
+        let at = v.and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok()))).unwrap_or(0);
+        at > 0 && at >= self.last_message_ms()
+    }
+
+    /// Teams' "Copy link" of a chat.
+    pub fn link(&self) -> String {
+        let id = self.id.replace(':', "%3A").replace('@', "%40");
+        format!("https://teams.microsoft.com/l/chat/{id}/conversations?context=%7B%22contextType%22%3A%22chat%22%7D")
+    }
+
     /// Conversations a chat client cares about: everything but channels and
     /// the 48:* system feeds (except Notes).
     pub fn is_chat(&self) -> bool {
@@ -820,6 +834,24 @@ impl ChatClient {
         self.put_ok(&path, &body, "clear unread").await
     }
 
+    /// Teams' "Hide" on a chat: out of the list until something new comes
+    /// (`unpinnedTime`), and its history up to now hidden
+    /// (`historyHiddenTime`), as Teams web sets them.
+    pub async fn hide_chat(&self, conv_id: &str) -> Result<()> {
+        let now = chrono::Utc::now().timestamp_millis();
+        let base = format!("/v1/users/ME/conversations/{}/properties", encode(conv_id));
+        self.put_ok(&format!("{base}?name=unpinnedTime"), &json!({ "unpinnedTime": now }), "hide").await?;
+        self.put_ok(&format!("{base}?name=historyHiddenTime"), &json!({ "historyHiddenTime": now.to_string() }), "hide").await
+    }
+
+    /// Undoes `hide_chat`: both marks back to 0 (the service takes no
+    /// property away), so the chat and its history show again.
+    pub async fn unhide_chat(&self, conv_id: &str) -> Result<()> {
+        let base = format!("/v1/users/ME/conversations/{}/properties", encode(conv_id));
+        self.put_ok(&format!("{base}?name=historyHiddenTime"), &json!({ "historyHiddenTime": "0" }), "unhide").await?;
+        self.put_ok(&format!("{base}?name=unpinnedTime"), &json!({ "unpinnedTime": 0 }), "unhide").await
+    }
+
     async fn put_ok(&self, path: &str, body: &Value, what: &str) -> Result<()> {
         let resp = self.req(reqwest::Method::PUT, path).json(body).send().await?;
         let status = resp.status();
@@ -1166,6 +1198,25 @@ mod tests {
         let id = "19:aaa_bbb@unq.gbl.spaces";
         assert_eq!(one_on_one_id("8:orgid:bbb", "8:orgid:aaa"), id);
         assert_eq!(one_on_one_id("8:orgid:aaa", "8:orgid:bbb"), id);
+    }
+
+    #[test]
+    fn hidden_until_a_new_message() {
+        let conv = |props: serde_json::Value, last: Option<&str>| -> Conversation {
+            let last = last.map(|id| json!({ "id": id, "content": "", "messagetype": "Text" }));
+            serde_json::from_value(json!({ "id": "19:x@thread.v2", "properties": props, "lastMessage": last })).unwrap()
+        };
+        assert!(!conv(json!({}), Some("1000")).is_hidden());
+        // hidden at 2000, last message at 1000; as a number or a string
+        assert!(conv(json!({ "unpinnedTime": 2000 }), Some("1000")).is_hidden());
+        assert!(conv(json!({ "unpinnedTime": "2000" }), Some("1000")).is_hidden());
+        // a message after it: back in the list; and shown again (0)
+        assert!(!conv(json!({ "unpinnedTime": 2000 }), Some("3000")).is_hidden());
+        assert!(!conv(json!({ "unpinnedTime": 0 }), None).is_hidden());
+        assert_eq!(
+            conv(json!({}), None).link(),
+            "https://teams.microsoft.com/l/chat/19%3Ax%40thread.v2/conversations?context=%7B%22contextType%22%3A%22chat%22%7D"
+        );
     }
 
     #[test]

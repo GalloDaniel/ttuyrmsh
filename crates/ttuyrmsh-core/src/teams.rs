@@ -56,6 +56,50 @@ pub async fn folders(http: &Client, session: &mut Session) -> Result<Vec<Folder>
     Ok(parse_folders(&v))
 }
 
+/// A change to the sections, as Teams web sends it.
+pub enum FolderAction<'a> {
+    /// a chat into a section
+    Add { folder: &'a str, item: &'a str },
+    /// a chat out of a section (back to Chats)
+    Remove { folder: &'a str, item: &'a str },
+    /// a section's chats in this order (custom order)
+    Reorder { folder: &'a str, items: &'a [String] },
+}
+
+impl FolderAction<'_> {
+    fn json(&self) -> Value {
+        match self {
+            FolderAction::Add { folder, item } => json!({ "action": "AddItem", "folderId": folder, "itemId": item }),
+            FolderAction::Remove { folder, item } => json!({ "action": "RemoveItem", "folderId": folder, "itemId": item }),
+            FolderAction::Reorder { folder, items } => json!({ "action": "ReorderItems", "folderId": folder, "newItemsOrder": items }),
+        }
+    }
+}
+
+/// Changes the sections: moving a chat is an `Add` to the new one and a
+/// `Remove` from the old one, in one call. The service wants the folders'
+/// current `folderHierarchyVersion`, so they are read first.
+pub async fn change_folders(http: &Client, session: &mut Session, actions: &[FolderAction<'_>]) -> Result<()> {
+    let token = session.token_for(http, CSA_RESOURCE).await?;
+    let url = format!(
+        "https://teams.microsoft.com/api/csa/{}/api/v1/teams/users/me/conversationFolders?supportsAdditionalSystemGeneratedFolders=true&supportsSliceItems=true",
+        session.api_region()
+    );
+    let version = get(http, &url, &token).await?["folderHierarchyVersion"].clone();
+    let body = json!({
+        "folderHierarchyVersion": version,
+        "supportsAdditionalSystemGeneratedFolders": true,
+        "supportsSliceItems": true,
+        "actions": actions.iter().map(FolderAction::json).collect::<Vec<_>>(),
+    });
+    let resp = http.post(&url).bearer_auth(&token).json(&body).send().await?;
+    let status = resp.status();
+    if !status.is_success() {
+        bail!("sections: HTTP {status}: {}", resp.text().await.unwrap_or_default());
+    }
+    Ok(())
+}
+
 fn parse_folders(v: &Value) -> Vec<Folder> {
     let mut folders: Vec<Folder> = v["conversationFolders"]
         .as_array()
@@ -173,6 +217,27 @@ async fn get(http: &Client, url: &str, token: &str) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folder_actions_as_teams_web_sends_them() {
+        let order = vec!["48:notes".to_string(), "19:a@thread.v2".to_string()];
+        let got: Vec<Value> = [
+            FolderAction::Add { folder: "f1", item: "48:notes" },
+            FolderAction::Remove { folder: "f2", item: "48:notes" },
+            FolderAction::Reorder { folder: "f1", items: &order },
+        ]
+        .iter()
+        .map(FolderAction::json)
+        .collect();
+        assert_eq!(
+            got,
+            vec![
+                json!({ "action": "AddItem", "folderId": "f1", "itemId": "48:notes" }),
+                json!({ "action": "RemoveItem", "folderId": "f2", "itemId": "48:notes" }),
+                json!({ "action": "ReorderItems", "folderId": "f1", "newItemsOrder": ["48:notes", "19:a@thread.v2"] }),
+            ]
+        );
+    }
 
     #[test]
     fn folders_in_user_order() {

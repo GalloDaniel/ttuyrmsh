@@ -1,0 +1,323 @@
+//! A chat's menu, as Teams has it on the list's right-click and the
+//! header's ⋯: mark as read or unread, move to a section or out of it,
+//! copy its link, hide it (and show a hidden one again).
+
+use super::*;
+use ttuyrmsh_core::teams::FolderAction;
+
+/// The open menu: for which chat, at which cell, and its submenu of
+/// sections when `sub`.
+pub(super) struct ChatMenu {
+    conv: String,
+    sub: bool,
+    sel: usize,
+    x: u16,
+    y: u16,
+    /// each line's cells and its entry, from the last drawing
+    hits: Vec<(Rect, usize)>,
+    area: Rect,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+enum ChatAct {
+    Read,
+    Unread,
+    /// the sections to move to
+    Sections,
+    /// into this section (folder id)
+    MoveTo(String),
+    /// out of its section, back to Chats
+    Remove,
+    CopyLink,
+    Hide,
+    Unhide,
+}
+
+struct Entry {
+    label: String,
+    key: &'static str,
+    act: ChatAct,
+}
+
+fn entry(label: impl Into<String>, key: &'static str, act: ChatAct) -> Entry {
+    Entry { label: label.into(), key, act }
+}
+
+impl App {
+    /// The section (Favorites or one of the user's) chat `id` is in.
+    fn section_of(&self, id: &str) -> Option<&Folder> {
+        self.folders
+            .iter()
+            .filter(|f| matches!(f.kind, FolderKind::Favorites | FolderKind::UserCreated))
+            .find(|f| f.items.iter().any(|i| i == id))
+    }
+
+    fn chat_menu_entries(&self, conv: &str, sub: bool) -> Vec<Entry> {
+        let Some(c) = self.conv(conv) else { return Vec::new() };
+        let here = self.section_of(conv).map(|f| f.id.clone());
+        if sub {
+            return self
+                .folders
+                .iter()
+                .filter(|f| matches!(f.kind, FolderKind::Favorites | FolderKind::UserCreated))
+                .filter(|f| Some(&f.id) != here.as_ref())
+                .map(|f| entry(f.name.clone(), "", ChatAct::MoveTo(f.id.clone())))
+                .collect();
+        }
+        let mut v = vec![if self.unread.contains(conv) || c.marked_unread() {
+            entry("Mark as read", "U", ChatAct::Read)
+        } else {
+            entry("Mark as unread", "U", ChatAct::Unread)
+        }];
+        if !self.folders.is_empty() {
+            v.push(entry("Move to section", "M ›", ChatAct::Sections));
+        }
+        if here.is_some() {
+            v.push(entry("Remove from section", "R", ChatAct::Remove));
+        }
+        v.push(entry("Copy link", "C", ChatAct::CopyLink));
+        v.push(if c.is_hidden() { entry("Show in the list", "H", ChatAct::Unhide) } else { entry("Hide", "H", ChatAct::Hide) });
+        v
+    }
+
+    /// Opens chat `conv`'s menu with its corner at (`x`, `y`).
+    pub(super) fn open_chat_menu(&mut self, conv: String, x: u16, y: u16) {
+        if self.conv(&conv).is_none() {
+            return;
+        }
+        self.chat_menu = Some(ChatMenu { conv, sub: false, sel: 0, x, y, hits: Vec::new(), area: Rect::default() });
+    }
+
+    /// The menu of the list's selected chat, by its row.
+    pub(super) fn open_selected_chat_menu(&mut self) {
+        let Some(id) = self.selected_id().filter(|id| !is_panel(id)) else { return };
+        let chips = self.forwarding.is_none() as u16;
+        let row = self.list_state.selected().unwrap_or(0).saturating_sub(self.list_state.offset()) as u16;
+        let y = self.list_area.y + 2 + chips + row;
+        self.open_chat_menu(id, self.list_area.x + 4, y);
+    }
+
+    /// A key while the menu is open (all keys are its own).
+    pub(super) fn key_chat_menu(&mut self, k: KeyEvent) {
+        let Some(m) = &self.chat_menu else { return };
+        let (conv, sub) = (m.conv.clone(), m.sub);
+        let items = self.chat_menu_entries(&conv, sub);
+        if items.is_empty() {
+            self.chat_menu = None;
+            return;
+        }
+        let sel = m.sel.min(items.len() - 1);
+        let letter = match k.code {
+            KeyCode::Char(c) => Some(c.to_ascii_uppercase()),
+            _ => None,
+        };
+        if let Some(it) = letter.and_then(|l| items.iter().find(|i| i.key.starts_with(l))) {
+            return self.chat_act(&conv, it.act.clone());
+        }
+        let Some(m) = self.chat_menu.as_mut() else { return };
+        match k.code {
+            KeyCode::Esc | KeyCode::Left if sub => {
+                m.sub = false;
+                m.sel = 0;
+            }
+            KeyCode::Esc | KeyCode::Left => self.chat_menu = None,
+            KeyCode::Up => m.sel = (sel + items.len() - 1) % items.len(),
+            KeyCode::Down | KeyCode::Tab => m.sel = (sel + 1) % items.len(),
+            KeyCode::Enter | KeyCode::Right | KeyCode::Char(' ') => self.chat_act(&conv, items[sel].act.clone()),
+            _ => {}
+        }
+    }
+
+    /// A click while the menu is open: an entry, or outside (it closes).
+    pub(super) fn click_chat_menu(&mut self, x: u16, y: u16) {
+        let Some(m) = &self.chat_menu else { return };
+        let at = ratatui::layout::Position { x, y };
+        let Some(&(_, n)) = m.hits.iter().find(|(r, _)| r.contains(at)) else {
+            if !m.area.contains(at) {
+                self.chat_menu = None;
+            }
+            return;
+        };
+        let conv = m.conv.clone();
+        if let Some(it) = self.chat_menu_entries(&conv, m.sub).into_iter().nth(n) {
+            self.chat_act(&conv, it.act);
+        }
+    }
+
+    fn chat_act(&mut self, conv: &str, act: ChatAct) {
+        if act == ChatAct::Sections {
+            if let Some(m) = self.chat_menu.as_mut() {
+                m.sub = true;
+                m.sel = 0;
+            }
+            return;
+        }
+        self.chat_menu = None;
+        let keep = self.selected_id();
+        match act {
+            ChatAct::Read => {
+                self.mark_chat_read(conv);
+                self.status = "marked as read".into();
+            }
+            ChatAct::Unread => self.mark_chat_unread(conv),
+            ChatAct::MoveTo(to) => {
+                let from = self.section_of(conv).map(|f| f.id.clone());
+                let name = self.folders.iter().find(|f| f.id == to).map(|f| f.name.clone()).unwrap_or_default();
+                self.status = format!("moved to {name}");
+                self.change_sections(conv, from, Some(to));
+            }
+            ChatAct::Remove => {
+                let from = self.section_of(conv).map(|f| f.id.clone());
+                self.status = "back in Chats".into();
+                self.change_sections(conv, from, None);
+            }
+            ChatAct::CopyLink => {
+                let Some(url) = self.conv(conv).map(|c| c.link()) else { return };
+                self.status = match copy_to_clipboard(&url) {
+                    Ok(_) => "link copied".into(),
+                    Err(e) => format!("copy failed: {e:#}"),
+                };
+            }
+            ChatAct::Hide => self.hide_chat(conv, true),
+            ChatAct::Unhide => self.hide_chat(conv, false),
+            ChatAct::Sections => {}
+        }
+        self.select_id(keep.as_deref());
+    }
+
+    /// Read up to its last message, and a "Mark as unread" cleared, as
+    /// opening it does.
+    pub(super) fn mark_chat_read(&mut self, id: &str) {
+        if self.unread.remove(id) {
+            if let Some(m) = self.conv(id).and_then(|c| c.last_message.clone()) {
+                self.mark_read(id, &m);
+            }
+        }
+        if self.conv(id).is_some_and(|c| c.marked_unread()) {
+            if let Some(c) = self.convs.iter_mut().find(|c| c.id == id) {
+                if let Some(p) = c.properties.as_object_mut() {
+                    p.insert("consumptionHorizonBookmark".into(), json!(format!("0;{};0", chrono::Utc::now().timestamp_millis())));
+                }
+            }
+            let (b, id) = (self.backend.clone(), id.to_string());
+            tokio::spawn(async move {
+                if let Ok(c) = b.client().await {
+                    let _ = c.clear_unread_mark(&id).await;
+                }
+            });
+        }
+    }
+
+    /// Teams' "Mark as unread" on a chat: from its last message.
+    fn mark_chat_unread(&mut self, id: &str) {
+        let Some(m) = self.conv(id).and_then(|c| c.last_message.clone()) else { return };
+        self.mark_unread_from(id.to_string(), m);
+    }
+
+    /// Out of section `from` and into `to` (None: back to Chats), here at
+    /// once and then on the server, whose sections are read again after.
+    fn change_sections(&mut self, conv: &str, from: Option<String>, to: Option<String>) {
+        for f in &mut self.folders {
+            if Some(&f.id) == from.as_ref() {
+                f.items.retain(|i| i != conv);
+            }
+            if Some(&f.id) == to.as_ref() && !f.items.iter().any(|i| i == conv) {
+                f.items.push(conv.to_string());
+            }
+        }
+        let (b, tx, conv) = (self.backend.clone(), self.tx.clone(), conv.to_string());
+        tokio::spawn(async move {
+            let mut actions = Vec::new();
+            if let Some(to) = &to {
+                actions.push(FolderAction::Add { folder: to, item: &conv });
+            }
+            if let Some(from) = &from {
+                actions.push(FolderAction::Remove { folder: from, item: &conv });
+            }
+            let mut s = b.session.lock().await;
+            let res = async {
+                s.ensure_fresh(&b.http).await?;
+                teams::change_folders(&b.http, &mut s, &actions).await
+            }
+            .await;
+            if let Err(e) = res {
+                let _ = tx.send(Msg::Status(format!("could not change sections: {e:#}")));
+            }
+            let _ = tx.send(Msg::Folders(teams::folders(&b.http, &mut s).await));
+        });
+    }
+
+    /// Teams' "Hide": out of the list until a new message; `false` shows
+    /// it again.
+    fn hide_chat(&mut self, conv: &str, hide: bool) {
+        let now = chrono::Utc::now().timestamp_millis();
+        if let Some(p) = self.convs.iter_mut().find(|c| c.id == conv).and_then(|c| c.properties.as_object_mut()) {
+            p.insert("unpinnedTime".into(), json!(if hide { now } else { 0 }));
+        }
+        self.status = if hide { "hidden until a new message comes (/ still finds it)".into() } else { "back in the list".into() };
+        let (b, tx, conv) = (self.backend.clone(), self.tx.clone(), conv.to_string());
+        tokio::spawn(async move {
+            let res = async {
+                let c = b.client().await?;
+                if hide {
+                    c.hide_chat(&conv).await
+                } else {
+                    c.unhide_chat(&conv).await
+                }
+            }
+            .await;
+            if let Err(e) = res {
+                let _ = tx.send(Msg::Status(format!("could not {} the chat: {e:#}", if hide { "hide" } else { "show" })));
+            }
+            // the service may have taken it out of its section: as it says
+            let mut s = b.session.lock().await;
+            if s.ensure_fresh(&b.http).await.is_ok() {
+                let _ = tx.send(Msg::Folders(teams::folders(&b.http, &mut s).await));
+            }
+        });
+    }
+
+    /// The menu over everything, at its corner (kept on screen).
+    pub(super) fn draw_chat_menu(&mut self, f: &mut Frame) {
+        let Some(m) = &self.chat_menu else { return };
+        let items = self.chat_menu_entries(&m.conv, m.sub);
+        if items.is_empty() {
+            self.chat_menu = None;
+            return;
+        }
+        let sel = m.sel.min(items.len() - 1);
+        let lw = items.iter().map(|i| width_of(&i.label)).max().unwrap_or(4);
+        let kw = items.iter().map(|i| width_of(i.key)).max().unwrap_or(0);
+        let w = (lw + kw + 5) as u16;
+        let screen = f.area();
+        let (bw, bh) = ((w + 2).min(screen.width), (items.len() as u16 + 2).min(screen.height));
+        let x = m.x.min(screen.right().saturating_sub(bw));
+        let y = if m.y + bh <= screen.bottom() { m.y } else { m.y.saturating_sub(bh + 1) };
+        let r = Rect::new(x, y, bw, bh);
+        let sel_st = Style::new().bg(Color::Rgb(70, 66, 130)).fg(Color::White);
+        let dim = Style::new().fg(Color::Rgb(120, 120, 130));
+        let lines: Vec<Line> = items
+            .iter()
+            .enumerate()
+            .map(|(n, it)| {
+                let st = if n == sel { sel_st } else { Style::new() };
+                let pad = (w as usize).saturating_sub(1 + width_of(&it.label) + width_of(it.key) + 1);
+                Line::from(vec![
+                    Span::styled(format!(" {}{}", it.label, " ".repeat(pad)), st),
+                    Span::styled(format!("{} ", it.key), if n == sel { st } else { dim }),
+                ])
+            })
+            .collect();
+        let block = Block::bordered()
+            .border_style(Style::new().fg(Color::Rgb(90, 90, 110)))
+            .style(Style::new().bg(Color::Rgb(40, 42, 50)).fg(Color::Rgb(220, 220, 225)));
+        let inner = block.inner(r);
+        f.render_widget(Clear, r);
+        f.render_widget(Paragraph::new(lines).block(block), r);
+        let hits = (0..items.len().min(inner.height as usize)).map(|n| (Rect::new(inner.x, inner.y + n as u16, inner.width, 1), n)).collect();
+        if let Some(m) = self.chat_menu.as_mut() {
+            m.hits = hits;
+            m.area = r;
+        }
+    }
+}

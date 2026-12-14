@@ -20,6 +20,7 @@ use crate::composer::{self, Composer};
 use crate::{diff, picker};
 
 mod chatfilter;
+mod chatmenu;
 mod msgbox;
 mod reminders;
 use msgbox::{Popup, Tool};
@@ -469,6 +470,10 @@ struct App {
     list_area: Rect,
     /// the chip on above the chat list
     chat_filter: Option<chatfilter::ChatFilter>,
+    /// a chat's menu (right-click in the list, m, the header's ⋯)
+    chat_menu: Option<chatmenu::ChatMenu>,
+    /// the header's ⋯
+    more_button: Option<Rect>,
     /// the chips on screen: (x0, x1, filter)
     chat_chips: Vec<(u16, u16, chatfilter::ChatFilter)>,
     chat_area: Rect,
@@ -728,6 +733,8 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         started_ms: chrono::Utc::now().timestamp_millis() as u64,
         list_area: Rect::default(),
         chat_filter: None,
+        chat_menu: None,
+        more_button: None,
         chat_chips: Vec::new(),
         chat_area: Rect::default(),
         input_area: Rect::default(),
@@ -1531,6 +1538,7 @@ impl App {
                     .items
                     .iter()
                     .filter_map(|id| index.get(id.as_str()).copied())
+                    .filter(|i| !self.convs[*i].is_hidden())
                     .filter(|i| placed.insert(*i))
                     .collect(),
                 _ => continue,
@@ -1553,7 +1561,7 @@ impl App {
                     Some((_, convs)) => convs,
                     None => continue,
                 },
-                RecentChats => (0..self.convs.len()).filter(|i| !placed.contains(i)).collect(),
+                RecentChats => (0..self.convs.len()).filter(|i| !placed.contains(i) && !self.convs[*i].is_hidden()).collect(),
                 _ => continue,
             };
             let name = match f.kind {
@@ -1579,6 +1587,8 @@ impl App {
             rows.extend(
                 (0..self.convs.len())
                     .filter(|&i| f.is_empty() || self.title(&self.convs[i]).to_lowercase().contains(&f))
+                    // hidden ones only when looked for
+                    .filter(|&i| !f.is_empty() || !self.convs[i].is_hidden())
                     .filter(|&i| self.forwarding.is_some() || self.chat_filter_keeps(&self.convs[i]))
                     .map(ListRow::Conv),
             );
@@ -1612,6 +1622,14 @@ impl App {
     }
 
     fn select_id(&mut self, id: Option<&str>) {
+        // a chat in a collapsed section: the section opens, as in Teams
+        if let Some(id) = id {
+            let sections = self.sections();
+            let shut = sections.iter().find(|s| self.collapsed.contains(&s.id) && s.convs.iter().any(|&i| self.convs[i].id == id));
+            if let Some(sec) = shut.map(|s| s.id.clone()) {
+                self.collapsed.remove(&sec);
+            }
+        }
         let rows = self.rows();
         let pos = id.and_then(|id| {
             rows.iter().position(|r| match r {
@@ -1705,25 +1723,8 @@ impl App {
                 self.show_new_line = true;
             }
         }
-        if self.unread.remove(&id) {
-            if let Some(m) = self.conv(&id).and_then(|c| c.last_message.clone()) {
-                self.mark_read(&id, &m);
-            }
-        }
-        // a "Mark as unread" goes when the chat is opened, as in Teams
-        if self.conv(&id).is_some_and(|c| c.marked_unread()) {
-            if let Some(c) = self.convs.iter_mut().find(|c| c.id == id) {
-                if let Some(p) = c.properties.as_object_mut() {
-                    p.insert("consumptionHorizonBookmark".into(), json!(format!("0;{};0", chrono::Utc::now().timestamp_millis())));
-                }
-            }
-            let (b, id) = (self.backend.clone(), id.clone());
-            tokio::spawn(async move {
-                if let Ok(c) = b.client().await {
-                    let _ = c.clear_unread_mark(&id).await;
-                }
-            });
-        }
+        // read, and a "Mark as unread" gone, as in Teams
+        self.mark_chat_read(&id);
         if let Some(cache) = self.backend.cache.clone() {
             // memory holds the open conversation only; the rest is on disk
             self.history.retain(|k, _| *k == id);
@@ -2285,6 +2286,9 @@ impl App {
             self.quit = true;
             return;
         }
+        if self.chat_menu.is_some() {
+            return self.key_chat_menu(k);
+        }
         let alt = k.modifiers.contains(KeyModifiers::ALT);
         // Teams web's Ctrl+Alt+G: go to a chat by name, from anywhere
         if ctrl && alt && matches!(k.code, KeyCode::Char('g' | 'G')) && self.forwarding.is_none() {
@@ -2399,6 +2403,9 @@ impl App {
             }
             KeyCode::Char('z') => self.compact = !self.compact,
             KeyCode::Char('f') if self.forwarding.is_none() => self.cycle_chat_filter(),
+            // the chat's menu, as a right-click (and the menu keys) open it
+            KeyCode::Char('m') | KeyCode::Menu if self.forwarding.is_none() => self.open_selected_chat_menu(),
+            KeyCode::F(10) if k.modifiers.contains(KeyModifiers::SHIFT) && self.forwarding.is_none() => self.open_selected_chat_menu(),
             KeyCode::Char('r') => {
                 self.status = "reloading…".into();
                 self.load_convs();
@@ -3330,6 +3337,9 @@ impl App {
                     self.scroll = if up { self.scroll + 3 } else { self.scroll.saturating_sub(3) };
                 }
             }
+            MouseEventKind::Down(MouseButton::Left | MouseButton::Right) if self.chat_menu.is_some() => {
+                self.click_chat_menu(x, y);
+            }
             MouseEventKind::Down(MouseButton::Left) => {
                 self.status.clear();
                 self.drag = None;
@@ -3363,6 +3373,9 @@ impl App {
                 if self.search_button.is_some_and(inside) {
                     return self.open_search();
                 }
+                if let (Some(b), Some(id)) = (self.more_button.filter(|b| inside(*b)), self.open.clone()) {
+                    return self.open_chat_menu(id, b.x.saturating_sub(16), b.bottom());
+                }
                 if self.jump_button.is_some_and(inside) {
                     self.scroll = 0;
                     self.new_below = 0;
@@ -3387,6 +3400,15 @@ impl App {
                 }
             }
             // on a reaction chip: who reacted (the left button toggles it)
+            // on a chat in the list: its menu
+            MouseEventKind::Down(MouseButton::Right) if inside(self.list_area) && self.forwarding.is_none() => {
+                if let Some(index) = self.list_row_at(y) {
+                    self.list_state.select(Some(index));
+                    if let Some(id) = self.selected_id().filter(|id| !is_panel(id)) {
+                        self.open_chat_menu(id, x, y + 1);
+                    }
+                }
+            }
             MouseEventKind::Down(MouseButton::Right) => {
                 let hit = self.hits.iter().rev().find(|h| h.y == y && (h.x0..h.x1).contains(&x)).map(|h| h.target.clone());
                 if let Some(bubbles::Target::React { msg, key }) = hit {
@@ -3432,16 +3454,20 @@ impl App {
         }
     }
 
+    /// The list row at screen row `y`.
+    fn list_row_at(&self, y: u16) -> Option<usize> {
+        let chips = self.forwarding.is_none() as u16;
+        let row = y.checked_sub(self.list_area.y + 1 + chips)?;
+        let index = self.list_state.offset() + row as usize;
+        (index < self.rows().len() && row + 2 + chips <= self.list_area.height).then_some(index)
+    }
+
     fn click_list(&mut self, x: u16, y: u16) {
         let chips = self.forwarding.is_none() as u16;
         if chips == 1 && self.click_chat_chips(x, y) {
             return;
         }
-        let Some(row) = y.checked_sub(self.list_area.y + 1 + chips) else { return };
-        let index = self.list_state.offset() + row as usize;
-        if index >= self.rows().len() || row + 2 + chips > self.list_area.height {
-            return;
-        }
+        let Some(index) = self.list_row_at(y) else { return };
         self.list_state.select(Some(index));
         if self.forwarding.is_some() {
             // a misclick must not send: pick, then Enter
@@ -3690,6 +3716,13 @@ impl App {
     /// list, where the chat shows unread until opened again.
     fn mark_unread(&mut self) {
         let Some((conv, m, _)) = self.selected_on_server() else { return };
+        self.selected_msg = None;
+        self.focus = Focus::List;
+        self.mark_unread_from(conv, m);
+    }
+
+    /// Unread from message `m` on, here at once and on the server.
+    fn mark_unread_from(&mut self, conv: String, m: Message) {
         self.unread.insert(conv.clone());
         // as the server will have it, so a refresh keeps it until it does
         if let Some(c) = self.convs.iter_mut().find(|c| c.id == conv) {
@@ -3698,8 +3731,6 @@ impl App {
                 p.insert("consumptionHorizonBookmark".into(), json!(format!("{};{now};0", id.saturating_sub(1))));
             }
         }
-        self.selected_msg = None;
-        self.focus = Focus::List;
         self.status = "marked as unread".into();
         let (b, tx) = (self.backend.clone(), self.tx.clone());
         tokio::spawn(async move {
@@ -3762,10 +3793,12 @@ impl App {
         self.hits.clear();
         self.jump_button = None;
         self.search_button = None;
+        self.more_button = None;
         self.draw_list(f, left);
         self.draw_chat(f, right);
         self.draw_status(f, status);
         self.draw_text_selection(f.buffer_mut());
+        self.draw_chat_menu(f);
         paint_emoji_trailing_cells(f.buffer_mut());
     }
 
@@ -4010,13 +4043,16 @@ impl App {
         }
         self.search_button = None;
         if let Some(c) = &conv {
-            // room on the right for 🔍, as Teams' header has it
-            let (lines, buttons) = self.header_lines(c, &title, head.width.saturating_sub(5) as usize);
+            // room on the right for ⋯ and 🔍, as Teams' header has them
+            let (lines, buttons) = self.header_lines(c, &title, head.width.saturating_sub(9) as usize);
             f.render_widget(Paragraph::new(lines), head);
-            if head.width > 20 {
+            if head.width > 24 {
                 let at = Rect::new(head.right() - 4, head.y, 4, 1);
                 f.render_widget(Paragraph::new(" 🔍 ").style(Style::new().bg(bubbles::BUTTON_BG)), at);
                 self.search_button = Some(at);
+                let at = Rect::new(head.right() - 8, head.y, 3, 1);
+                f.render_widget(Paragraph::new(" ⋯ ").style(Style::new().bg(bubbles::BUTTON_BG)), at);
+                self.more_button = Some(at);
             }
             let at = |(x0, x1): (usize, usize)| Rect::new(head.x + x0 as u16, head.y, (x1 - x0) as u16, 1);
             self.people_button = buttons.people.map(at);
@@ -4625,7 +4661,7 @@ impl App {
                 _ if self.forwarding.is_some() && self.focus != Focus::Input => {
                     "FORWARD · ↑↓ pick the chat · / filter · Enter send there · Esc cancel"
                 }
-                Focus::List => "↑↓/jk move · Enter open · / filter (Ctrl+Alt+G anywhere) · Alt+↑↓ previous/next chat · f unread/chats/meetings · n new chat · o meeting/web · r reload · z compact · q quit",
+                Focus::List => "↑↓/jk move · Enter open · / filter (Ctrl+Alt+G anywhere) · Alt+↑↓ previous/next chat · f unread/chats/meetings · m chat menu (or right-click) · n new chat · o meeting/web · r reload · z compact · q quit",
                 Focus::Filter => "type to filter · Enter open · Esc clear",
                 Focus::Members => "↑↓ pick · Enter rename / add / chat with them / leave · Delete or x remove someone (twice) · Esc close",
                 Focus::Search => "type words · ↑↓ pick · Enter open the chat at that message · Ctrl+F (later) back to these results · Esc close",
