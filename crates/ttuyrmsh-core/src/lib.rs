@@ -14,6 +14,7 @@ pub mod session;
 pub mod share;
 pub mod sync;
 pub mod tomd;
+pub mod trouter;
 pub mod teams;
 pub mod upload;
 

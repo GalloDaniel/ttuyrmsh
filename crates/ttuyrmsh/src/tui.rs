@@ -40,6 +40,10 @@ use crate::bubbles;
 use crate::util::{compact_time, copy_to_clipboard, desktop_notify, fit, kind_icon, message_time, open_url};
 
 const POLL: Duration = Duration::from_secs(5);
+/// with push connected, polling is only a safety net
+const POLL_PUSHED: Duration = Duration::from_secs(30);
+/// someone typing shows this long after their last signal
+const TYPING_FOR: Duration = Duration::from_secs(8);
 /// backfill: between pages, after an error, and once everything is in
 const BACKFILL_PAUSE: Duration = Duration::from_secs(3);
 const BACKFILL_BACKOFF: Duration = Duration::from_secs(30);
@@ -59,8 +63,10 @@ const SAVED_ID: &str = "48:saved";
 struct Backend {
     http: Client,
     session: Mutex<Session>,
-    /// Wakes the sync loop early (after sending; later: trouter pushes).
+    /// Wakes the sync loop early (after sending, on a push).
     wake: Notify,
+    /// the push channel is connected
+    pushed: std::sync::atomic::AtomicBool,
     /// the disk cache; `None` when it could not be opened (we run without)
     cache: Option<Arc<Cache>>,
     /// last key or mouse event (ms): the backfill waits while you type
@@ -107,6 +113,12 @@ enum Msg {
     People(String, Result<Vec<(String, String)>>),
     /// a new group was made for its first message: (placeholder id, real id)
     Created(String, String),
+    /// the push channel: up (`None`) or down, and why
+    Push(Option<String>),
+    /// (conversation, who, still typing)
+    Typing((String, String, bool)),
+    /// only draw again (something timed out)
+    Redraw,
     /// a group was changed (rename, members): reload what shows it
     GroupChanged(String),
     /// you left this chat
@@ -286,6 +298,14 @@ struct App {
     new_chat: Option<NewChat>,
     search: Option<Search>,
     members: Option<Members>,
+    /// push is down: why (shown on the status bar's right)
+    push_down: Option<String>,
+    /// who is typing where, since when
+    typing: HashMap<String, HashMap<String, std::time::Instant>>,
+    /// when presence, the open chat's header and the saved list were last
+    /// refreshed
+    last_presence: std::time::Instant,
+    last_refresh: std::time::Instant,
     /// the group header's "👥 N people" button
     people_button: Option<Rect>,
     /// the people panel as drawn: its area and the screen row of each row
@@ -307,7 +327,6 @@ struct App {
     delete_armed: Option<String>,
     /// (source conversation id, message) waiting for a target chat
     forwarding: Option<(String, Message)>,
-    ticks: u64,
     /// bubbles without the half-block padding rows
     compact: bool,
 
@@ -444,6 +463,7 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         http,
         session: Mutex::new(session),
         wake: Notify::new(),
+        pushed: std::sync::atomic::AtomicBool::new(false),
         cache: crate::open_cache(),
         last_input_ms: std::sync::atomic::AtomicU64::new(0),
     });
@@ -520,7 +540,8 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
                         let _ = c.set_meta(SYNC_CURSOR, &sync.cursor_ms().to_string());
                     }
                 }
-                let delay = if res.is_ok() { POLL } else { POLL_AFTER_ERROR };
+                let pushed = backend.pushed.load(std::sync::atomic::Ordering::Relaxed);
+                let delay = if res.is_err() { POLL_AFTER_ERROR } else if pushed { POLL_PUSHED } else { POLL };
                 if tx.send(Msg::Synced(res)).is_err() {
                     break;
                 }
@@ -528,6 +549,63 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
                     _ = tokio::time::sleep(delay) => {}
                     _ = backend.wake.notified() => {}
                 }
+            }
+        });
+    }
+
+    // Push: events as they happen; each one wakes the sync.
+    {
+        let backend = backend.clone();
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            use ttuyrmsh_core::trouter;
+            let epid = endpoint_id();
+            let mut backoff = Duration::from_secs(5);
+            loop {
+                let tokens = async {
+                    let mut s = backend.session.lock().await;
+                    s.ensure_fresh(&backend.http).await?;
+                    let ic3 = s.token_for(&backend.http, trouter::IC3_RESOURCE).await?;
+                    anyhow::Ok((s.skype_token.clone(), ic3))
+                }
+                .await;
+                let conn = match tokens {
+                    Ok((skype, ic3)) => trouter::Connection::open(&backend.http, &skype, &ic3, &epid).await,
+                    Err(e) => Err(e),
+                };
+                match conn {
+                    Ok(mut c) => {
+                        backend.pushed.store(true, std::sync::atomic::Ordering::Relaxed);
+                        backoff = Duration::from_secs(5);
+                        let _ = tx.send(Msg::Push(None));
+                        // what came while connecting
+                        backend.wake.notify_one();
+                        let why = loop {
+                            match c.next().await {
+                                Ok(body) => match trouter::typing(&body) {
+                                    Some(t) => {
+                                        if tx.send(Msg::Typing(t)).is_err() {
+                                            return;
+                                        }
+                                    }
+                                    None => backend.wake.notify_one(),
+                                },
+                                Err(e) => break e,
+                            }
+                        };
+                        backend.pushed.store(false, std::sync::atomic::Ordering::Relaxed);
+                        if tx.send(Msg::Push(Some(format!("{why:#}")))).is_err() {
+                            return;
+                        }
+                    }
+                    Err(e) => {
+                        if tx.send(Msg::Push(Some(format!("{e:#}")))).is_err() {
+                            return;
+                        }
+                        backoff = (backoff * 2).min(Duration::from_secs(300));
+                    }
+                }
+                tokio::time::sleep(backoff).await;
             }
         });
     }
@@ -570,6 +648,10 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         new_chat: None,
         search: None,
         members: None,
+        push_down: None,
+        typing: HashMap::new(),
+        last_presence: std::time::Instant::now(),
+        last_refresh: std::time::Instant::now(),
         people_button: None,
         members_area: Rect::default(),
         members_hits: Vec::new(),
@@ -581,7 +663,6 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         picker_cols: 1,
         delete_armed: None,
         forwarding: None,
-        ticks: 0,
         compact: false,
         focus: Focus::List,
         status: "loading chats…".into(),
@@ -1775,6 +1856,25 @@ impl App {
                 }
                 self.select_id(Some(&new));
             }
+            Msg::Push(down) => self.push_down = down,
+            Msg::Typing((conv, who, still)) => {
+                if who == self.me {
+                    return;
+                }
+                let at = self.typing.entry(conv).or_default();
+                if still {
+                    at.insert(who, std::time::Instant::now());
+                    // draw again once it has run out
+                    let tx = self.tx.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(TYPING_FOR + Duration::from_millis(100)).await;
+                        let _ = tx.send(Msg::Redraw);
+                    });
+                } else {
+                    at.remove(&who);
+                }
+            }
+            Msg::Redraw => {}
             Msg::GroupChanged(id) => {
                 self.info.remove(&id);
                 self.load_info(&id);
@@ -1829,23 +1929,19 @@ impl App {
                 self.on_events(events);
                 // edits, deletions and reactions come as sync events: the
                 // open conversation needs no reloads
-                self.ticks += 1;
-                if self.ticks.is_multiple_of(12) {
+                // by time, not ticks: with push, ticks come when things happen
+                if self.last_presence.elapsed() >= Duration::from_secs(60) {
+                    self.last_presence = std::time::Instant::now();
                     self.load_presences(true);
                 }
-                match self.open.clone() {
-                    Some(id) if id == SAVED_ID => {
-                        if self.ticks.is_multiple_of(6) {
-                            self.load_saved();
-                        }
-                    }
-                    Some(id) => {
+                if self.last_refresh.elapsed() >= Duration::from_secs(30) {
+                    self.last_refresh = std::time::Instant::now();
+                    match self.open.clone() {
+                        Some(id) if id == SAVED_ID => self.load_saved(),
                         // presence changes: refresh the header now and then
-                        if self.ticks.is_multiple_of(6) {
-                            self.load_info(&id);
-                        }
+                        Some(id) => self.load_info(&id),
+                        None => {}
                     }
-                    None => {}
                 }
             }
             Msg::Synced(Err(e)) => self.status = format!("sync failed, retrying: {e:#}"),
@@ -1897,6 +1993,9 @@ impl App {
             }
             match ev {
                 Event::NewMessage { message, .. } => {
+                    if let (Some(t), Some(from)) = (self.typing.get_mut(&id), message.sender_mri()) {
+                        t.remove(from);
+                    }
                     if let Some(h) = self.history.get_mut(&id) {
                         merge(h, vec![message.clone()]);
                     }
@@ -2345,6 +2444,24 @@ impl App {
             _ => {}
         }
         self.search_people();
+    }
+
+    /// "Ana is typing…" for the chat, when someone is.
+    fn typing_line(&self, conv: &str) -> Option<String> {
+        let mut who: Vec<String> = self
+            .typing
+            .get(conv)?
+            .iter()
+            .filter(|(_, at)| at.elapsed() < TYPING_FOR)
+            .map(|(m, _)| self.names.get(m).map(|n| n.split_whitespace().next().unwrap_or(n).to_string()).unwrap_or_else(|| "someone".into()))
+            .collect();
+        who.sort();
+        match who.len() {
+            0 => None,
+            1 => Some(format!("{} is typing…", who[0])),
+            2 => Some(format!("{} and {} are typing…", who[0], who[1])),
+            n => Some(format!("{n} people are typing…")),
+        }
     }
 
     /// The people panel of the open group chat.
@@ -3960,7 +4077,10 @@ impl App {
                 format!(" ↩ replying to {name}: {} · Esc cancels ", fit(&quoted, room).trim_end())
             }
             None if self.scroll > 0 => format!(" message · ↑{} ", self.scroll),
-            None => " message ".into(),
+            None => match self.typing_line(&id) {
+                Some(t) => format!(" message · {t} "),
+                None => " message ".into(),
+            },
         };
         // the tabs: Write · Preview (Ctrl+P switches)
         let tab = |name: &str, on: bool| {
@@ -4429,6 +4549,13 @@ impl App {
                 f.render_widget(Paragraph::new(s).style(Style::new().fg(Color::Black).bg(Color::Rgb(150, 150, 150))), r);
             }
         }
+        if self.push_down.is_some() {
+            // polling still works; this only says updates are slower
+            let s = " push off · updates every 5 s ";
+            let w = (width_of(s) as u16).min(right - area.x);
+            right -= w;
+            f.render_widget(Paragraph::new(s).style(Style::new().fg(Color::DarkGray)), Rect::new(right, area.y, w, 1));
+        }
         if let Some(p) = self.backfill.filter(|p| !p.complete()) {
             let s = format!(" history {}% ", p.percent());
             let w = (width_of(&s) as u16).min(right - area.x);
@@ -4438,11 +4565,24 @@ impl App {
     }
 }
 
+/// This installation's push endpoint id: made once, kept next to the
+/// session (a new one each run would leave registrations behind).
+fn endpoint_id() -> String {
+    let path = ttuyrmsh_core::session::cache_dir().ok().map(|d| d.join("endpoint_id"));
+    if let Some(id) = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).map(|s| s.trim().to_string()).filter(|s| s.len() == 36) {
+        return id;
+    }
+    let id = ttuyrmsh_core::trouter::new_endpoint_id();
+    if let Some(p) = path {
+        let _ = std::fs::write(p, &id);
+    }
+    id
+}
+
 fn width_of(s: &str) -> usize {
     unicode_width::UnicodeWidthStr::width(s)
 }
 
-/// Lowercase without the accents of Latin letters, for name search.
 /// One line of `text` around the first of `words` (folded), the words
 /// highlighted.
 fn snippet_line(text: &str, words: &[String], width: usize, base: Style) -> Line<'static> {
@@ -4480,6 +4620,7 @@ fn snippet_line(text: &str, words: &[String], width: usize, base: Style) -> Line
     Line::from(spans)
 }
 
+/// Lowercase without the accents of Latin letters, for name search.
 fn fold(s: &str) -> String {
     s.to_lowercase()
         .chars()

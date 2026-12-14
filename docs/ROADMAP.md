@@ -230,7 +230,15 @@ to be confirmed with `inventory`):
      `listItemUniqueId`, `shareId` the link's permission id).
 6. **Trouter push** instead of polling every 5 s (`tui.rs` `POLL`): less
    traffic, real time, and it unlocks "typing…". `sync.rs` already expects
-   Trouter to only decide when to tick.
+   Trouter to only decide when to tick. Done (`trouter.rs`): allocate
+   (`go.trouter…/v4/a`), socket.io v1 handshake, WebSocket, login with an
+   ic3 token (`user.authenticate`), registration (`TeamsCDLWebWorker`,
+   one endpoint id per installation, kept in `endpoint_id`). Every pushed
+   event wakes the sync (a message sent from elsewhere shows in ~0.5 s);
+   polling drops to every 30 s while push is up, back to 5 s (and "push
+   off" on the status bar) while it is down; reconnects with backoff.
+   "Ana is typing…" shows in the message box title. Not yet: sending your
+   own typing; the CLI `watch` still polls.
    - Incoming call notification ("Ana is calling"), with a key that opens
      the call in the browser to answer. Starting a call opens a Teams call
      link the same way. The browser costs RAM only during the call.

@@ -7,7 +7,7 @@ The name is the bricks it stands on, mashed together: **tty** + **tui** +
 **rm** + **sh**. Say it "tuírmiche", roughly *too-EER-mee-shee*.
 
 **Status:** early but usable. Terminal UI with chat list, conversation view,
-sending, unread markers, desktop notifications and live updates (polling).
+sending, unread markers, desktop notifications and live updates (pushed by Teams, polling as a fallback).
 
 ## Scope
 
