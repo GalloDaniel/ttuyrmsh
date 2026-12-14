@@ -3348,7 +3348,8 @@ impl App {
             T::Link(url) if self.picking.is_none() => return self.open_link(url.clone()),
             T::Image(url) if self.picking.is_none() => return self.open_image(url.clone()),
             T::Download { url, name } if self.picking.is_none() => return self.download_file(url.clone(), name.clone()),
-            T::Link(_) | T::Image(_) | T::Download { .. } | T::Bar(_) => return,
+            T::Quoted(id) if self.picking.is_none() => return self.go_to_quoted(id.clone()),
+            T::Link(_) | T::Image(_) | T::Download { .. } | T::Quoted(_) | T::Bar(_) => return,
         };
         // picking messages to forward: a click picks or unpicks
         if self.picking.is_some() {
@@ -3375,7 +3376,7 @@ impl App {
                 self.picker = None;
                 self.toggle_reaction(&key);
             }
-            T::Link(_) | T::Image(_) | T::Download { .. } | T::Bar(_) => {}
+            T::Link(_) | T::Image(_) | T::Download { .. } | T::Quoted(_) | T::Bar(_) => {}
         }
     }
 
@@ -4138,6 +4139,15 @@ impl App {
         let text_w = (width_of(&head) + width_of(&body) + width_of(&tail)) as u16;
         let count_at = (n > 1).then(|| Rect::new(area.x + text_w, area.y, width_of(&count) as u16, 1));
         self.pin_bar = Some((Rect::new(area.x, area.y, text_w, 1), count_at));
+    }
+
+    /// A click on a reply's quote: to the quoted message, as Teams does
+    /// (older pages load until it shows).
+    fn go_to_quoted(&mut self, id: String) {
+        let Some(conv) = self.open.clone() else { return };
+        self.focus = Focus::Messages;
+        self.jump_to = Some((conv, id, 0));
+        self.try_jump();
     }
 
     /// A click on the pinned bar: the next one, or to the message.

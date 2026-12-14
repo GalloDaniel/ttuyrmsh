@@ -114,6 +114,8 @@ pub enum Target {
     Image(String),
     /// a file's ⤓: download it (its address, its name)
     Download { url: String, name: String },
+    /// a reply's quote: go to the quoted message (its id)
+    Quoted(String),
     /// (layout only) a row of buttons: each one's columns and target
     Bar(Vec<(usize, usize, Target)>),
 }
@@ -237,6 +239,13 @@ fn reply_rows(q: &html::ReplyQuote, bg: Color, accent: Color, max_inner: usize) 
             )
         }))
         .chain(std::iter::once(edge("▀")))
+        .map(|mut r: Row| {
+            // the whole box goes to the quoted message
+            if let Some(id) = &q.message_id {
+                r.hits.push((0, r.width, Target::Quoted(id.clone())));
+            }
+            r
+        })
         .collect()
 }
 

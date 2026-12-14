@@ -453,7 +453,7 @@ to be confirmed with `inventory`):
   - [x] draft per chat (today the text follows you to the next chat)
   - [x] "↓ N new" when scrolled up; a click goes to the end
   - [x] day separators (Today, Yesterday, the date)
-  - [ ] a click on a reply's quote goes to the quoted message
+  - [x] a click on a reply's quote goes to the quoted message (older pages load until it shows)
   - [ ] previous / next chat and "go to chat" from anywhere
   - [ ] who reacted (a click on a reaction chip)
   - [ ] search in this chat
