@@ -190,6 +190,8 @@ pub struct SkypeToken {
     pub middle_tier: Option<String>,
     /// e.g. https://amer-prod.asyncgw.teams.microsoft.com (images)
     pub ams: Option<String>,
+    /// e.g. https://teams.microsoft.com/ups/noam (your own presence)
+    pub presence_ups: Option<String>,
 }
 
 pub async fn skype_token(http: &reqwest::Client, access_token: &str) -> Result<SkypeToken> {
@@ -227,6 +229,7 @@ pub async fn skype_token(http: &reqwest::Client, access_token: &str) -> Result<S
         .find_map(|k| body["regionGtms"][k].as_str())
         .map(|s| s.trim_end_matches('/').to_string())
         .filter(|s| crate::media::is_teams_media(&format!("{s}/")));
+    let presence_ups = body["regionGtms"]["presenceUPS"].as_str().map(|s| s.trim_end_matches('/').to_string());
     Ok(SkypeToken {
         token,
         expires_in,
@@ -234,6 +237,7 @@ pub async fn skype_token(http: &reqwest::Client, access_token: &str) -> Result<S
         region,
         middle_tier,
         ams,
+        presence_ups,
     })
 }
 

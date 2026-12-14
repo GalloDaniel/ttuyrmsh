@@ -48,6 +48,12 @@ screen lives in memory.
 
 ## Open questions
 
+- **Your status, for real (the user).** Setting the status and the status
+  message sends what Teams web's code sends (`PUT v1/me/forceavailability/`
+  with `{availability}`, `PUT v1/me/publishnote` with `{message}`, on
+  regionGtms.presenceUPS), and the bodies are tested; but changing your
+  status is seen by everyone, so it was not tried. Try `s` in the list:
+  Busy, then Reset status; a status message, then Clear.
 - **Mute, on a real chat (the user).** Mute and unmute set the `alerts`
   property as Teams web's own code does (read in its worker scripts), and
   the list shows 🔕 on the 54 chats that have it "false". But Notes cannot
@@ -507,7 +513,13 @@ to be confirmed with `inventory`):
         from 20,000 messages); Enter opens, `d` downloads, `g` goes to the
         message, `y` copies. Teams' tab also lists files the service knows
         beyond the fetched history; this one does not ask it
-  - [ ] your status and status message
+  - [x] your status and status message: yours on the list's title; a click
+        or `s` opens the menu: Available, Busy, Do not disturb, Be right
+        back, Appear away, Appear offline, Reset, and the status message
+        (set, edit, clear). The requests are Teams web's own (read in its
+        code): `forceavailability` and `publishnote` on regionGtms'
+        presenceUPS. Left out: durations and "clear after". Not pressed here:
+        everyone would see it (Open questions)
 - **Inline image previews**, measured before deciding. Try
   `ratatui-image` with each protocol it picks (sixel, kitty graphics,
   iTerm2 inline images, Unicode half-blocks) and record peak and steady

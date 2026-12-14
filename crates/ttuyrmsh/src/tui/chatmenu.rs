@@ -1,7 +1,8 @@
 //! A chat's menus, as Teams has them: the one on the list's right-click
 //! and the header's ⋯ (mark as read or unread, move to a section or out of
 //! it, mute, copy its link, hide it, show a hidden one again), and the pinned
-//! bar's ⋯ (show in chat, unpin, see all pinned).
+//! bar's ⋯ (show in chat, unpin, see all pinned); and your own status and
+//! status message, from the list's title.
 
 use super::*;
 use ttuyrmsh_core::teams::FolderAction;
@@ -16,6 +17,10 @@ enum Mode {
     Pin(String),
     /// every pinned message
     Pinned,
+    /// your status
+    Status,
+    /// your status message, being typed
+    Note(String),
 }
 
 /// The open menu: for which chat, which one, at which cell.
@@ -50,6 +55,12 @@ enum ChatAct {
     Unpin(String),
     /// every pinned message
     SeeAll,
+    /// your status (None: reset)
+    SetStatus(Option<&'static str>),
+    /// type a status message
+    NoteEdit,
+    NoteClear,
+    NoteSave,
 }
 
 struct Entry {
@@ -72,6 +83,11 @@ impl App {
     }
 
     fn chat_menu_entries(&self, conv: &str, mode: &Mode) -> Vec<Entry> {
+        match mode {
+            Mode::Status => return self.status_entries(),
+            Mode::Note(text) => return vec![entry(format!("✎ {text}▏"), "Enter", ChatAct::NoteSave)],
+            _ => {}
+        }
         let Some(c) = self.conv(conv) else { return Vec::new() };
         let here = self.section_of(conv).map(|f| f.id.clone());
         match mode {
@@ -93,7 +109,7 @@ impl App {
                     })
                     .collect();
             }
-            Mode::Chat | Mode::Sections => {}
+            Mode::Chat | Mode::Sections | Mode::Status | Mode::Note(_) => {}
         }
         if *mode == Mode::Sections {
             return self
@@ -148,6 +164,78 @@ impl App {
         self.status = "Enter goes to the message · u unpins for everyone · Esc closes".into();
     }
 
+    /// Your status menu, by the list's title.
+    pub(super) fn open_status_menu(&mut self) {
+        let x = self.list_area.right().saturating_sub(26);
+        self.chat_menu = Some(ChatMenu { conv: self.me.clone(), mode: Mode::Status, sel: 0, x, y: self.list_area.y + 1, hits: Vec::new(), area: Rect::default() });
+    }
+
+    fn status_entries(&self) -> Vec<Entry> {
+        let mine = self.presences.get(&self.me);
+        let keys = ["A", "B", "D", "R", "W", "O"];
+        let mut v: Vec<Entry> = teams::STATUSES
+            .iter()
+            .zip(keys)
+            .map(|((label, a), key)| {
+                let on = mine.is_some_and(|p| p.availability == *a);
+                entry(format!("{} {label}", if on { "✓" } else { " " }), key, ChatAct::SetStatus(Some(a)))
+            })
+            .collect();
+        v.push(entry("  Reset status", "X", ChatAct::SetStatus(None)));
+        let note = mine.and_then(|p| p.note.clone()).filter(|n| !n.trim().is_empty());
+        v.push(entry(if note.is_some() { "  Edit status message" } else { "  Set status message" }, "M", ChatAct::NoteEdit));
+        if note.is_some() {
+            v.push(entry("  Clear status message", "C", ChatAct::NoteClear));
+        }
+        v
+    }
+
+    /// Your status, here at once and then on the service; your presence
+    /// read again after.
+    fn set_my_status(&mut self, availability: Option<&'static str>) {
+        if let (Some(a), Some(p)) = (availability, self.presences.get_mut(&self.me)) {
+            p.availability = a.to_string();
+            p.activity = a.to_string();
+        }
+        self.status = match availability {
+            Some(a) => format!("status: {}", teams::STATUSES.iter().find(|s| s.1 == a).map_or(a, |s| s.0)),
+            None => "status reset".into(),
+        };
+        self.after_status_change(move |http, s| Box::pin(async move { teams::set_status(&http, s, availability, None).await }));
+    }
+
+    fn set_my_note(&mut self, note: String) {
+        if let Some(p) = self.presences.get_mut(&self.me) {
+            p.note = Some(note.clone()).filter(|n| !n.is_empty());
+        }
+        self.status = if note.is_empty() { "status message cleared".into() } else { "status message set".into() };
+        self.after_status_change(move |http, s| Box::pin(async move { teams::set_status_message(&http, s, &note, None).await }));
+    }
+
+    /// Runs a change to your presence, then reads it again.
+    fn after_status_change<F>(&mut self, change: F)
+    where
+        F: for<'a> FnOnce(Client, &'a mut Session) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>> + Send + 'static,
+    {
+        let (b, tx, me) = (self.backend.clone(), self.tx.clone(), self.me.clone());
+        tokio::spawn(async move {
+            let mut s = b.session.lock().await;
+            let res = match s.ensure_fresh(&b.http).await {
+                Ok(_) => change(b.http.clone(), &mut s).await,
+                Err(e) => Err(e),
+            };
+            if let Err(e) = res {
+                let _ = tx.send(Msg::Status(format!("could not change your status: {e:#}")));
+            }
+            drop(s);
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            let mut s = b.session.lock().await;
+            if let Ok(p) = teams::presence(&b.http, &mut s, std::slice::from_ref(&me)).await {
+                let _ = tx.send(Msg::Presences(p));
+            }
+        });
+    }
+
     /// The menu of the list's selected chat, by its row.
     pub(super) fn open_selected_chat_menu(&mut self) {
         let Some(id) = self.selected_id().filter(|id| !is_panel(id)) else { return };
@@ -167,6 +255,28 @@ impl App {
             return;
         }
         let sel = m.sel.min(items.len() - 1);
+        // typing the status message: keys are text
+        if let Mode::Note(text) = &mode {
+            let mut text = text.clone();
+            match k.code {
+                KeyCode::Enter => return self.chat_act(&conv, ChatAct::NoteSave),
+                KeyCode::Esc => {
+                    if let Some(m) = self.chat_menu.as_mut() {
+                        m.mode = Mode::Status;
+                    }
+                    return;
+                }
+                KeyCode::Backspace => {
+                    text.pop();
+                }
+                KeyCode::Char(c) => text.push(c),
+                _ => return,
+            }
+            if let Some(m) = self.chat_menu.as_mut() {
+                m.mode = Mode::Note(text);
+            }
+            return;
+        }
         if mode == Mode::Pinned && matches!(k.code, KeyCode::Char('u') | KeyCode::Delete) {
             if let ChatAct::Show(id) = &items[sel].act {
                 return self.chat_act(&conv, ChatAct::Unpin(id.clone()));
@@ -220,6 +330,18 @@ impl App {
         if act == ChatAct::SeeAll {
             return self.open_pinned_list();
         }
+        if act == ChatAct::NoteEdit {
+            let now = self.presences.get(&self.me).and_then(|p| p.note.clone()).unwrap_or_default();
+            if let Some(m) = self.chat_menu.as_mut() {
+                m.mode = Mode::Note(now);
+                m.sel = 0;
+            }
+            return;
+        }
+        let note = match self.chat_menu.as_ref().map(|m| &m.mode) {
+            Some(Mode::Note(t)) => t.trim().to_string(),
+            _ => String::new(),
+        };
         self.chat_menu = None;
         let keep = self.selected_id();
         match act {
@@ -256,7 +378,10 @@ impl App {
                 return;
             }
             ChatAct::Unpin(id) => self.set_pin(conv.to_string(), id, false),
-            ChatAct::Sections | ChatAct::SeeAll => {}
+            ChatAct::SetStatus(a) => self.set_my_status(a),
+            ChatAct::NoteSave => self.set_my_note(note),
+            ChatAct::NoteClear => self.set_my_note(String::new()),
+            ChatAct::Sections | ChatAct::SeeAll | ChatAct::NoteEdit => {}
         }
         self.select_id(keep.as_deref());
     }

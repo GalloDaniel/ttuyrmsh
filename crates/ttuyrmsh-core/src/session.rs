@@ -33,6 +33,9 @@ pub struct Session {
     /// Teams' media service, where pasted images go
     #[serde(default)]
     pub ams: Option<String>,
+    /// the presence service for your own status (regionGtms.presenceUPS)
+    #[serde(default)]
+    pub presence_ups: Option<String>,
     /// access tokens for other Teams services, by resource (memory only)
     #[serde(skip)]
     pub other_tokens: std::collections::HashMap<String, (String, i64)>,
@@ -123,6 +126,7 @@ impl Session {
             region: st.region,
             middle_tier: st.middle_tier,
             ams: st.ams,
+            presence_ups: st.presence_ups,
             me,
             display_name,
             access_expires_at: now() + tokens.expires_in as i64,
@@ -206,6 +210,7 @@ impl Session {
             self.region = st.region;
             self.middle_tier = st.middle_tier;
             self.ams = st.ams;
+            self.presence_ups = st.presence_ups;
         }
         self.save()?;
         Ok(true)

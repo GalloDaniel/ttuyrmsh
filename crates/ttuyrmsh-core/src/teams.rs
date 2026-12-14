@@ -157,6 +157,79 @@ pub struct Presence {
     pub out_of_office: bool,
 }
 
+/// What you can set your status to, as Teams offers it: (label, the
+/// service's availability). "Offline" is "Appear offline".
+pub const STATUSES: [(&str, &str); 6] = [
+    ("Available", "Available"),
+    ("Busy", "Busy"),
+    ("Do not disturb", "DoNotDisturb"),
+    ("Be right back", "BeRightBack"),
+    ("Appear away", "Away"),
+    ("Appear offline", "Offline"),
+];
+
+/// The body Teams web sends to set your status: "Offline" also says
+/// "OffWork"; `until` (RFC 3339) ends it, else it lasts until reset.
+fn status_body(availability: &str, until: Option<&str>) -> Value {
+    let mut b = json!({ "availability": availability });
+    if availability == "Offline" {
+        b["activity"] = json!("OffWork");
+    }
+    if let Some(t) = until {
+        b["desiredExpirationTime"] = json!(t);
+    }
+    b
+}
+
+/// The body that sets your status message (`message` empty clears it),
+/// with an optional end (RFC 3339).
+fn note_body(message: &str, until: Option<&str>) -> Value {
+    let mut b = json!({ "message": message });
+    if let Some(t) = until {
+        b["expiry"] = json!(t);
+    }
+    b
+}
+
+/// Your presence service (regionGtms.presenceUPS), where Teams web sets
+/// your status.
+fn ups_base(session: &Session) -> String {
+    session.presence_ups.clone().unwrap_or_else(|| "https://presence.teams.microsoft.com".to_string())
+}
+
+async fn put_presence(http: &Client, session: &mut Session, path: &str, body: Option<Value>) -> Result<()> {
+    // a session saved before it was kept: ask authz once
+    if session.presence_ups.is_none() {
+        if let Ok(st) = crate::auth::skype_token(http, &session.access_token).await {
+            session.presence_ups = st.presence_ups;
+            let _ = session.save();
+        }
+    }
+    let token = session.token_for(http, PRESENCE_RESOURCE).await?;
+    let mut req = http.put(format!("{}/{path}", ups_base(session))).bearer_auth(&token).header("x-ms-client-type", "web");
+    req = match body {
+        Some(b) => req.json(&b),
+        None => req.header("Content-Length", "0"),
+    };
+    let resp = req.send().await?;
+    let status = resp.status();
+    if !status.is_success() {
+        bail!("{path}: HTTP {status}: {}", resp.text().await.unwrap_or_default());
+    }
+    Ok(())
+}
+
+/// Sets your status (`None`: reset, back to what your activity says), as
+/// Teams web's "forceavailability" does.
+pub async fn set_status(http: &Client, session: &mut Session, availability: Option<&str>, until: Option<&str>) -> Result<()> {
+    put_presence(http, session, "v1/me/forceavailability/", availability.map(|a| status_body(a, until))).await
+}
+
+/// Sets your status message ("" clears it), as Teams web's "publishnote".
+pub async fn set_status_message(http: &Client, session: &mut Session, message: &str, until: Option<&str>) -> Result<()> {
+    put_presence(http, session, "v1/me/publishnote", Some(note_body(message, until))).await
+}
+
 /// Presence of people (by MRI).
 pub async fn presence(http: &Client, session: &mut Session, mris: &[String]) -> Result<HashMap<String, Presence>> {
     if mris.is_empty() {
@@ -217,6 +290,17 @@ async fn get(http: &Client, url: &str, token: &str) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn status_bodies_as_teams_web_sends_them() {
+        assert_eq!(status_body("Busy", None), json!({ "availability": "Busy" }));
+        assert_eq!(
+            status_body("Offline", Some("2026-12-14T18:00:00.000Z")),
+            json!({ "availability": "Offline", "activity": "OffWork", "desiredExpirationTime": "2026-12-14T18:00:00.000Z" })
+        );
+        assert_eq!(note_body("", None), json!({ "message": "" }));
+        assert_eq!(note_body("em reunião", Some("2026-12-15T00:00:00.000Z")), json!({ "message": "em reunião", "expiry": "2026-12-15T00:00:00.000Z" }));
+    }
 
     #[test]
     fn folder_actions_as_teams_web_sends_them() {

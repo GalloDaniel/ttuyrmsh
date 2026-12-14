@@ -493,6 +493,8 @@ struct App {
     shared: Option<shared::Shared>,
     /// the header's 📎 (Shared)
     shared_button: Option<Rect>,
+    /// your status on the list's title
+    status_button: Option<Rect>,
     /// the chips on screen: (x0, x1, filter)
     chat_chips: Vec<(u16, u16, chatfilter::ChatFilter)>,
     chat_area: Rect,
@@ -758,6 +760,7 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         cards: HashMap::new(),
         shared: None,
         shared_button: None,
+        status_button: None,
         chat_chips: Vec::new(),
         chat_area: Rect::default(),
         input_area: Rect::default(),
@@ -2510,6 +2513,8 @@ impl App {
             }
             KeyCode::Char('z') => self.compact = !self.compact,
             KeyCode::Char('f') if self.forwarding.is_none() => self.cycle_chat_filter(),
+            // your status and status message
+            KeyCode::Char('s') if self.forwarding.is_none() => self.open_status_menu(),
             // the chat's menu, as a right-click (and the menu keys) open it
             KeyCode::Char('m') | KeyCode::Menu if self.forwarding.is_none() => self.open_selected_chat_menu(),
             KeyCode::F(10) if k.modifiers.contains(KeyModifiers::SHIFT) && self.forwarding.is_none() => self.open_selected_chat_menu(),
@@ -3493,6 +3498,9 @@ impl App {
                 if self.shared_button.is_some_and(inside) {
                     return self.open_shared();
                 }
+                if self.status_button.is_some_and(inside) {
+                    return self.open_status_menu();
+                }
                 if let (Some(b), Some(id)) = (self.more_button.filter(|b| inside(*b)), self.open.clone()) {
                     return self.open_chat_menu(id, b.x.saturating_sub(16), b.bottom());
                 }
@@ -4080,9 +4088,18 @@ impl App {
                 ]))
             })
             .collect();
-        let block = Block::bordered()
+        // yours on the right of the title, as Teams' avatar shows it
+        let mine = self.presences.get(&self.me).map(presence_label);
+        let me_label = mine.as_ref().map(|(c, l)| (*c, format!(" ● {} ", fit(l, 14).trim_end()))).filter(|_| area.width > 30);
+        let mut block = Block::bordered()
             .title(title)
             .border_style(self.border(matches!(self.focus, Focus::List | Focus::Filter)));
+        self.status_button = None;
+        if let Some((color, label)) = &me_label {
+            block = block.title_top(Line::styled(label.clone(), Style::new().fg(*color)).right_aligned());
+            let w = width_of(label) as u16;
+            self.status_button = Some(Rect::new(area.right().saturating_sub(w + 1), area.y, w, 1));
+        }
         let framed = block.inner(area);
         f.render_widget(block, area);
         // the chips on top, as Teams' (not while picking where to forward)
@@ -4112,6 +4129,8 @@ impl App {
             .filter(|c| c.kind() == ConversationKind::OneOnOne && c.id != ttuyrmsh_core::chatsvc::NOTES_ID)
             .filter_map(|c| c.other_member(&self.me))
             .collect();
+        // and yours, for the list's title
+        self.list_people.push(self.me.clone());
         if self.list_people.iter().any(|m| !self.presence_asked.contains(m)) {
             self.load_presences(false);
         }
@@ -4813,7 +4832,7 @@ impl App {
                 _ if self.forwarding.is_some() && self.focus != Focus::Input => {
                     "FORWARD · ↑↓ pick the chat · / filter · Enter send there · Esc cancel"
                 }
-                Focus::List => "↑↓/jk move · Enter open · / filter (Ctrl+Alt+G anywhere) · Alt+↑↓ previous/next chat · f unread/chats/meetings · m chat menu (or right-click) · n new chat · o meeting/web · r reload · z compact · q quit",
+                Focus::List => "↑↓/jk move · Enter open · / filter (Ctrl+Alt+G anywhere) · Alt+↑↓ previous/next chat · f unread/chats/meetings · m chat menu (or right-click) · s your status · n new chat · o meeting/web · r reload · z compact · q quit",
                 Focus::Filter => "type to filter · Enter open · Esc clear",
                 Focus::Members => "↑↓ pick · Enter rename / add / chat with them / leave · Delete or x remove someone (twice) · Esc close",
                 Focus::Search => "type words · ↑↓ pick · Enter open the chat at that message · Ctrl+F (later) back to these results · Esc close",
