@@ -207,7 +207,10 @@ struct App {
     info_loading: HashSet<String>,
     /// presence of the other person of each 1:1 chat, by MRI
     presences: HashMap<String, Presence>,
-    presences_loading: bool,
+    /// people whose presence was asked for (answered or not)
+    presence_asked: HashSet<String>,
+    /// the people of the 1:1 chats the list shows now
+    list_people: Vec<String>,
     saved: Vec<SavedRef>,
     /// ids of saved messages
     saved_ids: HashSet<String>,
@@ -431,7 +434,8 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         info: HashMap::new(),
         info_loading: HashSet::new(),
         presences: HashMap::new(),
-        presences_loading: false,
+        presence_asked: HashSet::new(),
+        list_people: Vec::new(),
         saved: Vec::new(),
         saved_ids: HashSet::new(),
         saved_msgs: HashMap::new(),
@@ -499,24 +503,20 @@ impl App {
         });
     }
 
-    /// Presence of everyone with a 1:1 chat in the list, for the color of
-    /// its @. Asked in batches; a failed batch keeps the colors it had.
-    fn load_presences(&mut self) {
-        if self.presences_loading {
-            return;
-        }
-        let mut mris: Vec<String> = self
-            .convs
+    /// Presence of the people of the 1:1 chats the list shows, for the
+    /// color of their @: those not asked yet, or all of them (`refresh`,
+    /// every minute). A failed request keeps the colors there were.
+    fn load_presences(&mut self, refresh: bool) {
+        let mris: Vec<String> = self
+            .list_people
             .iter()
-            .filter(|c| c.kind() == ConversationKind::OneOnOne && c.id != ttuyrmsh_core::chatsvc::NOTES_ID)
-            .filter_map(|c| c.other_member(&self.me))
+            .filter(|m| refresh || !self.presence_asked.contains(*m))
+            .cloned()
             .collect();
-        mris.sort();
-        mris.dedup();
         if mris.is_empty() {
             return;
         }
-        self.presences_loading = true;
+        self.presence_asked.extend(mris.iter().cloned());
         let (b, tx) = (self.backend.clone(), self.tx.clone());
         tokio::spawn(async move {
             let mut found = HashMap::new();
@@ -1319,7 +1319,6 @@ impl App {
                 }
             }
             Msg::Presences(found) => {
-                self.presences_loading = false;
                 self.presences.extend(found);
             }
             Msg::ReloadSaved => self.load_saved(),
@@ -1348,8 +1347,8 @@ impl App {
                 // edits, deletions and reactions come as sync events: the
                 // open conversation needs no reloads
                 self.ticks += 1;
-                if self.ticks % 12 == 1 {
-                    self.load_presences();
+                if self.ticks.is_multiple_of(12) {
+                    self.load_presences(true);
                 }
                 match self.open.clone() {
                     Some(id) if id == SAVED_ID => {
@@ -2267,6 +2266,20 @@ impl App {
             )
             .highlight_style(Style::new().bg(Color::Rgb(40, 44, 52)).add_modifier(Modifier::BOLD));
         f.render_stateful_widget(list, area, &mut self.list_state);
+        // whose presence the list shows: asked for as soon as they scroll in
+        let rows = self.rows();
+        let shown = rows.iter().skip(self.list_state.offset()).take(area.height.saturating_sub(2) as usize);
+        self.list_people = shown
+            .filter_map(|r| match r {
+                ListRow::Conv(i) => Some(&self.convs[*i]),
+                _ => None,
+            })
+            .filter(|c| c.kind() == ConversationKind::OneOnOne && c.id != ttuyrmsh_core::chatsvc::NOTES_ID)
+            .filter_map(|c| c.other_member(&self.me))
+            .collect();
+        if self.list_people.iter().any(|m| !self.presence_asked.contains(m)) {
+            self.load_presences(false);
+        }
     }
 
     fn draw_chat(&mut self, f: &mut Frame, area: Rect) {

@@ -84,7 +84,8 @@ your order, collapsed or not; `Enter` or a click on a section folds it),
 with everything else under "Chats". At the top, **★ Saved** lists the
 messages you saved: `Enter` opens the chat at that message. The `@` of a
 1:1 chat takes the person's presence color: green available, red busy,
-yellow away, pink out of office, gray offline (checked every minute). In a chat,
+yellow away, pink out of office, gray offline (asked only for the chats on
+screen, when they scroll in and then every minute). In a chat,
 `s` (or the save button) saves the selected message or un-saves it.
 
 Above each conversation, a header says who or what it is: for a 1:1 chat
