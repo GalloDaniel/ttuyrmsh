@@ -13,10 +13,11 @@ sending, unread markers, desktop notifications and live updates (polling).
 
 In: 1:1 chats, group chats, meeting chats, real-time updates, unread counts,
 desktop notifications, opening meetings in the browser, reactions, replies,
-forwarding, saved messages, presence, received files and bot cards.
+forwarding, saved messages, presence, received files and bot cards,
+editing and deleting your messages, sending images.
 
-Out (on purpose, for now): channels/teams, calls inside the app, file
-uploads, editing messages. See `docs/ROADMAP.md` for what comes next.
+Out (on purpose, for now): channels/teams, calls inside the app, sending
+files other than images. See `docs/ROADMAP.md` for what comes next.
 
 ## Build
 
