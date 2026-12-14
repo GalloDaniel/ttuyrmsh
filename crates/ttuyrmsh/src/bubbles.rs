@@ -450,6 +450,47 @@ fn pad_code_blocks(rows: &mut [Row], bg: Color) {
     }
 }
 
+/// A block of a message, as Teams spaces them: a blank row goes between
+/// two of different kinds (not between paragraphs).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Block {
+    Text,
+    Bullets,
+    Numbers,
+    Quote,
+    Code,
+    Table,
+}
+
+impl Block {
+    /// A line of `to_rich`'s text; None when blank. An indented list item
+    /// belongs to the list above it: `last`.
+    fn of(raw: &str, last: Option<Block>) -> Option<Block> {
+        if raw.starts_with(html::TABLE_ROW) {
+            return Some(Block::Table);
+        }
+        let cells = parse_rich_line(raw);
+        if cells.first().is_some_and(|c| c.1 & style::PRE != 0) {
+            return Some(Block::Code);
+        }
+        let plain: String = cells.iter().map(|c| c.0).collect();
+        let text = plain.trim_start();
+        if text.is_empty() {
+            return None;
+        }
+        if plain.starts_with('>') {
+            return Some(Block::Quote);
+        }
+        let numbered = text.split_once(". ").is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+        let list = if numbered { Some(Block::Numbers) } else { text.starts_with("• ").then_some(Block::Bullets) };
+        match (list, last) {
+            (Some(_), Some(l @ (Block::Bullets | Block::Numbers))) if plain.starts_with(' ') => Some(l),
+            (Some(l), _) => Some(l),
+            _ => Some(Block::Text),
+        }
+    }
+}
+
 /// Rows for a message's HTML (no reply quote, no forwards) in a bubble of
 /// color `bg`; `people`: mention item ids and their MRIs.
 fn rich_rows(
@@ -473,9 +514,18 @@ fn rich_rows(
     // a message that is only a file has no text: no empty line above the chip
     let lines: Vec<&str> = if rich.text.trim().is_empty() { Vec::new() } else { rich.text.split('\n').collect() };
     let mut i = 0;
+    // the kind of the last block, for a blank row between different ones
+    let mut last: Option<Block> = None;
     while i < lines.len() {
         let raw = lines[i];
         i += 1;
+        let kind = Block::of(raw, last);
+        if let Some(k) = kind {
+            if last.is_some_and(|l| l != k && (l, k) != (Block::Text, Block::Text)) && rows.last().is_some_and(|r: &Row| r.width > 0) {
+                rows.push(Row::default());
+            }
+            last = Some(k);
+        }
         if raw.starts_with(html::TABLE_ROW) {
             // the whole table at once: columns need every row
             let mut table = vec![raw];
@@ -1553,6 +1603,14 @@ mod tests {
     /// Renders every message in the local cache at several widths: nothing
     /// may panic, and no line may be wider than the pane. Prints nothing.
     /// `cargo test --release -p ttuyrmsh -- --ignored renders_the_cache`
+    #[test]
+    fn blocks_spaced_as_teams() {
+        let html = "<p>intro</p><p>more</p><ul><li>a<ul><li>b</li></ul></li></ul><ol><li>one</li></ol><blockquote>q</blockquote><p>end</p>";
+        let rows = rich_rows(html, &[], 40, Style::new(), Style::new(), Color::Blue, Color::Black);
+        let text: Vec<String> = rows.iter().map(|r| r.spans.iter().map(|s| s.content.as_ref()).collect::<String>().trim().to_string()).collect();
+        assert_eq!(text, ["intro", "more", "", "• a", "• b", "", "1. one", "", "▎ q", "", "end"]);
+    }
+
     #[test]
     fn typing_dots_bounce() {
         let frames: Vec<String> = (0..7).map(|f| typing_dots(f).iter().collect()).collect();
