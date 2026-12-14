@@ -2263,6 +2263,18 @@ impl App {
             self.quit = true;
             return;
         }
+        let alt = k.modifiers.contains(KeyModifiers::ALT);
+        // Teams web's Ctrl+Alt+G: go to a chat by name, from anywhere
+        if ctrl && alt && matches!(k.code, KeyCode::Char('g' | 'G')) && self.forwarding.is_none() {
+            self.focus = Focus::Filter;
+            self.filter.clear();
+            self.list_state.select(Some(0));
+            return;
+        }
+        // Alt+↑/↓: the chat above or below in the list, from anywhere
+        if alt && matches!(k.code, KeyCode::Up | KeyCode::Down) && self.forwarding.is_none() && !matches!(self.focus, Focus::NewChat | Focus::Search | Focus::Members) {
+            return self.open_neighbour(if k.code == KeyCode::Up { -1 } else { 1 });
+        }
         if ctrl && k.code == KeyCode::Char('g') && self.focus != Focus::Members {
             return self.open_members();
         }
@@ -2309,6 +2321,31 @@ impl App {
             Focus::Search => self.key_search(k),
             Focus::Members => self.key_members(k),
         }
+    }
+
+    /// The chat (or Saved, Reminders) `delta` rows from the open one in
+    /// the list, section headers skipped; opened.
+    fn open_neighbour(&mut self, delta: isize) {
+        let rows = self.rows();
+        let open = self.open.clone();
+        let at = |r: &ListRow| match r {
+            ListRow::Conv(i) => open.as_deref() == Some(self.convs[*i].id.as_str()),
+            ListRow::Saved => open.as_deref() == Some(SAVED_ID),
+            ListRow::Reminders => open.as_deref() == Some(REMINDERS_ID),
+            ListRow::Header(_) => false,
+        };
+        let start = rows.iter().position(at).map(|p| p as isize).or(self.list_state.selected().map(|s| s as isize - delta));
+        let Some(mut i) = start else { return };
+        loop {
+            i += delta;
+            match rows.get(usize::try_from(i).unwrap_or(usize::MAX)) {
+                None => return,
+                Some(ListRow::Header(_)) => continue,
+                Some(_) => break,
+            }
+        }
+        self.list_state.select(Some(i as usize));
+        self.open_selected();
     }
 
     fn move_selection(&mut self, delta: isize) {
@@ -4483,7 +4520,7 @@ impl App {
                 _ if self.forwarding.is_some() && self.focus != Focus::Input => {
                     "FORWARD · ↑↓ pick the chat · / filter · Enter send there · Esc cancel"
                 }
-                Focus::List => "↑↓/jk move · Enter open · / filter · f unread/chats/meetings · n new chat · o meeting/web · r reload · z compact · q quit",
+                Focus::List => "↑↓/jk move · Enter open · / filter (Ctrl+Alt+G anywhere) · Alt+↑↓ previous/next chat · f unread/chats/meetings · n new chat · o meeting/web · r reload · z compact · q quit",
                 Focus::Filter => "type to filter · Enter open · Esc clear",
                 Focus::Members => "↑↓ pick · Enter rename / add / chat with them / leave · Delete or x remove someone (twice) · Esc close",
                 Focus::Search => "type words · ↑↓ pick · Enter open the chat at that message · Ctrl+F (later) back to these results · Esc close",

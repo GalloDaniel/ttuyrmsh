@@ -454,7 +454,7 @@ to be confirmed with `inventory`):
   - [x] "↓ N new" when scrolled up; a click goes to the end
   - [x] day separators (Today, Yesterday, the date)
   - [x] a click on a reply's quote goes to the quoted message (older pages load until it shows)
-  - [ ] previous / next chat and "go to chat" from anywhere
+  - [x] previous / next chat and "go to chat" from anywhere: `Alt+↑↓` (headers skipped), `Ctrl+Alt+G` as Teams web
   - [ ] who reacted (a click on a reaction chip)
   - [ ] search in this chat
   - [ ] "new messages" line, opening at the first unread
