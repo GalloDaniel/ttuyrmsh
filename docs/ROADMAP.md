@@ -436,6 +436,16 @@ to be confirmed with `inventory`):
 
 ## Experiments
 
+- **Benchmark against Teams web**, same machine, same chats: start-up
+  time to a usable chat list, time to open a chat and to scroll its
+  history, CPU idle and while messages arrive, RSS (ttuyrmsh alone vs the
+  browser's whole process tree for the Teams tab). A script drives both:
+  the TUI through a pty, Teams web through a headless Chrome on the
+  ttuyrmsh profile (DevTools), sampling `/proc` for every process.
+- **Navigation as in Teams**, in polishing rounds: compare a Teams web
+  screen with ours in the Notes chat (headless Chrome capture next to a
+  pty snapshot) and close the gaps. Done so far: the pinned bar, block
+  spacing, the chat list chips.
 - **Inline image previews**, measured before deciding. Try
   `ratatui-image` with each protocol it picks (sixel, kitty graphics,
   iTerm2 inline images, Unicode half-blocks) and record peak and steady
@@ -477,6 +487,8 @@ to be confirmed with `inventory`):
 
 ## Out for now
 
+- Activity (Teams' bell: mentions, replies and reactions to you in one
+  feed): far future, by decision of 2026-12-14.
 - Channels and teams (if ever, read-only first).
 - Calls inside the app (audio/video media, Teams call signaling): the
   biggest possible project and the heaviest in RAM. Calls are noticed
