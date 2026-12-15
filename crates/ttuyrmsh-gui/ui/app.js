@@ -490,6 +490,7 @@ document.addEventListener("keydown", (e) => {
   }
 });
 let pendingScope = null;
+$("conv-search").addEventListener("click", () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "f", ctrlKey: true })));
 
 async function runSearch(server) {
   const q = $("search").value.trim();
@@ -1038,6 +1039,7 @@ function dot(p) {
 async function drawSub(c) {
   const sub = $("conv-sub");
   sub.replaceChildren();
+  $("conv-title").title = "";
   if (!LIVE) return;
   if (c.kind === "one" && c.key.startsWith("8:")) {
     const p = (await invoke("presence", { mris: [c.key] }).catch(() => ({})))[c.key];
@@ -1045,7 +1047,10 @@ async function drawSub(c) {
     presences.set(c.key, p);
     $("conv-avatar").querySelector(".badge")?.remove();
     $("conv-avatar").appendChild(badge(p));
-    sub.append(dot(p), el("span", null, availOf(p)[0] + (p.out_of_office ? t(" · Out of office") : "") + (p.note ? ` · ${p.note.replace(/<[^>]*>/g, "")}` : "")));
+    const line = availOf(p)[0] + (p.out_of_office ? t(" · Out of office") : "") + (p.note ? ` · ${p.note.replace(/<[^>]*>/g, "")}` : "");
+    sub.append(dot(p), el("span", null, line));
+    // Teams' header shows the name only: the rest on hover
+    $("conv-title").title = line;
   }
 }
 

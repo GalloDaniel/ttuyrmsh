@@ -295,6 +295,7 @@ DICT.pt = {
   "Search chats": "Pesquisar chats",
   "Search emoji": "Pesquisar emoji",
   "Search in this chat": "Pesquisar neste chat",
+  "Search in this chat (Ctrl+F)": "Pesquisar neste chat (Ctrl+F)",
   "Searching Teams…": "Pesquisando no Teams…",
   "Searching…": "Pesquisando…",
   "See less": "Ver menos",

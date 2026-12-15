@@ -166,13 +166,22 @@ body.previews .chat .prev { display: block; }
 .empty { display: flex; align-items: center; justify-content: center; color: var(--fg3); }
 .conv:not([hidden]) { display: flex; flex-direction: column; }
 .conv-head {
-  display: flex; align-items: center; gap: 10px; height: 56px; padding: 0 16px 0 20px;
-  background: var(--card); border-bottom: 1px solid var(--line);
+  display: flex; align-items: center; gap: 0; height: 61px; flex: none; padding: 0 7px 0 20px;
+  background: var(--bg); border-bottom: 1px solid var(--line);
 }
-.conv-head h2 { margin: 0; font-size: 16px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.tabs { display: flex; gap: 4px; margin-left: 8px; align-self: stretch; }
-.tab { display: flex; align-items: center; padding: 0 8px; color: var(--fg2); cursor: pointer; }
-.tab.on { color: var(--fg); font-weight: 600; box-shadow: inset 0 -3px 0 var(--brand); }
+/* measured on Teams web: a 32 px avatar, the name 18 px bold, tabs whose
+   underline is as wide as their text */
+.conv-head #conv-avatar { width: 32px; height: 32px; margin-right: 8px; }
+.conv-head h2 { margin: 0; font-size: 18px; line-height: 26px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.conv-head .conv-sub { display: none; }
+.tabs { display: flex; gap: 0; margin-left: 10px; align-self: stretch; }
+.tab { position: relative; display: flex; align-items: center; margin: 0 2px; padding: 0 6px; font-size: 14px; color: var(--fg-icon); cursor: pointer; }
+.tab:hover { color: var(--fg); }
+.tab.on { color: var(--fg); font-weight: 600; }
+.tab.on::after { content: ""; position: absolute; left: 6px; right: 6px; bottom: 0; height: 3px; border-radius: 2px 2px 0 0; background: var(--brand); }
+.conv-head .icon-btn { color: var(--fg-icon); }
+.conv-head .icon-btn .ico { width: 20px; height: 20px; }
+.people-btn #people-n { font-size: 12px; font-weight: 700; }
 .spacer { flex: 1; }
 
 .messages { flex: 1; overflow-y: auto; padding: 16px 0 8px; overflow-anchor: none; }
