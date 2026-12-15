@@ -730,9 +730,13 @@ to be confirmed with `inventory`):
   --nocapture` reads every cached message into the rich text draft and
   back, and fails past 0.1% changed (`SHOW_HTML=1`: their masked shapes).
   Run it after touching `draft.rs`.
-- Split `tui.rs` (one large `impl App`) into chat list, conversation and
-  message box before it grows further. Started: the message box is
-  `tui/msgbox.rs`.
+- ~~Split `tui.rs` (one large `impl App`) into chat list, conversation
+  and message box~~ done: `tui.rs` keeps the state, the loop, keys,
+  mouse, the frame and the status line (5578 → 2294 lines); the methods
+  went by area to `chatlist.rs`, `conversation.rs`, `msgbox.rs` (sending,
+  drafts, "typing…", mentions), `people.rs` (the people panel, new
+  chats), `search.rs` and `saved.rs`, beside the panels that already had
+  their own file. Moved as they were, made `pub(super)`.
 - ~~Release profile in `Cargo.toml`~~ done: `lto`, `codegen-units = 1`,
   `strip` (8.9 → 5.2 MB). `panic = "abort"` left out: a panic in a
   spawned task would take the whole TUI down.

@@ -1148,3 +1148,476 @@ pub(super) struct BoxLayout {
     inline: bool,
     pub height: u16,
 }
+
+// sending, drafts, "typing…" and mentions
+impl App {
+    pub(super) fn send(&mut self) {
+        let text = self.compose.plain().trim().to_string();
+        let blank = self.compose.d.is_blank();
+        let Some(conv) = self.open.clone().filter(|c| !is_panel(c)) else { return };
+        if let Some(old) = self.editing.take() {
+            if blank {
+                self.editing = Some(old);
+                return;
+            }
+            return self.send_edit(conv, old);
+        }
+        if blank && self.attachments.is_empty() {
+            return;
+        }
+        if self.attachments.is_empty() && text.starts_with('/') && self.command(&conv, &text) {
+            return;
+        }
+        self.leave_armed = None;
+        // the message itself ends "typing…" on the other side
+        self.my_typing = None;
+        // a new group: made with this message
+        let group = match self.fresh.get_mut(&conv) {
+            Some(f) if f.creating => {
+                self.status = "the group is still being made…".into();
+                return;
+            }
+            Some(f) => {
+                f.creating = f.members.is_some();
+                f.members.clone()
+            }
+            None => None,
+        };
+        let (html, mentions) = self.draft_html();
+        // shown as image boxes until the server copy comes back
+        let echo_html = self.with_image_boxes(&html);
+        self.reply_to = None;
+        let files_stub = self.files_stub();
+        let attachments = std::mem::take(&mut self.attachments);
+        let cmid = new_client_message_id();
+        let now = chrono::Utc::now();
+        let echo = Message {
+            id: Some(now.timestamp_millis().to_string()),
+            messagetype: Some("RichText/Html".into()),
+            content: Some(echo_html),
+            from: Some(self.me.clone()),
+            imdisplayname: Some(self.display_name.clone()),
+            originalarrivaltime: Some(now.to_rfc3339()),
+            composetime: None,
+            clientmessageid: Some(cmid.clone()),
+            version: None,
+            properties: json!({ "ttuyrmsh": "pending", "files": files_stub }),
+        };
+        merge(self.history.entry(conv.clone()).or_default(), vec![echo]);
+        self.clear_input();
+
+        let (b, tx, name, me) = (self.backend.clone(), self.tx.clone(), self.display_name.clone(), self.me.clone());
+        tokio::spawn(async move {
+            let mut conv = conv;
+            let result = async {
+                let client = b.client().await?;
+                if let Some(people) = &group {
+                    let mut all = vec![me];
+                    all.extend(people.iter().cloned());
+                    let id = client.create_group(&all, None).await?;
+                    let _ = tx.send(Msg::Created(conv.clone(), id.clone()));
+                    conv = id;
+                }
+                let mut html = html;
+                let mut files = Vec::new();
+                for (p, image) in &attachments {
+                    let bytes = std::fs::read(p).with_context(|| format!("reading {}", p.display()))?;
+                    let file = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+                    if *image {
+                        let s = b.session.lock().await.clone();
+                        html.push_str(&ttuyrmsh_core::upload::image(&b.http, &s, &conv, &file, bytes).await?);
+                    } else {
+                        // the lock only for the token: the upload may take long
+                        let token = b.session.lock().await.token_for(&b.http, ttuyrmsh_core::share::GRAPH_RESOURCE).await?;
+                        files.push(ttuyrmsh_core::share::file(&b.http, &token, &file, bytes).await?);
+                    }
+                }
+                let mut props = json!({ "importance": "", "subject": "", "mentions": mentions });
+                if !files.is_empty() {
+                    props["files"] = json!(serde_json::Value::Array(files).to_string());
+                }
+                client.send_with_properties(&conv, &html, &name, &cmid, props).await.map(drop)
+            }
+            .await;
+            b.wake.notify_one();
+            let _ = tx.send(Msg::Sent { conv, cmid, result });
+        });
+    }
+
+    /// `/rename`, `/add @…`, `/remove @…`, `/leave`, `/members` in a group
+    /// chat. False: not a command, send the text as it is.
+    pub(super) fn command(&mut self, conv: &str, text: &str) -> bool {
+        let (cmd, arg) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+        let arg = arg.trim().to_string();
+        if !matches!(cmd, "/rename" | "/add" | "/remove" | "/leave" | "/members") {
+            return false;
+        }
+        let group = self.conv(conv).is_some_and(|c| c.kind() == ConversationKind::Group);
+        if !group || self.fresh.contains_key(conv) {
+            self.status = if group { "send a first message to make the group, then change it".into() } else { format!("{cmd} works in group chats") };
+            return true;
+        }
+        if cmd != "/leave" {
+            self.leave_armed = None;
+        }
+        // the people picked with @ in the command
+        let people: Vec<html::Mention> = self.compose.mentioned();
+        let conv = conv.to_string();
+        match cmd {
+            "/members" => {
+                let members = self.info.get(&conv).map(|i| i.thread.members.clone()).unwrap_or_default();
+                let mut list: Vec<String> = members.iter().map(|m| if *m == self.me { "you".to_string() } else { self.names.get(m).unwrap_or("?").to_string() }).collect();
+                list.sort();
+                self.status = format!("{} members: {}", list.len(), list.join(", "));
+            }
+            "/rename" => self.group_action(&conv, GroupAction::Rename(arg)),
+            "/add" | "/remove" if people.is_empty() => {
+                self.status = format!("{cmd}: type @ and pick the people");
+                return true;
+            }
+            "/add" => self.group_action(&conv, GroupAction::Add(people)),
+            "/remove" => self.group_action(&conv, GroupAction::Remove(people)),
+            _ => {
+                // /leave: Enter twice
+                if self.leave_armed.as_deref() != Some(conv.as_str()) {
+                    self.leave_armed = Some(conv);
+                    self.status = "Enter again to leave this group (you stop getting its messages)".into();
+                    return true;
+                }
+                self.leave_armed = None;
+                self.group_action(&conv, GroupAction::Leave);
+            }
+        }
+        self.clear_input();
+        true
+    }
+
+    /// The edited text replaces the message's (a reply keeps its quote);
+    /// shown at once, put back if the server says no.
+    pub(super) fn send_edit(&mut self, conv: String, old: Message) {
+        let original = old.content.clone().unwrap_or_default();
+        let (body, mentions) = self.compose.d.to_html();
+        let html = match html::reply_block(&original) {
+            Some(quote) => format!("{quote}{body}"),
+            None => body,
+        };
+        let Some(id) = old.id.clone() else { return };
+        // the text before this edit, for its history (the sync may never
+        // have seen it, when the edit comes right after sending)
+        if let Some(cache) = &self.backend.cache {
+            let _ = cache.keep_version(&conv, &old);
+        }
+        let mut new = old.clone();
+        new.content = Some(html.clone());
+        if let Some(p) = new.properties.as_object_mut() {
+            p.insert("edittime".into(), json!(chrono::Utc::now().timestamp_millis().to_string()));
+        }
+        merge(self.history.entry(conv.clone()).or_default(), vec![new]);
+        self.clear_input();
+        let (b, tx, name) = (self.backend.clone(), self.tx.clone(), self.display_name.clone());
+        tokio::spawn(async move {
+            let res = async { b.client().await?.edit(&conv, &id, &html, &name, &mentions).await }.await;
+            b.wake.notify_one();
+            if let Err(e) = res {
+                let _ = tx.send(Msg::ChangeFailed { conv, old: Box::new(old), error: format!("not edited: {e:#}") });
+            }
+        });
+    }
+
+    /// The HTML the message box would send now (without its images), and
+    /// its `mentions` property.
+    pub(super) fn draft_html(&self) -> (String, String) {
+        let (body, mentions) = if self.compose.d.is_blank() { (String::new(), "[]".to_string()) } else { self.compose.d.to_html() };
+        match &self.reply_to {
+            Some(m) => {
+                let name = self.sender_name(m);
+                (html::reply_with(&bubbles::key(m), m.sender_mri().unwrap_or_default(), &name, m.content.as_deref().unwrap_or(""), &body), mentions)
+            }
+            None => (body, mentions),
+        }
+    }
+
+    /// `html` plus a box for each attached image, as their bubble shows
+    /// them until the server's copy arrives.
+    pub(super) fn with_image_boxes(&self, html: &str) -> String {
+        self.attachments.iter().filter(|(_, image)| *image).fold(html.to_string(), |mut h, (p, _)| {
+            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            h.push_str(&format!(
+                r#"<p><img src="" alt="{}" itemtype="http://schema.skype.com/AMSImage"></p>"#,
+                html::escape(&name)
+            ));
+            h
+        })
+    }
+
+    /// The non-image attachments as a `files` property, for the bubble shown
+    /// before the server's copy (and the preview).
+    pub(super) fn files_stub(&self) -> String {
+        let list: Vec<serde_json::Value> = self
+            .attachments
+            .iter()
+            .filter(|(_, image)| !image)
+            .map(|(p, _)| json!({ "@type": "http://schema.skype.com/File", "fileName": p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() }))
+            .collect();
+        serde_json::Value::Array(list).to_string()
+    }
+
+    /// Alt+V: the clipboard's image, attached (saved to the private
+    /// temporary folder; PowerShell on WSL takes a moment).
+    pub(super) fn attach_clipboard(&mut self) {
+        self.status = "reading the clipboard…".into();
+        let tx = self.tx.clone();
+        tokio::task::spawn_blocking(move || {
+            let res = (|| {
+                let bytes = crate::util::clipboard_image()?;
+                let name = format!("pasted-{}.png", chrono::Local::now().format("%Y%m%d-%H%M%S"));
+                let path = ttuyrmsh_core::media::image_dir()?.join(name);
+                ttuyrmsh_core::session::write_private(&path, &bytes)?;
+                Ok(path)
+            })();
+            let _ = tx.send(Msg::Status(String::new()));
+            let _ = tx.send(Msg::Attach(res));
+        });
+    }
+
+    /// Leaving the open chat for `to`: what was being written stays with
+    /// its chat, and `to`'s comes back.
+    pub(super) fn swap_draft(&mut self, to: &str) {
+        let draft = Draft {
+            compose: std::mem::take(&mut self.compose),
+            formatting: std::mem::take(&mut self.formatting),
+            reply_to: self.reply_to.take(),
+            attachments: std::mem::take(&mut self.attachments),
+        };
+        let kept = !draft.compose.is_empty() || draft.reply_to.is_some() || !draft.attachments.is_empty();
+        if let (Some(from), true) = (self.open.clone(), kept) {
+            self.drafts.insert(from, draft);
+        }
+        self.mention_closed = None;
+        self.popup = None;
+        if let Some(d) = self.drafts.remove(to) {
+            self.compose = d.compose;
+            self.formatting = d.formatting;
+            self.reply_to = d.reply_to;
+            self.attachments = d.attachments;
+        }
+    }
+
+    pub(super) fn clear_input(&mut self) {
+        self.mention_closed = None;
+        self.compose = Composer::default();
+        self.popup = None;
+        // back to one line, as Teams after sending
+        self.formatting = false;
+        self.scroll = 0;
+    }
+
+    /// Your own "typing…" for the open chat: sent while the draft changes
+    /// (at most every `TYPING_EVERY`), cleared when the draft is emptied or
+    /// you leave the chat without sending. Not for edits, `/commands` or
+    /// chats that do not exist yet.
+    pub(super) fn signal_typing(&mut self, before: Option<Vec<char>>) {
+        let here = self
+            .open
+            .clone()
+            .filter(|c| !is_panel(c) && !self.fresh.contains_key(c) && self.editing.is_none() && !self.talkback.on);
+        let draft = self.compose.text().iter().find(|c| !c.is_whitespace()).is_some_and(|&c| c != '/');
+        let changed = before.is_some_and(|b| b != self.compose.text());
+        if let Some((conv, at)) = self.my_typing.clone() {
+            let stale = at.elapsed() >= TYPING_FOR;
+            if stale || here.as_deref() != Some(conv.as_str()) || !draft {
+                self.my_typing = None;
+                if !stale {
+                    self.send_typing(conv, false);
+                }
+            }
+        }
+        let (Some(conv), true, true) = (here, draft, changed) else { return };
+        if self.my_typing.as_ref().is_some_and(|(_, at)| at.elapsed() < TYPING_EVERY) {
+            return;
+        }
+        self.my_typing = Some((conv.clone(), std::time::Instant::now()));
+        self.send_typing(conv, true);
+    }
+
+    pub(super) fn send_typing(&self, conv: String, still: bool) {
+        let (b, name) = (self.backend.clone(), self.display_name.clone());
+        tokio::spawn(async move {
+            if let Ok(client) = b.client().await {
+                let _ = client.typing(&conv, &name, still).await;
+            }
+        });
+    }
+
+    /// The @ being typed before the cursor: (its index, what follows it).
+    /// Up to three words, so full names can be typed.
+    pub(super) fn mention_query(&self) -> Option<(usize, String)> {
+        let t = self.compose.text();
+        let cursor = self.compose.cursor;
+        let mut i = cursor;
+        let mut spaces = 0;
+        while i > 0 {
+            let c = t[i - 1];
+            if self.compose.d.marks[i - 1].mention > 0 {
+                return None;
+            }
+            if c == '@' {
+                let at = i - 1;
+                let starts_word = at == 0 || t[at - 1].is_whitespace() || "([".contains(t[at - 1]);
+                let q: String = t[i..cursor].iter().collect();
+                return (starts_word && !q.is_empty() && !q.starts_with(' ') && self.mention_closed != Some(at)).then_some((at, q));
+            }
+            if c == '\n' || c == '`' || c == ttuyrmsh_core::draft::CELL {
+                return None;
+            }
+            if c == ' ' {
+                spaces += 1;
+                if spaces > 2 {
+                    return None;
+                }
+            }
+            i -= 1;
+        }
+        None
+    }
+
+    /// People for the @ being typed: this chat's members first, then
+    /// everyone else whose name is known; every typed word starts a word
+    /// of the name (accents and case ignored).
+    pub(super) fn mention_matches(&self) -> Vec<html::Mention> {
+        let Some((_, q)) = self.mention_query() else { return Vec::new() };
+        // @#tag: the tagged people in this chat, at once
+        if let Some(tag) = q.strip_prefix('#') {
+            return self.tag_mentions(&fold(tag));
+        }
+        let words: Vec<String> = fold(&q).split_whitespace().map(str::to_string).collect();
+        let fits = |name: &str| {
+            let name_words: Vec<String> = fold(name).split_whitespace().map(str::to_string).collect();
+            words.iter().all(|w| name_words.iter().any(|n| n.starts_with(w.as_str())))
+        };
+        let open = self.open.as_deref().unwrap_or("");
+        let mut members: Vec<String> = self.info.get(open).map(|i| i.thread.members.clone()).unwrap_or_default();
+        members.extend(self.conv(open).and_then(|c| c.other_member(&self.me)));
+        // who is outside the chat (a contact card) is known only once its
+        // members are; your notes have no one else
+        let known = open == ttuyrmsh_core::chatsvc::NOTES_ID || !members.is_empty();
+        let mut out: Vec<html::Mention> = Vec::new();
+        // a nickname finds them too; the mention carries their own name
+        let mut add = |mri: &str, name: &str| {
+            let nick = self.names.nick(mri);
+            if mri != self.me && !name.is_empty() && (fits(name) || nick.is_some_and(&fits)) && !out.iter().any(|m| m.mri == mri) {
+                let contact = known && !members.iter().any(|m| m == mri);
+                out.push(html::Mention { name: name.to_string(), mri: mri.to_string(), contact });
+            }
+        };
+        for m in &members {
+            if let Some(n) = self.names.real(m) {
+                add(m, n);
+            }
+        }
+        let mut others: Vec<(&str, &str)> = self.names.iter().filter(|(m, _)| m.starts_with("8:orgid:")).collect();
+        others.sort_by_key(|(_, n)| fold(n));
+        for (m, n) in others {
+            add(m, n);
+        }
+        // then the organization, best match first: the answer for this
+        // query, else for the longest one before it while it comes
+        let fq = fold(q.trim());
+        let found = self
+            .people_found
+            .iter()
+            .filter(|(k, _)| fq.starts_with(k.as_str()))
+            .max_by_key(|(k, _)| k.len())
+            .map(|(_, v)| v);
+        for (m, n) in found.into_iter().flatten() {
+            add(m, n);
+        }
+        out.truncate(6);
+        out
+    }
+
+    /// Asks the organization for the @ being typed (2+ letters), one
+    /// question at a time; answers are kept per query.
+    pub(super) fn search_people(&mut self) {
+        let q = match (&self.new_chat, &self.members) {
+            (Some(n), _) if self.focus == Focus::NewChat => n.query.clone(),
+            (_, Some(Members { mode: MembersMode::Add(q, _), .. })) if self.focus == Focus::Members => q.clone(),
+            _ => match self.mention_query() {
+                Some((_, q)) if !q.starts_with('#') => q,
+                _ => return,
+            },
+        };
+        let fq = fold(q.trim());
+        if fq.chars().count() < 2 || self.people_found.contains_key(&fq) || self.people_asking.is_some() {
+            return;
+        }
+        self.people_asking = Some(fq.clone());
+        let (b, tx) = (self.backend.clone(), self.tx.clone());
+        let query = q.trim().to_string();
+        tokio::spawn(async move {
+            let res = async {
+                let s = b.session.lock().await.clone();
+                let found = ttuyrmsh_core::profiles::search(&b.http, &s, &query).await?;
+                Ok(found.into_iter().filter_map(|p| Some((p.mri, p.display_name?))).collect())
+            }
+            .await;
+            let _ = tx.send(Msg::People(fq, res));
+        });
+    }
+
+    /// Enter on a suggestion: "@Name " in place of what was typed.
+    pub(super) fn pick_mention(&mut self) {
+        let found = self.mention_matches();
+        let (Some((at, _)), false) = (self.mention_query(), found.is_empty()) else { return };
+        let p = found[self.mention_sel % found.len()].clone();
+        self.mention_sel = 0;
+        if let Some(tag) = p.mri.strip_prefix('#') {
+            let people = self.tagged_here(tag);
+            let mut at = at;
+            for (mri, name) in people {
+                self.compose.put_mention(at, html::Mention { name, mri, contact: false });
+                at = self.compose.cursor;
+            }
+            return;
+        }
+        self.compose.put_mention(at, p);
+    }
+
+    /// Ctrl+C / Ctrl+X on a selection in the message box.
+    pub(super) fn copy_selection(&mut self, cut: bool) {
+        let Some((a, b)) = self.compose.selection() else { return };
+        let text: String = self.compose.text()[a..b].iter().map(|&c| if c == ttuyrmsh_core::draft::CELL { '\t' } else { c }).collect();
+        self.status = match copy_to_clipboard(&text) {
+            Ok(_) if cut => format!("cut {} characters", b - a),
+            Ok(_) => format!("copied {} characters", b - a),
+            Err(e) => format!("copy failed: {e:#}"),
+        };
+        if cut {
+            self.compose.checkpoint(composer::Edit::None);
+            self.compose.take_selection();
+        }
+    }
+
+    /// The people for the @ being typed, in a row above the message box.
+    pub(super) fn draw_suggestions(&mut self, f: &mut Frame, area: Rect) {
+        if area.height == 0 {
+            return;
+        }
+        let found = self.mention_matches();
+        if !found.is_empty() {
+            let sel = self.mention_sel % found.len();
+            let mut spans = vec![Span::styled(" @ ", Style::new().fg(Color::Rgb(250, 180, 80)).add_modifier(Modifier::BOLD))];
+            for (i, p) in found.iter().enumerate() {
+                let st = if i == sel {
+                    Style::new().bg(Color::Rgb(70, 80, 120)).fg(Color::White).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::new().bg(Color::Rgb(36, 40, 48)).fg(Color::Rgb(190, 195, 210))
+                };
+                let card = if p.contact { "🪪 " } else { "" };
+                spans.push(Span::styled(format!(" {card}{} ", p.name), st));
+                spans.push(Span::raw(" "));
+            }
+            f.render_widget(Paragraph::new(Line::from(spans)), area);
+        }
+    }
+}
