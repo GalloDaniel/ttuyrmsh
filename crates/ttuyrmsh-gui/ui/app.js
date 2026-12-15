@@ -1250,6 +1250,7 @@ async function loadMe() {
   $("me").hidden = false;
   $("me-avatar").replaceWith(Object.assign(avatar(window.__TTUYRMSH_MYNAME__ || t("Me"), "one"), { id: "me-avatar" }));
   myPresence = (await invoke("presence", { mris: [me] }).catch(() => ({})))[me] || null;
+  sendNotifyPrefs();
   const d = $("me-dot");
   d.style.background = availOf(myPresence)[1];
   $("me").title = availOf(myPresence)[0] + (myPresence && myPresence.note ? " · " + myPresence.note.replace(/<[^>]*>/g, "") : "") + " — " + t("change your status");
@@ -2520,21 +2521,3 @@ $("join").addEventListener("click", () => {
     await sendNow();
   }
 })();
-
-// ---- settings: theme and language ---------------------------------------------
-$("settings").addEventListener("click", (e) => {
-  const tick = (on) => (on ? "✓ " : "   ");
-  showMenu([
-    ...THEMES.map((th) => ({ label: tick(THEME === th) + t({ system: "Theme: the system's", light: "Theme: light", dark: "Theme: dark" }[th]), act: () => {
-      THEME = th;
-      localStorage.setItem("theme", th);
-      applyTheme();
-    } })),
-    "-",
-    ...Object.entries(LANGS).map(([k, name]) => ({ label: tick(LANG === k) + name, act: () => {
-      if (k === LANG) return;
-      localStorage.setItem("lang", k);
-      location.reload();
-    } })),
-  ], e.currentTarget);
-});

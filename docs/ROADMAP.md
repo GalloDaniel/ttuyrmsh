@@ -684,6 +684,9 @@ there when the other needs it. Checked items are done in the GUI.
       answer (with a message), its people and their answers, its chat,
       Outlook, delete; a new Teams meeting with invitations
 - [x] English, Portuguese and Spanish; light, dark or the system's theme
+- [x] Settings, as Teams': language, the calendar pane, theme, chat density,
+      zoom (Ctrl+= / Ctrl+-), notifications (all, @mentions, off; preview;
+      meeting reminders; quiet on Do not disturb), shortcuts, about
 - [x] Keys: Alt+↑↓ the previous or next chat, Ctrl+Alt+G a chat by name,
       Ctrl+E / Ctrl+F search, Ctrl+N a new chat
 - [x] Calls: the call log; a click opens the chat

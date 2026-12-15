@@ -176,6 +176,12 @@ SCENES = {
     "reminders": """
 (async () => { closeMention(); showPanel("reminders"); await new Promise((r) => setTimeout(r, 150)); return true; })()
 """,
+    "settings": """
+(async () => { closeMention(); openSettings("look"); return true; })()
+""",
+    "notify": """
+(async () => { closeMention(); openSettings("notify"); return true; })()
+""",
     "top": """
 (async () => { closeMention(); $("msgs").parentElement.scrollTop = 0; return true; })()
 """,

@@ -371,6 +371,12 @@ fn ready(what: String, at: Option<f64>) {
     mark(&what, at);
 }
 
+/// For Settings > About.
+#[tauri::command]
+fn about() -> serde_json::Value {
+    serde_json::json!({ "version": env!("CARGO_PKG_VERSION") })
+}
+
 /// Opens a link from a message in the system browser (only web and mail).
 #[tauri::command]
 fn open_url(url: String) -> Result<(), String> {
@@ -488,6 +494,8 @@ fn main() {
             people::set_note,
             people::statuses,
             alerts::viewing,
+            alerts::notify_prefs,
+            about,
             claude::privates,
             claude::remove_private,
             claude::summarize,
@@ -589,7 +597,7 @@ mod i18n {
     fn every_text_has_its_translations() {
         let ui = concat!(env!("CARGO_MANIFEST_DIR"), "/ui/");
         let read = |f: &str| std::fs::read_to_string(format!("{ui}{f}")).unwrap();
-        let texts: Vec<String> = ["app.js", "agenda.js"].iter().flat_map(|f| keys(&read(f))).collect();
+        let texts: Vec<String> = ["app.js", "agenda.js", "settings.js"].iter().flat_map(|f| keys(&read(f))).collect();
         assert!(texts.len() > 250, "{}", texts.len());
         for lang in ["pt", "es"] {
             let dict = read(&format!("i18n-{lang}.js"));

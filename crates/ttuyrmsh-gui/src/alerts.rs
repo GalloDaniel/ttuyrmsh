@@ -29,6 +29,26 @@ fn on() -> bool {
     std::env::var_os("TTUYRMSH_GUI_NO_NOTIFY").is_none()
 }
 
+/// What the settings say (the page sends them at start and on change).
+pub struct Prefs {
+    /// "all", "mentions" (and calls in a 1:1) or "off"
+    chats: String,
+    meetings: bool,
+    /// the message's text in the notification
+    preview: bool,
+    /// your status is Do not disturb (or presenting): nothing but @ you
+    dnd: bool,
+}
+
+pub static PREFS: Mutex<Prefs> = Mutex::new(Prefs { chats: String::new(), meetings: true, preview: true, dnd: false });
+
+#[tauri::command]
+pub fn notify_prefs(chats: String, meetings: bool, preview: bool, dnd: bool) {
+    if let Ok(mut p) = PREFS.lock() {
+        *p = Prefs { chats, meetings, preview, dnd };
+    }
+}
+
 /// The page tells what it shows (on opening a chat, on focus and blur).
 #[tauri::command]
 pub fn viewing(conv: Option<String>, focused: bool) {
@@ -45,7 +65,12 @@ pub fn message(app: &App, c: &Conversation, m: &Message) {
     let looking = VIEWING.lock().is_ok_and(|v| v.focused && v.conv.as_deref() == Some(c.id.as_str()));
     let Ok(names) = app.names.read() else { return };
     if let Some((title, who, text)) = news(&app.me, &names, c, m, looking, crate::started_ms()) {
-        desktop_notify(&title, &who, &text);
+        let Ok(p) = PREFS.lock() else { return };
+        let at_me = title.starts_with("@ ") || title.starts_with("📞");
+        if p.chats == "off" || ((p.chats == "mentions" || p.dnd) && !at_me) {
+            return;
+        }
+        desktop_notify(&title, &who, if p.preview { &text } else { "…" });
     }
 }
 
@@ -104,7 +129,7 @@ pub async fn meetings(h: AppHandle) {
         let now = Utc::now();
         for e in &events {
             let Some(min) = e.reminder else { continue };
-            if !e.counts() || e.all_day || now < e.start - chrono::Duration::minutes(min) || now >= e.start || !reminded.insert(e.id.clone()) {
+            if !PREFS.lock().is_ok_and(|p| p.meetings && !p.dnd) || !e.counts() || e.all_day || now < e.start - chrono::Duration::minutes(min) || now >= e.start || !reminded.insert(e.id.clone()) {
                 continue;
             }
             let left = (e.start - now).num_minutes().max(0) + 1;
