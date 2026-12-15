@@ -78,7 +78,56 @@ pub fn write_private(path: &PathBuf, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// One process at a time renews the login: an exclusive lock on
+/// `session.lock` next to `session.json`, held while asking and saving
+/// (dropped with the file).
+async fn refresh_lock() -> Result<fs::File> {
+    let path = session_path()?.with_file_name("session.lock");
+    tokio::task::spawn_blocking(move || -> Result<fs::File> {
+        let f = fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).with_context(|| format!("opening {}", path.display()))?;
+        f.lock().with_context(|| format!("locking {}", path.display()))?;
+        Ok(f)
+    })
+    .await?
+}
+
 impl Session {
+    /// What another process saved, when it is newer than ours (it renewed
+    /// the login meanwhile): its tokens replace ours. True when they did.
+    fn adopt_newer(&mut self) -> bool {
+        match Session::load() {
+            Ok(disk) => self.adopt(disk),
+            Err(_) => false,
+        }
+    }
+
+    fn adopt(&mut self, disk: Session) -> bool {
+        if disk.me != self.me {
+            return false;
+        }
+        let mut changed = false;
+        if disk.refresh_token != self.refresh_token {
+            self.refresh_token = disk.refresh_token;
+            changed = true;
+        }
+        if disk.access_expires_at > self.access_expires_at {
+            self.access_token = disk.access_token;
+            self.access_expires_at = disk.access_expires_at;
+            changed = true;
+        }
+        if disk.skype_expires_at > self.skype_expires_at {
+            self.skype_token = disk.skype_token;
+            self.skype_expires_at = disk.skype_expires_at;
+            self.chat_service = disk.chat_service;
+            self.region = disk.region;
+            self.middle_tier = disk.middle_tier;
+            self.ams = disk.ams;
+            self.presence_ups = disk.presence_ups;
+            changed = true;
+        }
+        changed
+    }
+
     pub fn load() -> Result<Self> {
         let path = session_path()?;
         let data = fs::read(&path)
@@ -161,6 +210,9 @@ impl Session {
                 return Ok(token.clone());
             }
         }
+        // the refresh token may have rotated in another process
+        let _lock = refresh_lock().await?;
+        self.adopt_newer();
         let tokens = auth::refresh(http, &self.tenant, &self.refresh_token, resource)
             .await
             .with_context(|| format!("token for {resource}"))?;
@@ -189,11 +241,17 @@ impl Session {
     /// Renews the AAD access token and/or the skypetoken when close to expiry
     /// (the refresh token rotates along the way). Saves when anything changed.
     pub async fn ensure_fresh(&mut self, http: &reqwest::Client) -> Result<bool> {
-        let skype_stale = self.skype_expires_at - now() < 300 || self.middle_tier.is_none();
-        let access_stale = self.access_expires_at - now() < 120;
-        if !skype_stale && !access_stale {
+        let stale = |s: &Session| (s.skype_expires_at - now() < 300 || s.middle_tier.is_none(), s.access_expires_at - now() < 120);
+        if stale(self) == (false, false) {
             return Ok(false);
         }
+        // one process renews at a time; another (a TUI, an `ttuyrmsh mcp`)
+        // may just have done it
+        let _lock = refresh_lock().await?;
+        if self.adopt_newer() && stale(self) == (false, false) {
+            return Ok(true);
+        }
+        let (skype_stale, _) = stale(self);
         let tokens = auth::refresh(http, &self.tenant, &self.refresh_token, auth::SKYPE_RESOURCE)
             .await
             .context("refreshing login (try `ttuyrmsh login` again)")?;
@@ -214,5 +272,34 @@ impl Session {
         }
         self.save()?;
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session(rt: &str, access_at: i64, skype_at: i64) -> Session {
+        serde_json::from_value(serde_json::json!({
+            "tenant": "t", "refresh_token": rt, "skype_token": format!("s{skype_at}"), "skype_expires_at": skype_at,
+            "chat_service": "https://chat", "region": "amer", "me": "8:orgid:me",
+            "access_token": format!("a{access_at}"), "access_expires_at": access_at,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn another_process_renewal_is_taken() {
+        let mut mine = session("rt1", 100, 100);
+        // the other process renewed both, and the refresh token rotated
+        assert!(mine.adopt(session("rt2", 200, 300)));
+        assert_eq!((mine.refresh_token.as_str(), mine.access_token.as_str(), mine.skype_token.as_str()), ("rt2", "a200", "s300"));
+        // an older file changes nothing but the refresh token's latest
+        assert!(!mine.adopt(session("rt2", 150, 150)));
+        assert_eq!(mine.access_token, "a200");
+        // someone else's session is never taken
+        let mut other = session("rt9", 900, 900);
+        other.me = "8:orgid:other".into();
+        assert!(!mine.adopt(other));
     }
 }

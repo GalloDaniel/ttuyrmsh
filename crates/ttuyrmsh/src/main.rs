@@ -20,6 +20,7 @@ mod bubbles;
 mod composer;
 mod diff;
 mod inventory;
+mod mcp;
 mod picker;
 mod tui;
 mod util;
@@ -108,6 +109,9 @@ enum Cmd {
     },
     /// Count the people of your recent 1:1 chats by presence (no names)
     Presence,
+    /// An MCP server over stdio, for Claude Code and other agents
+    /// (`claude mcp add ttuyrmsh -- ttuyrmsh mcp`)
+    Mcp,
     /// Your calendar from now on: what is next, with join links
     Agenda {
         /// How many days ahead
@@ -184,6 +188,7 @@ async fn main() -> Result<()> {
         Cmd::Backfill => backfill(&http).await,
         Cmd::Presence => presence(&http).await,
         Cmd::Agenda { days, json } => agenda(&http, days, json).await,
+        Cmd::Mcp => mcp::run(http).await,
         Cmd::Search { limit, server, words } => search(&http, &words.join(" "), limit, server).await,
         Cmd::Inventory { chats, limit, json } => inventory::run(&http, chats, limit, json).await,
     }

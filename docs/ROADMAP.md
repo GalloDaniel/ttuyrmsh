@@ -499,6 +499,21 @@ to be confirmed with `inventory`):
       small, share the SQLite cache (WAL: many readers, one writer), and
       lock `session.json` so two processes never refresh the token at
       once.
+    - Done (`mcp.rs`, no new dependency: JSON-RPC 2.0 a line on stdio,
+      `initialize`, `ping`, `tools/list`, `tools/call`; a tool's failure
+      is its answer with `isError`). Tools: `list_chats`, `read_chat`
+      (oldest first, Markdown, ids, replies, file names), `search_messages`
+      (cache, or `server: true` for Teams' own search), `send_message`
+      (Markdown, `reply_to` quotes as Teams does), `react` (a Teams name
+      or any emoji, `remove`), `download_file` (to Downloads, answers the
+      path), `agenda` (join links and chat ids), `whoami`. A chat is its
+      id, "me" (Notes) or part of its title (accents ignored; several
+      matches are listed back). The login: `session.lock` is held while
+      one process renews, and the other processes take what it saved
+      instead of renewing again. 17 MB RSS after listing, searching and
+      reading. Checked through stdio against the real account, writes in
+      Notes only (sent, replied, reacted, deleted). Drafts wait for step
+      11.
 11. **AI help**, through Claude Code in non-interactive mode (`claude -p`):
     the user's own login, no API key, and the process only lives while it
     answers.
