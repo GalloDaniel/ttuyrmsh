@@ -457,6 +457,8 @@ pub struct Meeting {
 pub struct ThreadInfo {
     /// member MRIs (people only)
     pub members: Vec<String>,
+    /// each member's role ("Admin", "User", …), as the thread has it
+    pub roles: std::collections::HashMap<String, String>,
     pub topic: Option<String>,
     pub meeting: Option<Meeting>,
     /// ids of the pinned messages, most recently pinned first
@@ -735,13 +737,11 @@ impl ChatClient {
         let v = self
             .get_json(&format!("/v1/threads/{}?view=msnp24Equivalent", encode(conv_id)))
             .await?;
-        let members = v["members"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|m| m["id"].as_str())
-            .filter(|id| id.starts_with("8:"))
-            .map(str::to_string)
+        let people: Vec<&Value> = v["members"].as_array().into_iter().flatten().filter(|m| m["id"].as_str().is_some_and(|id| id.starts_with("8:"))).collect();
+        let members = people.iter().filter_map(|m| m["id"].as_str()).map(str::to_string).collect();
+        let roles = people
+            .iter()
+            .filter_map(|m| Some((m["id"].as_str()?.to_string(), m["role"].as_str().filter(|r| !r.is_empty())?.to_string())))
             .collect();
         let meeting = v["properties"]["meeting"]
             .as_str()
@@ -768,6 +768,7 @@ impl ChatClient {
             .collect();
         Ok(ThreadInfo {
             members,
+            roles,
             topic: v["properties"]["topic"].as_str().filter(|t| !t.is_empty()).map(str::to_string),
             meeting,
             pinned,

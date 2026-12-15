@@ -2982,6 +2982,7 @@ impl App {
         let inner = block.inner(area);
         f.render_widget(block, area);
         let width = inner.width as usize;
+        let role_of = |m: &str| self.info.get(&st.conv).and_then(|i| member_role(&i.thread, m));
         let sel_style = Style::new().bg(Color::Rgb(70, 80, 120)).fg(Color::White);
         let action = Style::new().fg(Color::Rgb(150, 190, 230));
         let mut lines: Vec<Line> = Vec::new();
@@ -3002,7 +3003,9 @@ impl App {
                     let dot = if me { Color::Rgb(90, 190, 90) } else { self.presences.get(m).and_then(presence_color).unwrap_or(Color::DarkGray) };
                     let tail = if armed { "  Delete again: remove" } else if on && !me { "  Enter chat · Del remove" } else { "" };
                     let base = if on { sel_style } else { Style::new() };
+                    let role = role_of(m).map(|r| format!(" · {r}")).unwrap_or_default();
                     let room = width.saturating_sub(3 + width_of(tail));
+                    let name = format!("{}{}", fit(&name, room.saturating_sub(width_of(&role))).trim_end(), role);
                     Line::from(vec![
                         Span::styled(" ● ", base.fg(dot)),
                         Span::styled(fit(&name, room), base),
@@ -5019,6 +5022,21 @@ fn mentions_of(m: &Message) -> Vec<html::Mention> {
 
 /// Teams' presence colors; out of office is pink whatever else it says.
 /// `None`: offline or unknown.
+/// A member's role, when it tells them apart: a meeting's organizer, or
+/// the thread's role when not everyone has the same (Teams makes everyone
+/// in a group chat Admin, so that alone says nothing).
+fn member_role(t: &ThreadInfo, mri: &str) -> Option<String> {
+    if t.meeting.as_ref().and_then(|m| m.organizer.as_deref()) == Some(mri) {
+        return Some("organizer".into());
+    }
+    let mut roles = t.members.iter().filter_map(|m| t.roles.get(m));
+    let first = roles.next()?;
+    if roles.all(|r| r == first) {
+        return None;
+    }
+    t.roles.get(mri).map(|r| r.to_lowercase())
+}
+
 fn presence_color(p: &Presence) -> Option<Color> {
     if p.out_of_office {
         return Some(Color::Rgb(220, 110, 200));
@@ -5235,6 +5253,17 @@ mod tests {
         assert_eq!(seen_by(&h(&[(me, 100), ("8:orgid:ana", 99)]), me, 100), None);
         assert_eq!(seen_by(&h(&[("8:orgid:ana", 150), ("8:orgid:bia", 50), ("8:orgid:caio", 100)]), me, 100), Some("Seen by 2 of 3".into()));
         assert_eq!(seen_by(&[], me, 100), None);
+    }
+
+    #[test]
+    fn roles_only_when_they_tell_apart() {
+        let mut t = ThreadInfo { members: vec!["8:a".into(), "8:b".into()], ..Default::default() };
+        t.roles = [("8:a".to_string(), "Admin".to_string()), ("8:b".to_string(), "Admin".to_string())].into();
+        assert_eq!(member_role(&t, "8:a"), None);
+        t.roles.insert("8:b".into(), "User".into());
+        assert_eq!((member_role(&t, "8:a").as_deref(), member_role(&t, "8:b").as_deref()), (Some("admin"), Some("user")));
+        t.meeting = Some(ttuyrmsh_core::chatsvc::Meeting { organizer: Some("8:b".into()), ..Default::default() });
+        assert_eq!(member_role(&t, "8:b").as_deref(), Some("organizer"));
     }
 
     #[test]

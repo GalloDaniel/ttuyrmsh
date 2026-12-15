@@ -379,7 +379,12 @@ to be confirmed with `inventory`):
    commands in the message box: `/rename`, `/add @…`, `/remove @…`,
    `/members`, `/leave` (Enter twice), and a people panel like Teams'
    (`Ctrl+G` or the header button): presence, rename, add with search,
-   remove, leave, Enter on someone opens the 1:1. Not yet: roles.
+   remove, leave, Enter on someone opens the 1:1. Roles: done as far as
+   they tell people apart. The thread has each member's role, but Teams
+   makes everyone Admin (all 25 recent groups and meetings), so the panel
+   shows "· organizer" on a meeting's organizer, and the thread's role
+   only in a chat where not everyone has the same. Changing someone's
+   role: not done (it touches other people).
 8. **Search**: local first with SQLite FTS5 over the cache filled by the
    backfill (instant, no network, no new token), server search for what
    was never downloaded. Local done: a contentless FTS5 table (`search`, the
