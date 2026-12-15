@@ -45,6 +45,15 @@ screen lives in memory.
   and the deleted content can be opened from there.
 - **Stay on the internal chat service** (chatsvc), not Microsoft Graph, and
   stay focused on chats.
+- **A GUI next to the TUI, over the same core** (the user, 2026-12-15).
+  `crates/ttuyrmsh-gui`: a Teams-like window in the system webview
+  (Tauri; WebKitGTK on Linux), plain HTML/CSS/JS, Phosphor icons. It costs
+  ~5x the TUI's memory (213 MB against 43; WebKitGTK's floor is ~200) and
+  still ~5x less than Teams (bench/README.md), and it opens the project to
+  people who will not live in a terminal: a Teams lite. The core carries
+  the hard part, so features land there first and each front-end draws
+  them. Same rules in the GUI: the page holds a window of messages, the
+  rest stays on disk; message HTML is sanitized in Rust.
 
 ## Open questions
 
