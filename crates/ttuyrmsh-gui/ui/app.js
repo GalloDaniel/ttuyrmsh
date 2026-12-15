@@ -1701,6 +1701,16 @@ function drawMessage(m, first) {
 }
 
 // what shows over a bubble on hover: quick reactions and the ⋯ menu
+// a bubble narrower than its bar: the bar starts at the bubble's left
+// rather than reaching past the avatar
+document.getElementById("msgs").addEventListener("mouseover", (e) => {
+  const b = e.target.closest?.(".bubble");
+  if (b && !b.dataset.w) {
+    b.dataset.w = "1";
+    b.classList.toggle("narrow", !b.closest(".mine") && b.offsetWidth < 250);
+  }
+});
+
 function actions(m) {
   const bar = el("div", "actions");
   for (const [key, emoji] of QUICK.slice(0, 4)) {
@@ -1715,10 +1725,11 @@ function actions(m) {
   all.addEventListener("click", (e) => emojiPicker(e.currentTarget, (key) => toggleReaction(m, key)));
   bar.appendChild(all);
   bar.appendChild(el("span", "sep"));
+  // as Teams': yours offer Edit here, others' a quoted reply
   const quote = el("button", "qr");
-  quote.title = t("Reply with quote");
-  quote.appendChild(icon("quotes"));
-  quote.addEventListener("click", () => setContext("reply", m));
+  quote.title = m.mine ? t("Edit") : t("Reply with quote");
+  quote.appendChild(icon(m.mine ? "pencil-simple" : "quotes"));
+  quote.addEventListener("click", () => setContext(m.mine ? "edit" : "reply", m));
   bar.appendChild(quote);
   const more = el("button", "qr more");
   more.title = t("More options");
@@ -1760,39 +1771,56 @@ async function toggleReaction(m, key) {
 const msgLink = (conv, id) =>
   `https://teams.microsoft.com/l/message/${conv}/${id}?context=%7B%22contextType%22%3A%22chat%22%7D`;
 
+// Teams' order, icons and keys (Q, F, S, Del, P, U); what Teams has and we
+// don't (Outlook, translation, report) is left out
 function messageMenu(m, anchor) {
   const id = String(m.id), conv = current.id;
   const saved = savedIds.has(id), pinned = info.pinned.has(id);
   const items = [
-    { label: t("Reply"), act: () => setContext("reply", m) },
-    m.mine && { label: t("Edit"), act: () => setContext("edit", m) },
-    { label: t("Forward"), act: () => forwardDialog(m) },
-    "-",
-    { label: t("Copy text"), act: () => copy(textOf(m)) },
-    { label: t("Copy link"), act: () => copy(msgLink(conv, id)) },
-    "-",
-    { label: saved ? t("Remove from saved") : t("Save this message"), act: () => act(saved ? t("Removed from saved") : t("Saved 🔖"), "save", { conv, id, save: !saved }, () => {
+    m.mine && { icon: "quotes", label: t("Reply with quote"), hint: "Q", act: () => setContext("reply", m) },
+    { icon: "arrow-bend-up-right", label: t("Forward"), hint: "F", act: () => forwardDialog(m) },
+    { icon: "link-simple", label: t("Copy link"), act: () => copy(msgLink(conv, id)) },
+    { icon: saved ? "bookmark-simple-fill" : "bookmark-simple", label: saved ? t("Remove from saved") : t("Save this message"), hint: "S", act: () => act(saved ? t("Removed from saved") : t("Saved 🔖"), "save", { conv, id, save: !saved }, () => {
       saved ? savedIds.delete(id) : savedIds.add(id);
       redrawMsg(m);
     }) },
-    { label: pinned ? t("Unpin") : t("Pin for everyone"), act: () => act(pinned ? t("Unpinned") : t("📌 Pinned for everyone"), "pin", { conv, id, pin: !pinned }, () => {
+    { icon: "alarm", label: t("Remind me"), sub: () => remindItems(m) },
+    m.mine && { icon: "trash", label: t("Delete"), hint: "Del", act: () => confirmDialog(t("Delete this message?"), t("Delete"), () => act(t("Deleted"), "delete", { conv, id }, () => {
+      m.deleted = true;
+      redrawMsg(m);
+    })) },
+    { icon: pinned ? "push-pin-fill" : "push-pin", label: pinned ? t("Unpin") : t("Pin for everyone"), hint: "P", act: () => act(pinned ? t("Unpinned") : t("📌 Pinned for everyone"), "pin", { conv, id, pin: !pinned }, () => {
       pinned ? info.pinned.delete(id) : info.pinned.add(id);
       redrawMsg(m);
     }) },
-    { label: t("Remind me ▸"), keep: true, act: () => showMenu(remindItems(m), anchor) },
-    !m.mine && { label: t("Mark as unread"), act: () => act(t("Marked as unread"), "mark_unread", { conv, id: m.id }, () => {
+    m.mine && readBy(m),
+    "-",
+    { icon: "eye-slash", label: t("Mark as unread"), hint: "U", act: () => act(t("Marked as unread"), "mark_unread", { conv, id: m.id }, () => {
       const c = chats.find((x) => x.id === conv);
       if (c) c.unread = true;
       drawChats();
     }) },
-    (m.edited || m.deleted) && { label: t("Edit history"), act: () => historyDialog(m) },
-    m.mine && "-",
-    m.mine && { label: t("Delete"), danger: true, act: () => confirmDialog(t("Delete this message?"), t("Delete"), () => act(t("Deleted"), "delete", { conv, id }, () => {
-      m.deleted = true;
-      redrawMsg(m);
-    })) },
+    "-",
+    { label: t("More actions"), sub: () => [
+      !m.mine && { icon: "arrow-bend-up-left", label: t("Reply"), act: () => setContext("reply", m) },
+      m.mine && { icon: "pencil-simple", label: t("Edit"), act: () => setContext("edit", m) },
+      { icon: "file", label: t("Copy text"), act: () => copy(textOf(m)) },
+      (m.edited || m.deleted) && { icon: "clock", label: t("Edit history"), act: () => historyDialog(m) },
+    ].filter(Boolean) },
   ];
   showMenu(items.filter(Boolean), anchor);
+}
+
+// "Read by 5 of 8", with who has and who hasn't in its submenu
+function readBy(m) {
+  const me = window.__TTUYRMSH_ME__;
+  const others = info.horizons.filter(([mri]) => mri !== me);
+  if (!others.length) return null;
+  const name = (mri) => (info.members.find(([x]) => x === mri) || [mri, t("Someone")])[1];
+  const read = others.filter(([, ms]) => ms >= m.id);
+  return { icon: "eye", label: t("Read by {0} of {1}", { 0: read.length, 1: others.length }), sub: () => others.map(([mri, ms]) => ({
+    icon: ms >= m.id ? "check-circle" : "clock", label: name(mri), act: () => {},
+  })) };
 }
 
 function remindItems(m) {
@@ -1899,6 +1927,19 @@ function menuItem(it, menu) {
   });
   return b;
 }
+
+// a menu's keys, as Teams': the letter shown at the row's right
+document.addEventListener("keydown", (e) => {
+  const menu = $("submenu") || $("menu");
+  if (!menu || e.ctrlKey || e.altKey || e.metaKey) return;
+  const key = e.key === "Delete" ? "DEL" : e.key.toUpperCase();
+  const row = [...menu.querySelectorAll(".mi")].find((b) => b.querySelector(".hint")?.textContent.toUpperCase() === key);
+  if (row && key.length > 0 && (key.length === 1 || key === "DEL")) {
+    e.preventDefault();
+    e.stopPropagation();
+    row.click();
+  }
+}, true);
 
 function closeMenu() {
   $("menu")?.remove();

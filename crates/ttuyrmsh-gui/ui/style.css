@@ -295,26 +295,33 @@ body.previews .chat .prev { display: block; }
 .file .fkind { font-size: 11px; color: var(--fg3); }
 button.react { cursor: pointer; }
 .react.mine { border-color: var(--brand); background: var(--brand-bg); }
+/* measured on Teams web: right on the bubble's top right corner, 32 px
+   tall, 32 px buttons, a soft two-step shadow */
 .actions {
-  display: none; position: absolute; top: -20px; right: 8px; padding: 2px 4px; gap: 0; align-items: center;
-  background: var(--card); border-radius: 4px; box-shadow: 0 2px 6px rgba(0,0,0,calc(.18 * var(--shadow))); z-index: 2;
+  display: none; position: absolute; bottom: 100%; right: 0; height: 32px; padding: 0 6px; gap: 0; align-items: center;
+  background: var(--card); border-radius: 4px; z-index: 2;
+  box-shadow: 0 0 2px rgba(0,0,0,calc(.12 * var(--shadow))), 0 8px 16px rgba(0,0,0,calc(.14 * var(--shadow)));
 }
 .msg:hover .actions { display: flex; }
-.qr { width: 30px; height: 28px; border-radius: 4px; font-size: 15px; display: inline-flex; align-items: center; justify-content: center; }
+.bubble.narrow .actions { right: auto; left: 0; }
+.qr { width: 32px; height: 32px; border-radius: 4px; font-size: 18px; color: var(--fg-icon); display: inline-flex; align-items: center; justify-content: center; }
 .qr:hover { background: var(--hover); }
-.qr .ico { width: 18px; height: 18px; }
+.qr .ico { width: 20px; height: 20px; }
 .actions .sep { width: 1px; height: 20px; background: var(--line); margin: 0 4px; }
+.msg.first .bubble { margin-top: 0; }
 
+/* measured on Teams web: 4 px around 32 px rows 2 px apart, a 20 px icon
+   4 px from the text, rules from edge to edge */
 .menu {
-  position: fixed; z-index: 20; min-width: 200px; padding: 4px 0; background: var(--card);
-  border-radius: 6px; box-shadow: 0 4px 16px rgba(0,0,0,calc(.2 * var(--shadow)));
+  position: fixed; z-index: 20; min-width: 200px; padding: 4px; background: var(--card); display: flex; flex-direction: column; gap: 2px;
+  border-radius: 4px; box-shadow: 0 0 2px rgba(0,0,0,calc(.12 * var(--shadow))), 0 8px 16px rgba(0,0,0,calc(.14 * var(--shadow)));
 }
-.mi { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; padding: 7px 14px; white-space: nowrap; }
-.mi > .ico { width: 18px; height: 18px; color: var(--fg2); flex: none; }
+.menu > .sep { margin: 4px -4px; }
+.mi { display: flex; align-items: center; gap: 4px; width: 100%; min-height: 32px; text-align: left; padding: 0 6px; border-radius: 4px; white-space: nowrap; color: var(--fg); }
+.mi > .ico { width: 20px; height: 20px; margin-right: 4px; color: var(--fg-icon); flex: none; }
 .mi.danger > .ico { color: var(--red); }
 .mi .lbl { flex: 1; }
-.mi .hint { margin-left: 24px; font-size: 12px; color: var(--fg3); }
-.mi .chev { width: 14px; height: 14px; color: var(--fg2); margin-left: 16px; }
+.mi .chev { width: 16px; height: 16px; color: var(--fg-icon); margin-left: 16px; }
 .mi.open { background: var(--hover); }
 .menu.sub { z-index: 21; }
 .mi:hover { background: var(--hover); }
@@ -657,6 +664,7 @@ body.with-agenda .agenda {
 .set-choice { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
 .set-choice input { accent-color: var(--brand); margin: 3px 0 0; }
 .set-choice .hint, .set-toggle .hint { margin: 0; font-size: 12px; }
+.mi .hint { margin: 0 0 0 24px; font-size: 12px; line-height: 16px; color: var(--fg2); }
 .set-toggle { display: flex; align-items: center; gap: 16px; padding: 6px 0; cursor: pointer; }
 .set-toggle > span { flex: 1; display: flex; flex-direction: column; }
 .switch { appearance: none; width: 40px; height: 20px; border-radius: 10px; border: 1px solid var(--fg2); position: relative; cursor: pointer; flex: none; margin: 0; }
