@@ -587,11 +587,14 @@ fn set_mouse(on: bool) {
     let _ = out.flush();
 }
 
-pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill: bool, previews: bool) -> Result<()> {
+pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill: bool, previews: Option<&str>) -> Result<()> {
     let mut session = Session::load()?;
     session.ensure_fresh(&http).await?;
     // how the terminal draws images: asked before anything reads keys
-    let previews = if previews { preview::Previews::start() } else { preview::Previews::default() };
+    let previews = match previews {
+        Some(how) => preview::Previews::start(how == "halfblocks"),
+        None => preview::Previews::default(),
+    };
     let me = session.me.clone();
     let display_name = session.display_name.clone();
     let backend = Arc::new(Backend {
@@ -888,6 +891,9 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
     app.load_saved();
     app.load_reminders();
     app.start_agenda();
+    if app.previews.unavailable() {
+        app.status = "no image previews: this terminal draws no images (kitty, WezTerm, Ghostty, foot or Konsole do) · --previews=halfblocks draws them with blocks".into();
+    }
     // the search index, for messages stored before it existed: in steps,
     // so the cache stays free for the screen
     if let Some(cache) = app.backend.cache.clone() {
@@ -1010,7 +1016,6 @@ impl App {
             // the box talks to the chat again in another chat, and sends now
             self.talkback.on = false;
             self.sched.at = None;
-            self.sched.edit = None;
         }
         self.open = Some(id.clone());
         self.load_privates(&id);
@@ -1655,7 +1660,7 @@ impl App {
                     return;
                 }
                 if inside(self.agenda.area) {
-                    self.click_agenda(y);
+                    self.click_agenda(x, y);
                 } else if inside(self.list_area) {
                     self.click_list(x, y);
                 } else if self.click_pin_bar(x, y) {
@@ -1678,6 +1683,7 @@ impl App {
             }
             // on a reaction chip: who reacted (the left button toggles it)
             // on a chat in the list: its menu
+            MouseEventKind::Down(MouseButton::Right) if inside(self.agenda.area) => self.right_click_agenda(x, y),
             MouseEventKind::Down(MouseButton::Right) if inside(self.list_area) && self.forwarding.is_none() => {
                 if let Some(index) = self.list_row_at(y) {
                     self.list_state.select(Some(index));
@@ -1860,7 +1866,6 @@ impl App {
                 Focus::Input if !self.mention_matches().is_empty() => "@ mention · Tab/↑↓ pick · Enter insert · Esc close · 🪪 not in this chat: sends their contact card",
                 Focus::Input if self.editing.is_some() && self.formatting => "Alt+Enter save the edit · Enter new line · Alt+X close the toolbar · Esc cancel the edit",
                 Focus::Input if self.editing.is_some() => "Enter save the edit · Alt+Enter new line · Alt+X format · Esc cancel the edit",
-                Focus::Input if self.sched.edit.is_some() => "⏱ send at: 10:00 (today, or tomorrow once past) · amanhã 9h · fri 14:00 · 20/12 8:00 · +30m · +2h · Enter set · empty: send now · Esc",
                 Focus::Input if self.talkback.on => "✦ TALKBACK: Enter asks Claude (never sent to the chat) · /summary [50 | 6h | 3d] · /dir <folder> the project · /new a new conversation · F4 hide private lines · Ctrl+T back to the chat",
                 Focus::Input if self.reply_to.is_some() => "Enter send reply · Alt+Enter newline · Esc cancel reply",
                 Focus::Input if self.compose.selection().is_some() => "selected: Ctrl+B bold · Alt+I/U/S italic/underline/strike · Ctrl+E code · Alt+C/H color/highlight · Alt+L/N/Q list/numbered/quote · Alt+K link · Ctrl+C copy · Ctrl+X cut · typing replaces · Esc unselect",
@@ -1869,7 +1874,7 @@ impl App {
                 Focus::Messages if self.open.as_deref() == Some(REMINDERS_ID) => {
                     "↑↓ pick · Enter go to the message · x done · d remove · m or ⋯ menu · 1-5 move · f filter · Esc chats"
                 }
-                Focus::Agenda => "↑↓ pick · Enter the meeting's chat · j join · a/t/d accept, tentative, decline (A/T/D with a message) · n new meeting · x delete yours · r reload · Esc or Tab chats · F3 hide",
+                Focus::Agenda => "↑↓ pick · the buttons under it, or m (or right-click) its menu · Enter the meeting's chat · j join · a/t/d accept, tentative, decline (A/T/D with a message) · n new meeting · x delete yours · r reload · Esc or Tab chats · F3 hide",
                 Focus::Messages if self.open.as_deref() == Some(calls::CALLS_ID) => App::HINT,
                 Focus::Messages if self.open.as_deref() == Some(SAVED_ID) => {
                     if self.own.due_edit.is_some() {
@@ -1890,7 +1895,7 @@ impl App {
         let mut right = area.right();
         if self.stats {
             if let Some((rss, peak)) = crate::util::rss_kib() {
-                let shown = if self.previews.on { format!(" · previews {}", self.previews.protocol()) } else { String::new() };
+                let shown = if self.previews.on || self.previews.unavailable() { format!(" · previews {}", self.previews.protocol()) } else { String::new() };
                 let s = format!(" RSS {} · peak {}{shown} ", crate::util::mib(rss), crate::util::mib(peak));
                 let w = (width_of(&s) as u16).min(right - area.x);
                 right -= w;

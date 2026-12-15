@@ -31,6 +31,8 @@ pub(super) struct Agenda {
     pub(super) hidden: bool,
     pub(super) area: Rect,
     hits: Vec<(u16, String)>,
+    /// the selected event's buttons: where, and what each does
+    buttons: Vec<(Rect, Button)>,
     /// an answer or a deletion waiting for the same key again
     armed: Option<(String, Act)>,
     /// a message to go with an answer, being typed
@@ -40,6 +42,14 @@ pub(super) struct Agenda {
     loading: bool,
     /// events already reminded of
     reminded: HashSet<String>,
+}
+
+/// A button under the selected event.
+#[derive(Clone, Copy, PartialEq)]
+enum Button {
+    Answer(Response),
+    Join,
+    More,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -295,6 +305,7 @@ impl App {
                 let Some(e) = sel else { return };
                 match k.code {
                     KeyCode::Enter => self.open_event_chat(&e),
+                    KeyCode::Char('m') => self.open_selected_event_menu(),
                     KeyCode::Char('j') => self.join_meeting(&e),
                     KeyCode::Char(c @ ('a' | 't' | 'd' | 'A' | 'T' | 'D')) => {
                         if e.response == Response::Organizer {
@@ -331,6 +342,53 @@ impl App {
                     _ => {}
                 }
             }
+        }
+    }
+
+    pub(super) fn event(&self, id: &str) -> Option<Event> {
+        self.agenda.events.iter().find(|e| e.id == id).cloned()
+    }
+
+    /// The event menu's choices (see `chatmenu.rs`).
+    pub(super) fn event_act(&mut self, act: chatmenu::ChatAct) {
+        use chatmenu::ChatAct as A;
+        let id = match &act {
+            A::EventJoin(id) | A::EventChat(id) | A::EventAnswer(id, _) | A::EventAnswerText(id, _) | A::EventWeb(id) | A::EventDelete(id) => id.clone(),
+            _ => return,
+        };
+        let Some(e) = self.event(&id) else { return };
+        match act {
+            A::EventJoin(_) => self.join_meeting(&e),
+            A::EventChat(_) => self.open_event_chat(&e),
+            A::EventAnswer(_, r) => self.answer(&id, r, None),
+            A::EventAnswerText(_, r) => {
+                self.focus_agenda();
+                self.agenda.comment = Some((id, r, String::new()));
+            }
+            A::EventWeb(_) => {
+                if let Some(link) = &e.web_link {
+                    open_url(link);
+                }
+            }
+            A::EventDelete(_) => self.delete_event(&e),
+            _ => {}
+        }
+    }
+
+    /// The selected event's menu, by its row (the `m` key).
+    fn open_selected_event_menu(&mut self) {
+        let Some(id) = self.agenda.sel.clone() else { return };
+        let y = self.agenda.hits.iter().find(|(_, i)| *i == id).map_or(self.agenda.area.y + 2, |(y, _)| *y + 1);
+        let x = self.agenda.area.x.saturating_sub(10);
+        self.open_event_menu(id, x, y);
+    }
+
+    /// A right-click on the agenda: that event, picked, and its menu.
+    pub(super) fn right_click_agenda(&mut self, x: u16, y: u16) {
+        self.focus = Focus::Agenda;
+        if let Some((_, id)) = self.agenda.hits.iter().find(|(row, _)| *row == y).cloned() {
+            self.agenda.sel = Some(id.clone());
+            self.open_event_menu(id, x.saturating_sub(20), y + 1);
         }
     }
 
@@ -461,8 +519,17 @@ impl App {
         });
     }
 
-    pub(super) fn click_agenda(&mut self, y: u16) {
+    pub(super) fn click_agenda(&mut self, x: u16, y: u16) {
         self.focus = Focus::Agenda;
+        // the selected event's buttons
+        if let Some((r, b)) = self.agenda.buttons.iter().find(|(r, _)| r.y == y && x >= r.x && x < r.right()).copied() {
+            let Some(e) = self.agenda.sel.as_deref().and_then(|id| self.event(id)) else { return };
+            return match b {
+                Button::Answer(resp) => self.answer(&e.id, resp, None),
+                Button::Join => self.join_meeting(&e),
+                Button::More => self.open_event_menu(e.id.clone(), r.x.saturating_sub(20), y + 1),
+            };
+        }
         if let Some((_, id)) = self.agenda.hits.iter().find(|(row, _)| *row == y) {
             let id = id.clone();
             if self.agenda.sel.as_ref() == Some(&id) {
@@ -489,12 +556,15 @@ impl App {
         f.render_widget(block, area);
         self.agenda.area = area;
         self.agenda.hits.clear();
+        self.agenda.buttons.clear();
         let width = inner.width as usize;
         let dim = Style::new().fg(Color::Rgb(130, 130, 140));
         let now = Utc::now();
         let today = Local::now().date_naive();
         let sel = self.agenda_sel();
         let mut lines: Vec<(Line, Option<String>)> = Vec::new();
+        // the buttons' line, and each button's columns
+        let mut button_row: Option<(usize, Vec<(u16, u16, Button)>)> = None;
         let mut sel_line = None;
         for r in self.agenda_rows() {
             match r {
@@ -564,6 +634,35 @@ impl App {
                         let place = if e.join_url.is_some() { "Teams".to_string() } else { e.location.clone() };
                         let detail: Vec<String> = [len, who, place].into_iter().filter(|s| !s.is_empty()).collect();
                         lines.push((Line::styled(fit(&format!("          {}", detail.join(" · ")), width), dim), Some(e.id.clone())));
+                        // what can be done, as buttons (the keys as well)
+                        if focused {
+                            let mut spans = vec![Span::raw("  ")];
+                            let mut at = 2u16;
+                            let mut cols = Vec::new();
+                            let mut add = |label: String, key: &str, b: Button, spans: &mut Vec<Span<'static>>| {
+                                let w = (width_of(key) + width_of(&label) + 2) as u16;
+                                if (at + w) as usize > width {
+                                    return;
+                                }
+                                spans.push(Span::styled(format!(" {key}"), bubbles::BUTTON_KEY));
+                                spans.push(Span::styled(format!("{label} "), bubbles::BUTTON_LABEL));
+                                spans.push(Span::raw(" "));
+                                cols.push((at, at + w, b));
+                                at += w + 1;
+                            };
+                            if e.response != Response::Organizer && !e.cancelled && !past {
+                                for (r, mark, key) in [(Response::Accepted, "✓", "a"), (Response::Tentative, "?", "t"), (Response::Declined, "✗", "d")] {
+                                    let label = if e.response == r { format!("{mark}•") } else { mark.to_string() };
+                                    add(label, key, Button::Answer(r), &mut spans);
+                                }
+                            }
+                            if e.join_url.is_some() && !e.cancelled && !past {
+                                add(" join".into(), "j", Button::Join, &mut spans);
+                            }
+                            add("⋯".into(), "m", Button::More, &mut spans);
+                            button_row = Some((lines.len(), cols));
+                            lines.push((Line::from(spans), Some(e.id.clone())));
+                        }
                     }
                 }
             }
@@ -598,6 +697,13 @@ impl App {
         let skip = sel_line.unwrap_or(0).saturating_sub(height / 3).min(lines.len().saturating_sub(height));
         let mut out: Vec<Line> = Vec::new();
         for (k, (line, id)) in lines.into_iter().skip(skip).take(height).enumerate() {
+            if let Some((row, cols)) = &button_row {
+                if *row == k + skip {
+                    for (a, b, btn) in cols {
+                        self.agenda.buttons.push((Rect::new(inner.x + a, inner.y + k as u16, b - a, 1), *btn));
+                    }
+                }
+            }
             if let Some(id) = id {
                 self.agenda.hits.push((inner.y + k as u16, id));
             }

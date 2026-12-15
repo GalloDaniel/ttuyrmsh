@@ -45,14 +45,28 @@ impl Default for Previews {
 
 impl Previews {
     /// Asks the terminal how it draws images (before anything reads keys).
-    pub(super) fn start() -> Self {
+    /// One that draws none (Guake, GNOME Terminal, Ptyxis: their VTE can,
+    /// but they leave it off) gets no previews, unless `blocks`: colored
+    /// half blocks, coarse.
+    pub(super) fn start(blocks: bool) -> Self {
         let picker = Picker::from_query_stdio().unwrap_or_else(|_| Picker::halfblocks());
-        Self { on: true, picker: Some(picker), ..Self::default() }
+        let graphics = picker.protocol_type() != ratatui_image::picker::ProtocolType::Halfblocks;
+        let picker = if blocks && graphics { Picker::halfblocks() } else { picker };
+        Self { on: graphics || blocks, picker: Some(picker), ..Self::default() }
     }
 
     /// "kitty", "sixel", "iTerm2" or "halfblocks", for the status line.
     pub(super) fn protocol(&self) -> String {
-        self.picker.as_ref().map(|p| format!("{:?}", p.protocol_type()).to_lowercase()).unwrap_or_default()
+        match &self.picker {
+            Some(_) if !self.on => "off: this terminal draws no images".into(),
+            Some(p) => format!("{:?}", p.protocol_type()).to_lowercase(),
+            None => String::new(),
+        }
+    }
+
+    /// Asked for, but the terminal draws no images.
+    pub(super) fn unavailable(&self) -> bool {
+        self.picker.is_some() && !self.on
     }
 }
 

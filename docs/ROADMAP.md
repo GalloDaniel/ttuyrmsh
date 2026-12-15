@@ -48,17 +48,19 @@ screen lives in memory.
 
 ## Open questions
 
-- **Image previews inside tmux and in each real terminal (the user).**
+- **Image previews in a terminal that draws images (the user).**
   `--previews` asks the terminal how it draws images; only the half
-  blocks were seen here (the test pty answers no query). To try: kitty,
-  WezTerm or Ghostty (kitty protocol), foot or Konsole (sixel), and
-  inside tmux with `set -g allow-passthrough on` (tmux is not installed
-  here).
+  blocks were seen (the test pty and the user's Guake draw none). To try
+  when there is one: kitty, WezTerm or Ghostty (kitty protocol), foot or
+  Konsole (sixel); inside tmux, with `set -g allow-passthrough on`.
 - **Answering an invitation and joining a meeting (the user).** The
   agenda's `a`/`t`/`d` (and `A`/`T`/`D` with a message) call Graph's
   documented `accept`/`tentativelyAccept`/`decline` with `sendResponse`,
   and `j` opens the join link; both are seen by others, so neither was
-  tried here. Try them on a real invitation.
+  tried here. The keys were hard to find (the user, 2026-12-15): the
+  selected event now has buttons under it (a✓ t? d✗, j join, m⋯) and a
+  menu (right-click or `m`: join, its chat, the answers, with a message,
+  Outlook, cancel yours). Try them on a real invitation.
 - **The ring of a 1:1 call (the user, with someone who calls).** Mapping
   it needs a real incoming call: with netcap running on Teams web, have
   someone call, then read which Trouter registration and push it used
@@ -69,18 +71,6 @@ screen lives in memory.
   unknown. If one comes, `ttuyrmsh inventory` lists its fields (no
   content) and the bubble can say "blocked by policy" instead of showing
   it as a normal message.
-- **Your status, for real (the user).** Setting the status and the status
-  message sends what Teams web's code sends (`PUT v1/me/forceavailability/`
-  with `{availability}`, `PUT v1/me/publishnote` with `{message}`, on
-  regionGtms.presenceUPS), and the bodies are tested; but changing your
-  status is seen by everyone, so it was not tried. Try `s` in the list:
-  Busy, then Reset status; a status message, then Clear.
-- **Mute, on a real chat (the user).** Mute and unmute set the `alerts`
-  property as Teams web's own code does (read in its worker scripts), and
-  the list shows 🔕 on the 54 chats that have it "false". But Notes cannot
-  be muted (the service takes `alerts` on threads only), and the tests do
-  not touch other people's chats, so nobody has pressed Mute here yet: mute
-  a chat from its menu (`m`), check that Teams shows it muted, unmute it.
 
 ## Known issue to check first
 
@@ -607,8 +597,8 @@ to be confirmed with `inventory`):
       in the chat and mentions them all; the people panel shows a
       person's tags; the agenda shows a meeting's tags (its chat's, shared
       by a series, and those of tagged attendees, matched by name) after
-      the subject. Left out: `@#tag` was checked only in code (typing in
-      a chat with others would show "typing…" to them).
+      the subject. `@#tag` tried by the user in a real group chat
+      (2026-12-15).
     - **Saved with a due date**: a status with the date (due soon, due
       today, overdue) on each saved item, overdue items at the top of 🔖
       Saved, `ttuyrmsh saved --due` on the CLI. No notifications.
@@ -629,12 +619,15 @@ to be confirmed with `inventory`):
       not `48:notes`), the message inside; the answer's
       `OriginalArrivalTime` is its id; DELETE `/drafts/{id}` cancels; a
       sent or cancelled one stays listed a while with a `deletetime` and
-      no content. Alt+W or ⏱ in the box types the time (10:00, amanhã 9h,
-      fri 14:00, 20/12 8:00, +2h; 120 days at most), then Enter schedules
-      instead of sending; what waits shows at the end of its chat (⏱, blue
+      no content. Alt+W or ⏱ in the box opens a menu, as Teams' dialog: in
+      1 hour, tomorrow at 9 or 14, Monday at 9, or a day and time picker
+      (↑↓ change, ←→ day/time; 120 days at most; typing a time was found
+      confusing, 2026-12-15), then Enter schedules instead of sending; what waits shows at the end of its chat (⏱, blue
       gutter), Delete on it cancels. `ttuyrmsh send CHAT --at WHEN TEXT`
       and `ttuyrmsh scheduled [--cancel ID] [--json]`. Tried in Notes:
-      scheduled, listed, cancelled, and one delivered on time. Left out:
+      scheduled, listed, cancelled, and one delivered on time (Teams web
+      neither offers nor shows scheduled send in Notes; desktop and other
+      chats do). Left out:
       attachments, replies in a channel thread (`;messageid=`), editing the
       text or the time of one waiting (Teams' PUT on `/drafts/{id}`), a
       new chat's first message.
@@ -682,8 +675,8 @@ to be confirmed with `inventory`):
   - [x] mute a chat: Mute/Unmute in the chat's menu (`alerts` "false", as
         Teams web's setChatConversationMuteStatus sets it), 🔕 in the list,
         no desktop notification but for an @ to you, out of the title's
-        count. Not on Notes, which the service won't mute; a real chat is
-        left to the user (Open questions)
+        count. Not on Notes, which the service won't mute. Tried by the user
+        on a real chat (2026-12-15): Teams showed it muted, and unmuted
   - [x] "Seen" on your last message (`consumptionhorizons`): "👁 Seen" when
         everyone else has read it, "Seen by 2 of 4" in a group, under your
         message when it is the chat's last; chats of up to 20, as Teams.
@@ -706,8 +699,9 @@ to be confirmed with `inventory`):
         back, Appear away, Appear offline, Reset, and the status message
         (set, edit, clear). The requests are Teams web's own (read in its
         code): `forceavailability` and `publishnote` on regionGtms'
-        presenceUPS. Left out: durations and "clear after". Not pressed here:
-        everyone would see it (Open questions)
+        presenceUPS. Left out: durations and "clear after". Tried by the
+        user (2026-12-15): the status, then Reset; the status message was
+        left alone (it is seen at work)
 - **Inline image previews**, measured before deciding. Try
   `ratatui-image` with each protocol it picks (sixel, kitty graphics,
   iTerm2 inline images, Unicode half-blocks) and record peak and steady
@@ -761,7 +755,11 @@ to be confirmed with `inventory`):
     before. Measured in Notes with a phone photo, half blocks: 46.5–47.7
     MB against 45.5–46.6 MB without. Left out: GIFs and images from
     other hosts (the 📷/🎬 box only), forwarded messages' images, and a
-    choice of protocol other than the terminal's.
+    choice of protocol other than the terminal's. Half blocks were found
+    too coarse (the user, Guake, 2026-12-15): a terminal that draws no
+    images now gets none, and says so; `--previews=halfblocks` forces
+    them. Guake, GNOME Terminal and Ptyxis use VTE, which has sixel, but
+    none of them turns it on.
 
 ## Housekeeping
 

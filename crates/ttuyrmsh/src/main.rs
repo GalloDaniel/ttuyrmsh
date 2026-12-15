@@ -47,10 +47,12 @@ struct Cli {
     #[arg(long)]
     no_backfill: bool,
 
-    /// Image previews in the conversation, from Teams' reduced images
-    /// (kitty, sixel, iTerm2 or, elsewhere, half blocks); a few MB more
-    #[arg(long)]
-    previews: bool,
+    /// Image previews in the conversation, from Teams' reduced images, in
+    /// terminals that draw images (kitty, WezTerm, Ghostty, foot, Konsole,
+    /// iTerm2…); a few MB more. `--previews=halfblocks` draws them with
+    /// colored blocks anywhere (coarse)
+    #[arg(long, num_args = 0..=1, default_missing_value = "auto", value_parser = ["auto", "halfblocks"])]
+    previews: Option<String>,
     /// Without a command, ttuyrmsh opens the terminal UI
     #[command(subcommand)]
     cmd: Option<Cmd>,
@@ -185,7 +187,7 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     let http = http_client();
     let Some(cmd) = cli.cmd else {
-        return tui::run(http, !cli.no_notify, !cli.no_mouse, cli.stats, !cli.no_backfill, cli.previews).await;
+        return tui::run(http, !cli.no_notify, !cli.no_mouse, cli.stats, !cli.no_backfill, cli.previews.as_deref()).await;
     };
     match cmd {
         Cmd::Login { tenant, manual } => login(&http, &tenant, manual).await,

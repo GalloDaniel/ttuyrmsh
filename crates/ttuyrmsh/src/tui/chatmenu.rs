@@ -25,6 +25,9 @@ enum Mode {
     Nick(String),
     /// its tags, being typed
     Tags(String),
+    /// an agenda event's (its id), and its answers with a message
+    Event(String),
+    EventMsg(String),
 }
 
 /// The open menu: for which chat, which one, at which cell.
@@ -40,7 +43,7 @@ pub(super) struct ChatMenu {
 }
 
 #[derive(Clone, PartialEq, Debug)]
-enum ChatAct {
+pub(super) enum ChatAct {
     Read,
     Unread,
     /// the sections to move to
@@ -71,6 +74,14 @@ enum ChatAct {
     TagsSave,
     /// ✦ a summary of the chat, by Claude
     Summarize,
+    /// an agenda event's (its id)
+    EventJoin(String),
+    EventChat(String),
+    EventAnswer(String, ttuyrmsh_core::calendar::Response),
+    EventMsgMenu(String),
+    EventAnswerText(String, ttuyrmsh_core::calendar::Response),
+    EventWeb(String),
+    EventDelete(String),
 }
 
 struct Entry {
@@ -98,6 +109,15 @@ impl App {
             Mode::Note(text) => return vec![entry(format!("✎ {text}▏"), "Enter", ChatAct::NoteSave)],
             Mode::Nick(text) => return vec![entry(format!("nickname: {text}▏"), "Enter", ChatAct::NickSave)],
             Mode::Tags(text) => return vec![entry(format!("tags: {text}▏"), "Enter", ChatAct::TagsSave)],
+            Mode::Event(id) => return self.event_entries(id),
+            Mode::EventMsg(id) => {
+                use ttuyrmsh_core::calendar::Response as R;
+                return vec![
+                    entry("Accept, with a message…", "A", ChatAct::EventAnswerText(id.clone(), R::Accepted)),
+                    entry("Tentative, with a message…", "T", ChatAct::EventAnswerText(id.clone(), R::Tentative)),
+                    entry("Decline, with a message…", "D", ChatAct::EventAnswerText(id.clone(), R::Declined)),
+                ];
+            }
             _ => {}
         }
         let Some(c) = self.conv(conv) else { return Vec::new() };
@@ -121,7 +141,7 @@ impl App {
                     })
                     .collect();
             }
-            Mode::Chat | Mode::Sections | Mode::Status | Mode::Note(_) | Mode::Nick(_) | Mode::Tags(_) => {}
+            Mode::Chat | Mode::Sections | Mode::Status | Mode::Note(_) | Mode::Nick(_) | Mode::Tags(_) | Mode::Event(_) | Mode::EventMsg(_) => {}
         }
         if *mode == Mode::Sections {
             return self
@@ -169,6 +189,38 @@ impl App {
             return;
         }
         self.chat_menu = Some(ChatMenu { conv, mode: Mode::Chat, sel: 0, x, y, hits: Vec::new(), area: Rect::default() });
+    }
+
+    /// An agenda event's menu: join, its chat, your answer, Outlook.
+    pub(super) fn open_event_menu(&mut self, id: String, x: u16, y: u16) {
+        self.chat_menu = Some(ChatMenu { conv: String::new(), mode: Mode::Event(id), sel: 0, x, y, hits: Vec::new(), area: Rect::default() });
+    }
+
+    fn event_entries(&self, id: &str) -> Vec<Entry> {
+        use ttuyrmsh_core::calendar::Response as R;
+        let Some(e) = self.event(id) else { return Vec::new() };
+        let mut v = Vec::new();
+        if e.join_url.is_some() && !e.cancelled {
+            v.push(entry("↗ Join", "J", ChatAct::EventJoin(id.into())));
+        }
+        if e.chat.is_some() {
+            v.push(entry("💬 Meeting chat", "C", ChatAct::EventChat(id.into())));
+        }
+        if e.response == R::Organizer {
+            let what = if e.attendees > 0 { format!("✗ Cancel it ({} people are told)", e.attendees) } else { "✗ Delete it".to_string() };
+            v.push(entry(what, "X", ChatAct::EventDelete(id.into())));
+        } else if !e.cancelled {
+            let who = if e.organizer.is_empty() { "the organizer".to_string() } else { fit(&e.organizer, 20).trim_end().to_string() };
+            for (r, label, key) in [(R::Accepted, "✓ Accept", "A"), (R::Tentative, "? Tentative", "T"), (R::Declined, "✗ Decline", "D")] {
+                let now = if e.response == r { " (now)" } else { "" };
+                v.push(entry(format!("{label}{now}"), key, ChatAct::EventAnswer(id.into(), r)));
+            }
+            v.push(entry(format!("Answer with a message to {who}"), "M ›", ChatAct::EventMsgMenu(id.into())));
+        }
+        if e.web_link.is_some() {
+            v.push(entry("Open in Outlook", "W", ChatAct::EventWeb(id.into())));
+        }
+        v
     }
 
     /// The pinned bar's menu, on message `id`.
@@ -329,6 +381,12 @@ impl App {
                 m.mode = Mode::Chat;
                 m.sel = 0;
             }
+            KeyCode::Esc | KeyCode::Left if matches!(mode, Mode::EventMsg(_)) => {
+                if let Mode::EventMsg(id) = mode {
+                    m.mode = Mode::Event(id);
+                }
+                m.sel = 0;
+            }
             KeyCode::Esc | KeyCode::Left => self.chat_menu = None,
             KeyCode::Up => m.sel = (sel + items.len() - 1) % items.len(),
             KeyCode::Down | KeyCode::Tab => m.sel = (sel + 1) % items.len(),
@@ -363,6 +421,17 @@ impl App {
         }
         if act == ChatAct::SeeAll {
             return self.open_pinned_list();
+        }
+        if let ChatAct::EventMsgMenu(id) = &act {
+            if let Some(m) = self.chat_menu.as_mut() {
+                m.mode = Mode::EventMsg(id.clone());
+                m.sel = 0;
+            }
+            return;
+        }
+        if matches!(act, ChatAct::EventJoin(_) | ChatAct::EventChat(_) | ChatAct::EventAnswer(..) | ChatAct::EventAnswerText(..) | ChatAct::EventWeb(_) | ChatAct::EventDelete(_)) {
+            self.chat_menu = None;
+            return self.event_act(act);
         }
         if act == ChatAct::NoteEdit {
             let now = self.presences.get(&self.me).and_then(|p| p.note.clone()).unwrap_or_default();
@@ -447,6 +516,7 @@ impl App {
                 }
             }
             ChatAct::Sections | ChatAct::SeeAll | ChatAct::NoteEdit | ChatAct::NickEdit | ChatAct::TagsEdit => {}
+            ChatAct::EventJoin(_) | ChatAct::EventChat(_) | ChatAct::EventAnswer(..) | ChatAct::EventMsgMenu(_) | ChatAct::EventAnswerText(..) | ChatAct::EventWeb(_) | ChatAct::EventDelete(_) => {}
         }
         self.select_id(keep.as_deref());
     }

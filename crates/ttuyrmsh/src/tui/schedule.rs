@@ -17,10 +17,44 @@ pub(super) struct Sched {
     pub(super) list: Vec<Scheduled>,
     /// the message box sends at this time
     pub(super) at: Option<chrono::DateTime<chrono::Local>>,
-    /// the time being typed
-    pub(super) edit: Option<String>,
     pub(super) fetched: Option<std::time::Instant>,
     pub(super) loading: bool,
+}
+
+/// The menu's ready times.
+pub(super) const PRESETS: [&str; 4] = ["In 1 hour", "Tomorrow morning", "Tomorrow afternoon", "Monday morning"];
+
+/// When preset `n` is, from `now`: in an hour (on the next 5 minutes),
+/// tomorrow at 9 or at 14, next Monday at 9.
+pub(super) fn preset_at(n: u8, now: chrono::DateTime<chrono::Local>) -> chrono::DateTime<chrono::Local> {
+    use chrono::{Datelike, Timelike};
+    let at = |days: i64, hour: u32| {
+        let d = (now + chrono::Duration::days(days)).date_naive().and_hms_opt(hour, 0, 0).unwrap_or_default();
+        d.and_local_timezone(chrono::Local).earliest().unwrap_or(now + chrono::Duration::days(days))
+    };
+    match n {
+        0 => {
+            let t = now + chrono::Duration::hours(1);
+            let up = (5 - t.minute() % 5) % 5;
+            (t + chrono::Duration::minutes(up as i64)).with_second(0).and_then(|t| t.with_nanosecond(0)).unwrap_or(t)
+        }
+        1 => at(1, 9),
+        2 => at(1, 14),
+        _ => at(7 - now.weekday().num_days_from_monday() as i64, 9),
+    }
+}
+
+/// The picker's day (`field` 0) or time (1, by 15 minutes) moved by `by`.
+fn step(at: chrono::NaiveDateTime, field: usize, by: i64) -> chrono::NaiveDateTime {
+    use chrono::Timelike;
+    if field == 0 {
+        return at + chrono::Duration::days(by);
+    }
+    // on the quarter first, then by quarters
+    let off = (at.minute() % 15) as i64;
+    let base = at - chrono::Duration::minutes(off) - chrono::Duration::seconds(at.second() as i64);
+    let by = if off != 0 && by > 0 { by } else if off != 0 { by + 1 } else { by };
+    base + chrono::Duration::minutes(15 * by)
 }
 
 /// "Tue 15/12 10:00", or "today 10:00", "tomorrow 9:30".
@@ -87,48 +121,78 @@ impl App {
             .collect()
     }
 
-    /// Alt+W (or ⏱): type when the box sends.
-    pub(super) fn open_when(&mut self) {
+    /// Alt+W (or ⏱): the times to pick from, as a menu by the button.
+    pub(super) fn open_when(&mut self, x: u16) {
         if self.editing.is_some() || self.talkback.on || self.open.as_deref().is_none_or(is_panel) {
             self.status = "scheduling is for a new message in a chat".into();
             return;
         }
-        self.sched.edit = Some(String::new());
+        self.popup = Some(msgbox::Popup::Menu { kind: msgbox::Menu::Schedule, sel: 1, x });
     }
 
-    /// Keys while typing the time.
-    pub(super) fn key_when(&mut self, k: KeyEvent) {
-        let Some(text) = self.sched.edit.as_mut() else { return };
+    /// The day and time picker, from the menu: where it was, else
+    /// tomorrow at 9.
+    pub(super) fn open_pick(&mut self) {
+        let at = self.sched.at.map(|t| t.naive_local()).unwrap_or_else(|| preset_at(1, chrono::Local::now()).naive_local());
+        self.popup = Some(msgbox::Popup::When { at, field: 0 });
+    }
+
+    /// Keys in the picker: ↑↓ change, ←→ or Tab day/time, Enter sets it.
+    pub(super) fn key_pick(&mut self, k: KeyEvent) {
+        let Some(msgbox::Popup::When { at, field }) = self.popup.as_mut() else { return };
         match k.code {
-            KeyCode::Esc => self.sched.edit = None,
-            KeyCode::Backspace => {
-                text.pop();
-            }
-            KeyCode::Char('u') if k.modifiers.contains(KeyModifiers::CONTROL) => text.clear(),
-            KeyCode::Char(c) => text.push(c),
+            KeyCode::Esc => self.popup = Some(msgbox::Popup::Menu { kind: msgbox::Menu::Schedule, sel: 1, x: self.input_area.x + 1 }),
+            KeyCode::Tab | KeyCode::BackTab | KeyCode::Left | KeyCode::Right => *field = 1 - *field,
+            KeyCode::Up | KeyCode::Char('+') | KeyCode::Char('k') => *at = step(*at, *field, 1),
+            KeyCode::Down | KeyCode::Char('-') | KeyCode::Char('j') => *at = step(*at, *field, -1),
+            KeyCode::PageUp => *at = step(*at, *field, 4 + 3 * (*field == 0) as i64),
+            KeyCode::PageDown => *at = step(*at, *field, -(4 + 3 * (*field == 0) as i64)),
             KeyCode::Enter => {
-                let text = text.trim().to_string();
-                if text.is_empty() {
-                    self.sched.edit = None;
-                    self.sched.at = None;
-                    self.status = "sends now again".into();
-                    return;
-                }
-                let now = chrono::Local::now();
-                let at = ttuyrmsh_core::due::parse_when(&text, now.naive_local()).and_then(|t| t.and_local_timezone(chrono::Local).earliest());
-                match at {
-                    Some(at) if at <= now => self.status = "that time has passed".into(),
-                    Some(at) if at > now + chrono::Duration::days(MAX_DAYS) => self.status = format!("Teams schedules up to {MAX_DAYS} days ahead"),
-                    Some(at) => {
-                        self.sched.edit = None;
-                        self.sched.at = Some(at);
-                        self.status = format!("⏱ Enter schedules it for {} (Teams sends it, even with this computer off)", when_label(at));
-                    }
-                    None => self.status = format!("\"{text}\" is not a time: 10:00 · amanhã 9h · fri 14:00 · 20/12 8:00 · +2h"),
-                }
+                let at = *at;
+                self.pick_done(at);
             }
             _ => {}
         }
+    }
+
+    /// The picker's ‹ › and its rows, clicked (see `draw_popup`).
+    pub(super) fn click_pick(&mut self, n: usize) {
+        let Some(msgbox::Popup::When { at, field }) = self.popup.as_mut() else { return };
+        match n {
+            0 | 1 => *field = n,
+            10 => *at = step(*at, 0, -1),
+            11 => *at = step(*at, 0, 1),
+            20 => *at = step(*at, 1, -1),
+            21 => *at = step(*at, 1, 1),
+            _ => {
+                let at = *at;
+                self.pick_done(at);
+            }
+        }
+    }
+
+    fn pick_done(&mut self, at: chrono::NaiveDateTime) {
+        match at.and_local_timezone(chrono::Local).earliest() {
+            Some(at) if self.set_send_at(at) => self.popup = None,
+            Some(_) => {}
+            None => self.status = "that time does not exist here (the clock changes)".into(),
+        }
+    }
+
+    /// The box sends at `at` from now on: false when it cannot.
+    pub(super) fn set_send_at(&mut self, at: chrono::DateTime<chrono::Local>) -> bool {
+        let now = chrono::Local::now();
+        if at <= now {
+            self.status = "that time has passed".into();
+            return false;
+        }
+        if at > now + chrono::Duration::days(MAX_DAYS) {
+            self.status = format!("Teams schedules up to {MAX_DAYS} days ahead");
+            return false;
+        }
+        self.sched.at = Some(at);
+        self.status = format!("⏱ Enter now schedules it for {}: Teams sends it then, even with this computer off", when_label(at));
+        true
     }
 
     /// Enter with a time set: the message goes to Teams' scheduled send.
@@ -179,5 +243,27 @@ impl App {
 fn tracing_status(status: &mut String, e: &anyhow::Error) {
     if status.is_empty() {
         *status = format!("scheduled messages: {e:#}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    #[test]
+    fn ready_times_and_steps() {
+        // a Tuesday, 10:42
+        let now = chrono::Local.with_ymd_and_hms(2026, 12, 15, 10, 42, 30).unwrap();
+        let f = |t: chrono::DateTime<chrono::Local>| t.format("%a %d/%m %H:%M").to_string();
+        assert_eq!(f(preset_at(0, now)), "Tue 15/12 11:45");
+        assert_eq!(f(preset_at(1, now)), "Wed 16/12 09:00");
+        assert_eq!(f(preset_at(2, now)), "Wed 16/12 14:00");
+        assert_eq!(f(preset_at(3, now)), "Mon 21/12 09:00");
+        let at = now.naive_local();
+        assert_eq!(step(at, 1, 1).format("%H:%M").to_string(), "10:45");
+        assert_eq!(step(at, 1, -1).format("%H:%M").to_string(), "10:30");
+        assert_eq!(step(step(at, 1, 1), 1, 1).format("%H:%M").to_string(), "11:00");
+        assert_eq!(step(at, 0, 1).format("%d %H:%M").to_string(), "16 10:42");
     }
 }

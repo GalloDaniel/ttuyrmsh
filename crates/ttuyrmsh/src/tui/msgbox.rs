@@ -68,6 +68,8 @@ pub(super) enum Popup {
     /// a link: its text (when nothing is selected) and address; `field`:
     /// which one is being typed
     Link { text: String, url: String, field: usize, has_text: bool },
+    /// ⏱ the day and time to send at; `field`: 0 the day, 1 the time
+    When { at: chrono::NaiveDateTime, field: usize },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -88,6 +90,8 @@ pub(super) enum Menu {
     ReminderMove,
     /// ✦ Claude's rewrites of the draft (Alt+R)
     Claude,
+    /// ⏱ when Teams sends it (Alt+W)
+    Schedule,
 }
 
 impl Menu {
@@ -154,6 +158,10 @@ enum Act {
     RemOpen,
     /// ✦ the draft rewritten by Claude
     Rewrite(crate::ai::Rewrite),
+    /// ⏱ a ready time (`schedule::PRESETS`), the picker, or send now
+    ScheduleAt(u8),
+    SchedulePick,
+    ScheduleOff,
 }
 
 /// A menu line: label, key, what it does, usable now, color swatch.
@@ -229,6 +237,21 @@ impl App {
                 .zip(["1", "2", "3", "4", "5", "6"])
                 .map(|(r, k)| item(r.label(), k, Act::Rewrite(*r), !c.is_empty()))
                 .collect(),
+            Menu::Schedule => {
+                let now = chrono::Local::now();
+                let mut v = vec![];
+                v.push(item("⏱ Teams sends it then, even with this PC off", "", Act::SchedulePick, false));
+                for (n, label) in schedule::PRESETS.iter().enumerate() {
+                    let at = schedule::preset_at(n as u8, now);
+                    v.push(item(&format!("{label:<19}{}", at.format("%a %d/%m %H:%M")), "", Act::ScheduleAt(n as u8), true));
+                }
+                v.push(sep());
+                v.push(item("Pick a day and time…", "", Act::SchedulePick, true));
+                if let Some(at) = self.sched.at {
+                    v.push(item(&format!("Send now, not {}", schedule::when_label(at)), "", Act::ScheduleOff, true));
+                }
+                v
+            }
             Menu::Paragraph => vec![
                 item("Paragraph", "", Act::Para(Kind::Para), true),
                 item("Heading 1", "", Act::Para(Kind::H1), true),
@@ -376,7 +399,7 @@ impl App {
                 self.popup = None;
             }
             Tool::Send => self.send(),
-            Tool::Schedule => self.open_when(),
+            Tool::Schedule => self.open_when(x),
         }
     }
 
@@ -416,6 +439,19 @@ impl App {
             Act::Rewrite(r) => {
                 self.popup = None;
                 return self.rewrite(r);
+            }
+            Act::ScheduleAt(n) => {
+                if self.set_send_at(schedule::preset_at(n, chrono::Local::now())) {
+                    self.popup = None;
+                }
+                return;
+            }
+            Act::SchedulePick => return self.open_pick(),
+            Act::ScheduleOff => {
+                self.popup = None;
+                self.sched.at = None;
+                self.status = "it sends now again".into();
+                return;
             }
             Act::ChooseFiles => {
                 self.popup = None;
@@ -481,10 +517,6 @@ impl App {
     pub(super) fn key_input(&mut self, k: KeyEvent) {
         if self.popup.is_some() {
             return self.key_popup(k);
-        }
-        // typing when it goes (Alt+W): keys are the time
-        if self.sched.edit.is_some() {
-            return self.key_when(k);
         }
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let alt = k.modifiers.contains(KeyModifiers::ALT);
@@ -745,6 +777,7 @@ impl App {
                 }
                 self.popup = Some(Popup::Emoji { query, sel });
             }
+            Some(Popup::When { .. }) => self.key_pick(k),
             Some(Popup::Link { .. }) => {
                 let Some(Popup::Link { text, url, field, has_text }) = self.popup.as_mut() else { return };
                 match k.code {
@@ -823,6 +856,7 @@ impl App {
                             *field = n;
                         }
                     }
+                    Some(Popup::When { .. }) => self.click_pick(n),
                     None => {}
                 }
                 return true;
@@ -903,7 +937,6 @@ impl App {
         self.box_hits.clear();
         let input_width = area.width.saturating_sub(2) as usize;
         let title = match &self.reply_to {
-            _ if self.sched.edit.is_some() => format!(" ⏱ send at: {}▏ · Enter · empty: now · Esc ", self.sched.edit.as_deref().unwrap_or("")),
             _ if self.sched.at.is_some() => format!(" ⏱ Enter schedules it for {} · Alt+W changes it ", self.sched.at.map(schedule::when_label).unwrap_or_default()),
             _ if self.talkback.on && self.talkback.busy.contains(conv_id) => " ✦ → Claude · only you see this · Claude is answering… ".to_string(),
             _ if self.talkback.on => " ✦ → Claude · only you see this · Enter asks · /summary · /dir <folder> · /new · Ctrl+T back ".to_string(),
@@ -924,7 +957,7 @@ impl App {
             },
             None => " message ".into(),
         };
-        let border = if self.sched.at.is_some() || self.sched.edit.is_some() {
+        let border = if self.sched.at.is_some() {
             Style::new().fg(Color::Rgb(120, 170, 230)).add_modifier(Modifier::BOLD)
         } else if self.talkback.on { Style::new().fg(Color::Rgb(190, 150, 230)).add_modifier(Modifier::BOLD) } else { self.border(focused) };
         let mut block = Block::bordered().title(title).border_style(border);
@@ -1023,7 +1056,7 @@ impl App {
             Tool::Link => c.link_here().is_some(),
             Tool::Format => self.formatting,
             Tool::Attach => !self.attachments.is_empty(),
-            Tool::Schedule => self.sched.at.is_some() || self.sched.edit.is_some(),
+            Tool::Schedule => self.sched.at.is_some() || matches!(self.popup, Some(Popup::When { .. }) | Some(Popup::Menu { kind: Menu::Schedule, .. })),
             _ => false,
         };
         let st = if active { on } else { idle };
@@ -1099,6 +1132,38 @@ impl App {
                 let name = found.get(sel).map_or("nothing found", |e| e.name);
                 lines.push(Line::styled(format!(" {}", fit(name, w as usize - 2)), dim));
                 (lines, w, self.box_hits.iter().find(|(_, t)| *t == Tool::Emoji).map_or(input.x, |(r, _)| r.x), hits)
+            }
+            Popup::When { at, field } => {
+                let w = 36u16;
+                let on = Style::new().bg(Color::Rgb(70, 66, 130)).fg(Color::White).add_modifier(Modifier::BOLD);
+                let day = at.format("%a %d/%m").to_string();
+                let time = at.format("%H:%M").to_string();
+                let row = |label: &str, value: &str, here: bool| {
+                    Line::from(vec![
+                        Span::styled(format!(" {label:<6}"), dim),
+                        Span::styled("‹ ", dim),
+                        Span::styled(format!(" {value} "), if here { on } else { Style::new() }),
+                        Span::styled(" ›", dim),
+                    ])
+                };
+                let (dw, tw) = (width_of(&day) as u16, width_of(&time) as u16);
+                let hits = vec![
+                    (0, 7, 9, 10),
+                    (0, 11 + dw, 13 + dw, 11),
+                    (0, 0, w, 0),
+                    (1, 7, 9, 20),
+                    (1, 11 + tw, 13 + tw, 21),
+                    (1, 0, w, 1),
+                    (3, 0, 9, 99),
+                ];
+                let lines = vec![
+                    row("Day", &day, *field == 0),
+                    row("Time", &time, *field == 1),
+                    Line::styled(" ↑↓ change · ←→ day/time", dim),
+                    Line::from(vec![Span::styled(" ✓ Set ", on), Span::styled("  Enter · Esc back", dim)]),
+                ];
+                let x = self.box_hits.iter().find(|(_, t)| *t == Tool::Schedule).map_or(input.x + 1, |(r, _)| r.x);
+                (lines, w, x, hits)
             }
             Popup::Link { text, url, field, has_text } => {
                 let w = 46u16.min(pane.width.saturating_sub(2));
