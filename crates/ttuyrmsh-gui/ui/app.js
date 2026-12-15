@@ -565,12 +565,20 @@ function marked(text, q) {
   return span;
 }
 
+// Teams' result card: the chat on top, a rule, then who, when and the text
 function hitRow(h) {
-  const li = el("li", "hit");
+  const li = el("li", "scard");
   const when = new Date(h.row.ms);
-  const head = el("div", "hit-head");
-  head.append(el("b", null, h.title), el("span", "hit-who", h.row.mine ? t("You") : h.row.sender), el("span", "hit-when", listTime(h.row.ms) + (sameDay(when, new Date()) ? "" : " " + when.getFullYear())));
-  li.append(avatar(h.title, "group"), head, marked(textOf(h.row).replace(/\s+/g, " "), search.q));
+  const conv = el("div", "scard-conv");
+  conv.append(avatar(h.title, "group"), el("span", null, h.title));
+  const who = el("div", "scard-who");
+  const line = el("div", "scard-line");
+  line.append(el("span", null, h.row.mine ? t("You") : h.row.sender),
+    el("span", "hit-when", when.toLocaleString(LOCALE, { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }).replace(",", "")));
+  const col = el("div", "scard-col");
+  col.append(line, marked(textOf(h.row).replace(/\s+/g, " "), search.q));
+  who.append(avatar(h.row.mine ? window.__TTUYRMSH_MYNAME__ || t("You") : h.row.sender || "?", "one"), col);
+  li.append(conv, who);
   li.addEventListener("click", () => openHit(h));
   return li;
 }
@@ -579,8 +587,8 @@ function drawResults() {
   const s = search;
   if (!s) return;
   const box = $("results");
+  // as Teams' page: the scopes as pills, then "Messages" over the cards
   const head = el("div", "res-head");
-  head.appendChild(el("h2", null, t("Results for “{0}”", { 0: s.q })));
   const chips = el("div", "chips");
   const scoped = s.scope && chats.find((c) => c.id === s.scope);
   for (const [label, scope] of [[t("All chats"), null], ...(current || scoped ? [[t("In {0}", { 0: (scoped || current).title }), (scoped || current).id]] : [])]) {
@@ -598,6 +606,8 @@ function drawResults() {
     closeResults();
   });
   head.append(chips, x);
+  const sub = el("div", "res-sub");
+  sub.appendChild(el("h3", null, t("Messages")));
   const list = el("ul", "hits");
   if (!s.local) list.appendChild(el("li", "nothing", t("Searching…")));
   else if (!s.local.length) list.appendChild(el("li", "nothing", t("Nothing in the history here")));
@@ -613,7 +623,7 @@ function drawResults() {
     b.addEventListener("click", moreFromTeams);
     more.appendChild(b);
   }
-  box.replaceChildren(head, list, more);
+  box.replaceChildren(head, sub, list, more);
 }
 
 async function openHit(h) {

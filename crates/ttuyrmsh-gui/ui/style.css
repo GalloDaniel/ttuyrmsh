@@ -94,11 +94,13 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
   position: absolute; right: 16px; font-size: 12px; color: var(--fg2);
   padding: 2px 10px; border-radius: 10px; background: var(--yellow-bg);
 }
+/* measured on Teams web: 664 px, centred, #fafafa, the magnifier in
+   from the left */
 .search {
-  display: flex; align-items: center; gap: 8px; width: min(560px, 50vw); height: 32px;
-  padding: 0 10px; background: var(--card); border-radius: 4px; color: var(--fg2);
+  display: flex; align-items: center; gap: 14px; width: min(664px, 50vw); height: 32px;
+  padding: 0 10px 0 25px; background: var(--quote-bg); border-radius: 4px; color: var(--fg-icon);
 }
-.search:focus-within { box-shadow: inset 0 -2px 0 var(--brand); }
+.search:focus-within { background: var(--card); box-shadow: inset 0 -2px 0 var(--brand); }
 .search input { flex: 1; border: 0; outline: 0; font: inherit; color: var(--fg); background: none; }
 .search .ico { width: 16px; height: 16px; }
 
@@ -498,10 +500,28 @@ blockquote.quote[data-mid]:hover { border-left-color: var(--brand); }
 
 /* ---- search results ---- */
 .results { grid-area: conv; background: var(--bg); overflow-y: auto; min-width: 0; min-height: 0; padding: 16px 0 24px; }
-.res-head { max-width: 900px; margin: 0 auto; padding: 0 24px 8px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.res-head h2 { margin: 0; font-size: 16px; flex: 1; }
-.res-head .chips { padding: 0; flex: 1 1 100%; order: 3; align-items: center; }
-.hits { list-style: none; margin: 0 auto; padding: 0 24px; max-width: 900px; }
+/* measured on Teams web: a 664 px column; 32 px pills (the chosen one
+   lilac with a brand edge); cards with an 8 px corner and a soft shadow */
+.res-head { max-width: 712px; margin: 0 auto; padding: 0 24px 12px; display: flex; align-items: center; gap: 12px; border-bottom: 1px solid var(--line); }
+.res-head .chips { padding: 0; border: 0; flex: 1; gap: 12px; }
+.res-head .chips button { height: 32px; padding: 0 12px; font-size: 14px; border-color: var(--pane); background: var(--pane); color: var(--fg); }
+.res-head .chips button.on { background: var(--mine); border-color: var(--brand); color: var(--brand); font-weight: 600; }
+.res-sub { max-width: 712px; margin: 0 auto; padding: 20px 24px 8px; }
+.res-sub h3 { margin: 0; font-size: 14px; font-weight: 600; }
+.hits { list-style: none; margin: 0 auto; padding: 0 24px; max-width: 712px; }
+.scard {
+  margin: 8px 0 16px; padding: 16px; border-radius: 8px; background: var(--card); cursor: pointer; color: var(--fg2);
+  box-shadow: 0 0 2px rgba(0,0,0,calc(.12 * var(--shadow))), 0 1px 2px rgba(0,0,0,calc(.14 * var(--shadow)));
+}
+.scard:hover { box-shadow: 0 0 2px rgba(0,0,0,calc(.12 * var(--shadow))), 0 4px 8px rgba(0,0,0,calc(.14 * var(--shadow))); }
+.scard-conv { display: flex; align-items: center; gap: 12px; padding: 0 0 12px 4px; margin-bottom: 12px; border-bottom: 1px solid var(--line); font-size: 12px; }
+.scard-conv .avatar { width: 20px; height: 20px; font-size: 8px; }
+.scard-who { display: flex; align-items: flex-start; gap: 8px; }
+.scard-col { flex: 1; min-width: 0; }
+.scard-line { display: flex; align-items: center; gap: 8px; min-height: 28px; }
+.scard-who .avatar { width: 28px; height: 28px; font-size: 11px; margin-right: 0; }
+.scard-who .hit-when { margin-left: 0; font-size: 12px; color: var(--fg2); }
+.scard .snip { font-size: 14px; color: var(--fg-icon); }
 .hit {
   display: grid; grid-template-columns: 32px 1fr; column-gap: 12px; padding: 10px 12px; margin-bottom: 4px;
   background: var(--card); border-radius: 6px; cursor: pointer;
@@ -515,7 +535,7 @@ blockquote.quote[data-mid]:hover { border-left-color: var(--brand); }
 .snip { font-size: 13px; color: var(--fg2); overflow-wrap: anywhere; }
 .snip mark { background: var(--yellow-bg); color: var(--fg); border-radius: 2px; }
 .res-sep { padding: 14px 4px 6px; font-size: 12px; font-weight: 600; color: var(--fg2); }
-.res-more { max-width: 900px; margin: 8px auto 0; padding: 0 24px; }
+.res-more { max-width: 712px; margin: 8px auto 0; padding: 0 24px; }
 
 /* ---- panels ---- */
 .pinned-rows { list-style: none; margin: 0; padding: 4px 16px 0; }

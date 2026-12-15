@@ -189,6 +189,7 @@ DICT.pt = {
   "Meeting made; no address for {who}": "Reunião criada; sem endereço para {who}",
   "Meeting reminders": "Lembretes de reunião",
   "Meetings": "Reuniões",
+  "Messages": "Mensagens",
   "Microsoft Teams meeting": "Reunião do Microsoft Teams",
   "More": "Mais",
   "More actions": "Mais ações",
