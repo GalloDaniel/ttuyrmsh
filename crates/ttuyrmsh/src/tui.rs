@@ -29,6 +29,7 @@ mod calls;
 mod agenda;
 mod talkback;
 mod schedule;
+mod preview;
 mod chatlist;
 mod conversation;
 mod people;
@@ -153,6 +154,8 @@ enum Msg {
     ScheduledList(Result<Vec<ttuyrmsh_core::scheduled::Scheduled>>),
     /// one scheduled or cancelled: what to say
     ScheduleChanged(Result<String>),
+    /// an image's preview, made for `cols`×`rows` cells
+    Preview { url: String, cols: u16, rows: u16, res: Result<ratatui_image::protocol::Protocol> },
     /// read those days again (after an answer or a new meeting)
     AgendaReload(chrono::NaiveDate, chrono::NaiveDate),
     /// (words, chat, first result asked) and what Teams' search found
@@ -473,6 +476,8 @@ struct App {
     talkback: talkback::Talkback,
     /// ⏱ Teams' scheduled send
     sched: schedule::Sched,
+    /// image previews (--previews)
+    previews: preview::Previews,
     /// nicknames are in `names`; tags here
     own: own::Own,
     /// a call that started in a chat (chat id, when): Alt+J joins it
@@ -582,9 +587,11 @@ fn set_mouse(on: bool) {
     let _ = out.flush();
 }
 
-pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill: bool) -> Result<()> {
+pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill: bool, previews: bool) -> Result<()> {
     let mut session = Session::load()?;
     session.ensure_fresh(&http).await?;
+    // how the terminal draws images: asked before anything reads keys
+    let previews = if previews { preview::Previews::start() } else { preview::Previews::default() };
     let me = session.me.clone();
     let display_name = session.display_name.clone();
     let backend = Arc::new(Backend {
@@ -842,6 +849,7 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         agenda: Default::default(),
         talkback: Default::default(),
         sched: Default::default(),
+        previews,
         own: Default::default(),
         reminders_loading: false,
         reminders_filter: None,
@@ -1273,6 +1281,7 @@ impl App {
             Msg::Rewritten(res) => self.rewritten(res),
             Msg::ScheduledList(res) => self.scheduled_loaded(res),
             Msg::ScheduleChanged(res) => self.schedule_changed(res),
+            Msg::Preview { url, cols, rows, res } => self.preview_ready(url, cols, rows, res),
             Msg::ReloadReminders => self.load_reminders(),
             Msg::Saved(res) => {
                 self.saved_loading = false;
@@ -1881,7 +1890,8 @@ impl App {
         let mut right = area.right();
         if self.stats {
             if let Some((rss, peak)) = crate::util::rss_kib() {
-                let s = format!(" RSS {} · peak {} ", crate::util::mib(rss), crate::util::mib(peak));
+                let shown = if self.previews.on { format!(" · previews {}", self.previews.protocol()) } else { String::new() };
+                let s = format!(" RSS {} · peak {}{shown} ", crate::util::mib(rss), crate::util::mib(peak));
                 let w = (width_of(&s) as u16).min(right - area.x);
                 right -= w;
                 let r = Rect::new(right, area.y, w, 1);

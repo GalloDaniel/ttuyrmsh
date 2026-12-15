@@ -46,6 +46,11 @@ struct Cli {
     /// Don't download chat history in the background (for local search)
     #[arg(long)]
     no_backfill: bool,
+
+    /// Image previews in the conversation, from Teams' reduced images
+    /// (kitty, sixel, iTerm2 or, elsewhere, half blocks); a few MB more
+    #[arg(long)]
+    previews: bool,
     /// Without a command, ttuyrmsh opens the terminal UI
     #[command(subcommand)]
     cmd: Option<Cmd>,
@@ -180,7 +185,7 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     let http = http_client();
     let Some(cmd) = cli.cmd else {
-        return tui::run(http, !cli.no_notify, !cli.no_mouse, cli.stats, !cli.no_backfill).await;
+        return tui::run(http, !cli.no_notify, !cli.no_mouse, cli.stats, !cli.no_backfill, cli.previews).await;
     };
     match cmd {
         Cmd::Login { tenant, manual } => login(&http, &tenant, manual).await,

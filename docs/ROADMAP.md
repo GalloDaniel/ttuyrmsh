@@ -48,13 +48,12 @@ screen lives in memory.
 
 ## Open questions
 
-- **Inline image previews: build them?** The measurements (Experiments)
-  say a preview fits the budget only from Teams' reduced image; the
-  user decides whether it is wanted. Not measured: behaviour inside tmux
-  (not installed here; ratatui-image wraps its output for tmux, which
-  needs `set -g allow-passthrough on`), and how each real terminal draws
-  it (only the in-process cost was measured, off screen).
-
+- **Image previews inside tmux and in each real terminal (the user).**
+  `--previews` asks the terminal how it draws images; only the half
+  blocks were seen here (the test pty answers no query). To try: kitty,
+  WezTerm or Ghostty (kitty protocol), foot or Konsole (sixel), and
+  inside tmux with `set -g allow-passthrough on` (tmux is not installed
+  here).
 - **Answering an invitation and joining a meeting (the user).** The
   agenda's `a`/`t`/`d` (and `A`/`T`/`D` with a message) call Graph's
   documented `accept`/`tentativelyAccept`/`decline` with `sendResponse`,
@@ -749,6 +748,20 @@ to be confirmed with `inventory`):
     halfblocks or iTerm2 before sixel/kitty when the terminal offers
     several. Still off by default. Not built: whether to is in Open
     questions, with tmux, which this machine does not have.
+  - Done, `--previews` (the user, 2026-12-15: "the thumbnail could work";
+    `tui/preview.rs`). Teams keeps several views of each pasted image:
+    `imgo`, which messages link, is already reduced (800×600, 41 KB for a
+    3 MB photo); `imgpsh_thumbnail_sx` is 360×270 (12 KB); the original
+    is `imgpsh_fullsize`. A preview comes from the thumbnail, else `imgo`,
+    never the original; the decode is capped at 8 MB, one at a time on a
+    worker; the room under the 📷 box is sized from the message's
+    width/height (40 columns and 12 rows at most); only the previews on
+    screen plus 6 are kept. The protocol is the one the terminal answers
+    (else half blocks), shown in `--stats`. A click opens the image as
+    before. Measured in Notes with a phone photo, half blocks: 46.5–47.7
+    MB against 45.5–46.6 MB without. Left out: GIFs and images from
+    other hosts (the 📷/🎬 box only), forwarded messages' images, and a
+    choice of protocol other than the terminal's.
 
 ## Housekeeping
 

@@ -78,6 +78,8 @@ pub struct Rich {
     pub text: String,
     /// link targets, by index (see `style::link`)
     pub links: Vec<String>,
+    /// an image's width and height as the message gives them, by link index
+    pub image_sizes: std::collections::HashMap<usize, (u32, u32)>,
 }
 
 /// Teams message HTML -> text with formatting marks (see `style`).
@@ -85,7 +87,8 @@ pub fn to_rich(html: &str) -> Rich {
     let mut w = Writer { rich: true, ..Writer::default() };
     feed(&mut w, html);
     let links = std::mem::take(&mut w.links);
-    Rich { text: w.finish(), links }
+    let image_sizes = std::mem::take(&mut w.image_sizes);
+    Rich { text: w.finish(), links, image_sizes }
 }
 
 fn feed(w: &mut Writer, html: &str) {
@@ -238,6 +241,7 @@ struct Writer {
     marked_colors: Option<u8>,
     link: Option<usize>,
     links: Vec<String>,
+    image_sizes: std::collections::HashMap<usize, (u32, u32)>,
     /// style of the last mark written on the current line (None: no mark yet)
     marked: Option<u32>,
     /// open table cells: paragraphs and breaks inside stay on the row
@@ -347,6 +351,10 @@ impl Writer {
             self.push_visible(' ');
         }
         self.links.push(src);
+        let size = |name| attr(tag, name).and_then(|v| v.trim().parse::<u32>().ok()).filter(|&n| n > 0);
+        if let (Some(w), Some(h)) = (size("width"), size("height")) {
+            self.image_sizes.insert(self.links.len() - 1, (w, h));
+        }
         let code = style::with_link(style::IMAGE, Some(self.links.len() - 1));
         self.out.push(char::from_u32(style::MARK_BASE + code).unwrap_or(' '));
         self.marked = Some(code);
@@ -1035,6 +1043,7 @@ mod tests {
         assert_eq!(t, format!("olha {{{}}}\u{a0}📷\u{a0}image\u{a0}", with_link(IMAGE, Some(0))));
         assert_eq!(links, ["https://x.asyncgw.teams.microsoft.com/v1/objects/0-a/views/imgo"]);
         assert_eq!(to_plain(img), "olha[image]");
+        assert_eq!(to_rich(img).image_sizes.get(&0), Some(&(608, 92)));
         let (t, _) = rich(r#"<img src="https://media2.giphy.com/m/giphy.gif" width="1" height="1">"#);
         assert!(t.ends_with("\u{a0}🎬\u{a0}GIF\u{a0}"), "{t}");
         // mentions

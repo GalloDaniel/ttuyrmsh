@@ -57,6 +57,27 @@ pub struct Opts<'a> {
     pub read_up_to: Option<u64>,
     /// "Seen" (or "Seen by 2 of 4") under your message when it is the last
     pub seen: Option<&'a str>,
+    /// room under each image for its preview (`--previews`)
+    pub previews: bool,
+}
+
+/// The most rows and columns a preview takes.
+pub const PREVIEW_ROWS: usize = 12;
+pub const PREVIEW_COLS: usize = 40;
+
+/// Columns and rows for an image of `size` pixels (cells are about twice
+/// as tall as wide), within `room` columns.
+pub fn preview_cells(size: Option<(u32, u32)>, room: usize) -> (usize, usize) {
+    let cols = PREVIEW_COLS.min(room).max(4);
+    let Some((w, h)) = size else { return (cols, PREVIEW_ROWS * 2 / 3) };
+    let (w, h) = (w.max(1) as f64, h.max(1) as f64);
+    let rows = (cols as f64 * h / w / 2.0).round() as usize;
+    if rows > PREVIEW_ROWS {
+        // tall: fewer columns
+        ((PREVIEW_ROWS as f64 * 2.0 * w / h).round().max(4.0) as usize, PREVIEW_ROWS)
+    } else {
+        (cols, rows.max(2))
+    }
 }
 
 /// How long each step of the typing dots lasts.
@@ -117,6 +138,9 @@ pub enum Target {
     Link(String),
     /// an image in a message (its URL): download and open
     Image(String),
+    /// (layout) the room for an image's preview, one per row; a click opens
+    /// it as `Image` does
+    Preview(String),
     /// a file's ⤓: download it (its address, its name)
     Download { url: String, name: String },
     /// a reply's quote: go to the quoted message (its id)
@@ -513,6 +537,7 @@ impl Block {
 
 /// Rows for a message's HTML (no reply quote, no forwards) in a bubble of
 /// color `bg`; `people`: mention item ids and their MRIs.
+#[allow(clippy::too_many_arguments)]
 fn rich_rows(
     body: &str,
     people: &[(String, String)],
@@ -521,6 +546,7 @@ fn rich_rows(
     dim: Style,
     accent: Color,
     bg: Color,
+    previews: bool,
 ) -> Vec<Row> {
     let mut rows = Vec::new();
     let mut rich = html::to_rich(body);
@@ -586,6 +612,20 @@ fn rich_rows(
                     && l.iter().all(|c| c.1 & style::IMAGE != 0 || c.0.is_whitespace());
                 if image_only {
                     rows.extend(padded_row(row, bg));
+                    // the preview's room, below: Teams' own images only
+                    // (their reduced views), never a GIF
+                    let link = l.iter().find_map(|c| (c.1 & style::IMAGE != 0).then(|| style::link(c.1)).flatten());
+                    let gif = plain.contains("GIF");
+                    if let Some(i) = link.filter(|_| previews && !gif) {
+                        if let Some(url) = rich.links.get(i).filter(|u| ttuyrmsh_core::media::is_teams_media(u)) {
+                            let (cols, n) = preview_cells(rich.image_sizes.get(&i).copied(), max_inner);
+                            for _ in 0..n {
+                                let mut r = Row::new(vec![Span::styled(" ".repeat(cols), Style::new().bg(bg))], cols);
+                                r.hits.push((0, cols, Target::Preview(url.clone())));
+                                rows.push(r);
+                            }
+                        }
+                    }
                 } else {
                     rows.push(row);
                 }
@@ -604,7 +644,7 @@ fn forward_rows(who: &str, inner: &str, people: &[(String, String)], bg: Color, 
     let head = format!("↪ {}", crate::util::fit(who, room.saturating_sub(2)).trim_end());
     let mut inside = vec![Row::new(vec![Span::styled(head.clone(), Style::new().fg(DIM).bg(qbg))], width_of(&head))];
     let text = Style::new().fg(Color::Rgb(225, 225, 225)).bg(qbg);
-    inside.extend(rich_rows(inner, people, room, text, Style::new().fg(DIM).bg(qbg), accent, qbg));
+    inside.extend(rich_rows(inner, people, room, text, Style::new().fg(DIM).bg(qbg), accent, qbg, false));
     let box_w = inside.iter().map(|r| r.width).max().unwrap_or(0).min(room) + 3;
     let edge = |block: &str| Row::new(vec![Span::styled(block.repeat(box_w), Style::new().fg(qbg).bg(bg))], box_w);
     let mut out = vec![edge("▄")];
@@ -708,7 +748,7 @@ fn message_rows(m: &Message, o: &Opts, bg: Color, accent: Color, max_inner: usiz
     // forwarded messages: boxes after the comment, as Teams shows them
     let (body, forwards) = html::split_forwards(&body);
     let people = mention_mris(m);
-    rows.extend(rich_rows(&body, &people, max_inner, text_style, dim, accent, bg));
+    rows.extend(rich_rows(&body, &people, max_inner, text_style, dim, accent, bg, o.previews));
     let senders = m.forwarded_senders();
     for (n, inner) in forwards.iter().enumerate() {
         if !rows.is_empty() {
@@ -1558,7 +1598,7 @@ fn private_block(out: &mut Rendered, m: &Message, o: &Opts) {
     let width = o.width.saturating_sub(3).max(10);
     let bg = if selected { Color::Rgb(56, 44, 72) } else { PRIVATE_BG };
     let text = Style::new().fg(if role == "me" { Color::Rgb(170, 170, 185) } else { Color::Rgb(215, 205, 230) });
-    let rows = rich_rows(m.content.as_deref().unwrap_or(""), &[], width.saturating_sub(2), text, Style::new().fg(DIM), PRIVATE_FG, bg);
+    let rows = rich_rows(m.content.as_deref().unwrap_or(""), &[], width.saturating_sub(2), text, Style::new().fg(DIM), PRIVATE_FG, bg, false);
     if !out.lines.is_empty() {
         out.lines.push(Line::from(""));
     }
@@ -1755,6 +1795,7 @@ mod tests {
                 seen,
                 saved: &saved,
                 reminded: &reminded,
+                previews: false,
             };
             out.push_str(&format!("── selected: {selected:?}{}\n", if seen.is_some() { ", up to my reply, seen" } else { "" }));
             for l in render(msgs, &o).lines {
@@ -1787,7 +1828,7 @@ mod tests {
     #[test]
     fn blocks_spaced_as_teams() {
         let html = "<p>intro</p><p>more</p><ul><li>a<ul><li>b</li></ul></li></ul><ol><li>one</li></ol><blockquote>q</blockquote><p>end</p>";
-        let rows = rich_rows(html, &[], 40, Style::new(), Style::new(), Color::Blue, Color::Black);
+        let rows = rich_rows(html, &[], 40, Style::new(), Style::new(), Color::Blue, Color::Black, false);
         let text: Vec<String> = rows.iter().map(|r| r.spans.iter().map(|s| s.content.as_ref()).collect::<String>().trim().to_string()).collect();
         assert_eq!(text, ["intro", "more", "", "• a", "• b", "", "1. one", "", "▎ q", "", "end"]);
     }
@@ -1847,6 +1888,7 @@ mod tests {
                     pinned: &pinned,
                     saved: &marked,
                     reminded: &marked,
+                    previews: true,
                     // someone typing, at different steps of the dots
                     typing: &typing,
                     frame: width,

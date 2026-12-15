@@ -418,11 +418,11 @@ impl App {
             T::Message(k) | T::Reply(k) | T::Edit(k) | T::More(k) | T::ReactMenu(k) => k.clone(),
             T::React { msg, .. } => msg.clone(),
             T::Link(url) if self.picking.is_none() => return self.open_link(url.clone()),
-            T::Image(url) if self.picking.is_none() => return self.open_image(url.clone()),
+            T::Image(url) | T::Preview(url) if self.picking.is_none() => return self.open_image(url.clone()),
             T::Download { url, name } if self.picking.is_none() => return self.download_file(url.clone(), name.clone()),
             T::Quoted(id) if self.picking.is_none() => return self.go_to_quoted(id.clone()),
             T::Person(mri) if self.picking.is_none() => return self.open_card(mri.clone(), x, y + 1),
-            T::Link(_) | T::Image(_) | T::Download { .. } | T::Quoted(_) | T::Person(_) | T::Bar(_) => return,
+            T::Link(_) | T::Image(_) | T::Preview(_) | T::Download { .. } | T::Quoted(_) | T::Person(_) | T::Bar(_) => return,
         };
         // picking messages to forward: a click picks or unpicks
         if self.picking.is_some() {
@@ -449,7 +449,7 @@ impl App {
                 self.picker = None;
                 self.toggle_reaction(&key);
             }
-            T::Link(_) | T::Image(_) | T::Download { .. } | T::Quoted(_) | T::Person(_) | T::Bar(_) => {}
+            T::Link(_) | T::Image(_) | T::Preview(_) | T::Download { .. } | T::Quoted(_) | T::Person(_) | T::Bar(_) => {}
         }
     }
 
@@ -818,6 +818,7 @@ impl App {
             today: chrono::Local::now().date_naive(),
             read_up_to: self.unread_from.as_ref().filter(|(c, _)| *c == id).map(|(_, h)| *h),
             seen: seen.as_deref(),
+            previews: self.previews.on,
         };
         let rendered = match self.history.get(&id) {
             Some(h) => bubbles::render(&self.with_privates(&id, h), &opts),
@@ -906,6 +907,7 @@ impl App {
         shown.extend(lines[start..end].iter().cloned());
         f.render_widget(Paragraph::new(shown), inner);
         self.chat_area = inner;
+        self.draw_previews(f, inner, &rendered_hits, start, end, pad);
         for h in rendered_hits {
             if (start..end).contains(&h.line) {
                 let row = (pad + h.line - start) as u16;
