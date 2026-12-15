@@ -391,7 +391,17 @@ to be confirmed with `inventory`):
    text stays only in the compressed `raw`; accents ignored), filled as
    messages are stored and, for what came before, in steps at start
    (305k messages: 7.5 s, +10% file size; a search takes ~6 ms). `Ctrl+F`
-   in the TUI, `ttuyrmsh search` in the CLI. Not yet: server search. **Adaptive cards** rendering.
+   in the TUI, `ttuyrmsh search` in the CLI. Server search done: the
+   request Teams web's search box sends (`POST
+   substrate.office.com/searchservice/api/v2/query`, entity `Message`,
+   source `Teams`, a Substrate token from our own login), one chat with
+   `AND ClientThreadId:"…"`, paged by `from`. In the search panel
+   `Ctrl+S` asks it (each press the next 25; nothing goes out before):
+   its results join the cache's, newest first, ☁ on the ones the cache
+   did not have, Enter opens them as any other (older pages load until
+   the message is there). `ttuyrmsh search --server` in the CLI. A
+   result's text is Microsoft Search's preview (plain, ~130 chars).
+   **Adaptive cards** rendering.
 9. **Calendar**, built from what Teams itself offers. Same RAM rule as
    history: events in SQLite, only the visible ones in memory.
    - **Map first.** Export a HAR from the Teams web calendar while

@@ -134,6 +134,8 @@ enum Msg {
     Saved(Result<(Vec<SavedRef>, HashMap<String, Message>)>),
     Reminders(Result<Vec<ReminderRef>>),
     Calls(Result<Vec<ttuyrmsh_core::calls::CallLog>>),
+    /// (words, chat, first result asked) and what Teams' search found
+    ServerSearch(String, Option<String>, u32, Result<ttuyrmsh_core::search::Found>),
     /// read the reminders again (after a change)
     ReloadReminders,
     Synced(Result<Vec<Event>>),
@@ -276,7 +278,16 @@ struct Search {
     back: Option<Focus>,
     /// only this chat (Teams' search in the chat's header); Tab widens
     scope: Option<String>,
+    /// Teams' server search, asked with Ctrl+S: ids it found that the cache
+    /// does not have
+    cloud: HashSet<String>,
+    /// the server's next page and its total; `None` until asked
+    server: Option<(u32, u64)>,
+    server_loading: bool,
 }
+
+/// How many results a server search page brings.
+const SERVER_PAGE: u32 = 25;
 
 /// The new chat being set up: who, and the name being typed.
 #[derive(Default)]
@@ -2175,6 +2186,7 @@ impl App {
             Msg::ReloadSaved => self.load_saved(),
             Msg::Reminders(res) => self.on_reminders(res),
             Msg::Calls(res) => self.calls_loaded(res),
+            Msg::ServerSearch(q, scope, from, res) => self.server_found(q, scope, from, res),
             Msg::ReloadReminders => self.load_reminders(),
             Msg::Saved(res) => {
                 self.saved_loading = false;
@@ -3080,6 +3092,9 @@ impl App {
             KeyCode::PageDown => st.sel = (st.sel + 10).min(st.found.len().saturating_sub(1)),
             KeyCode::PageUp => st.sel = st.sel.saturating_sub(10),
             KeyCode::Enter => return self.open_search_result(),
+            // Teams' own search: what the cache never downloaded (each
+            // press brings the next page)
+            KeyCode::Char('s') if k.modifiers.contains(KeyModifiers::CONTROL) => return self.search_server(),
             // this chat / every chat
             KeyCode::Tab => {
                 st.scope = match st.scope.take() {
@@ -3102,10 +3117,70 @@ impl App {
         if changed {
             let q = st.query.clone();
             st.sel = 0;
+            st.cloud.clear();
+            st.server = None;
+            st.server_loading = false;
             st.found = match &self.backend.cache {
                 Some(cache) if q.trim().chars().count() >= 2 => cache.search_in(&q, st.scope.as_deref(), 200).unwrap_or_default(),
                 _ => Vec::new(),
             };
+        }
+    }
+
+    /// Asks Teams' search for the words (the next page when asked before).
+    fn search_server(&mut self) {
+        let Some(st) = self.search.as_mut() else { return };
+        let q = st.query.trim().to_string();
+        if q.chars().count() < 2 || st.server_loading {
+            return;
+        }
+        let from = match st.server {
+            Some((next, total)) if u64::from(next) >= total => {
+                self.status = "Teams' search has nothing more".into();
+                return;
+            }
+            Some((next, _)) => next,
+            None => 0,
+        };
+        st.server_loading = true;
+        let scope = st.scope.clone();
+        let (b, tx) = (self.backend.clone(), self.tx.clone());
+        tokio::spawn(async move {
+            let res = async {
+                let mut s = b.session.lock().await;
+                s.ensure_fresh(&b.http).await?;
+                ttuyrmsh_core::search::messages(&b.http, &mut s, &q, scope.as_deref(), from, SERVER_PAGE).await
+            }
+            .await;
+            let _ = tx.send(Msg::ServerSearch(q, scope, from, res));
+        });
+    }
+
+    /// Teams' results join the cache's, newest first; the ones the cache
+    /// had already stay as they were.
+    fn server_found(&mut self, q: String, scope: Option<String>, from: u32, res: Result<ttuyrmsh_core::search::Found>) {
+        let Some(st) = self.search.as_mut() else { return };
+        if st.query.trim() != q || st.scope != scope {
+            return;
+        }
+        st.server_loading = false;
+        match res {
+            Ok(found) => {
+                let n = found.messages.len() as u32;
+                st.server = Some((from + n.max(1), if n == 0 { 0 } else { found.total }));
+                let sel = st.found.get(st.sel).and_then(|(_, m)| m.id.clone());
+                let have: HashSet<String> = st.found.iter().filter_map(|(_, m)| m.id.clone()).collect();
+                for (conv, m) in found.messages {
+                    if let Some(id) = m.id.clone().filter(|id| !have.contains(id)) {
+                        st.cloud.insert(id);
+                        st.found.push((conv, m));
+                    }
+                }
+                st.found.sort_by_key(|(_, m)| std::cmp::Reverse(m.sort_key().0));
+                st.sel = sel.and_then(|id| st.found.iter().position(|(_, m)| m.id.as_deref() == Some(id.as_str()))).unwrap_or(0);
+                self.status = format!("Teams' search: {} of {}", from + n, found.total);
+            }
+            Err(e) => self.status = format!("Teams' search: {e:#}"),
         }
     }
 
@@ -3140,11 +3215,13 @@ impl App {
         self.chat_area = Rect::default();
         self.input_area = Rect::default();
         let Some(st) = &self.search else { return };
-        let count = match st.found.len() {
+        let count = match (st.found.len(), st.server) {
             _ if st.query.trim().chars().count() < 2 => String::new(),
-            0 => " · nothing found ".into(),
-            200 => " · the newest 200 ".into(),
-            n => format!(" · {n} found "),
+            _ if st.server_loading => " · asking Teams… ".into(),
+            (n, Some((_, total))) => format!(" · {n} shown, Teams has {total} · Ctrl+S more "),
+            (0, None) => " · nothing here · Ctrl+S ask Teams ".into(),
+            (200, None) => " · the newest 200 · Ctrl+S ask Teams ".into(),
+            (n, None) => format!(" · {n} found · Ctrl+S ask Teams "),
         };
         let title = match st.scope.as_deref().and_then(|id| self.conv(id)) {
             Some(c) => format!(" Search in {} ", fit(&self.title(c), 40).trim_end()),
@@ -3168,6 +3245,7 @@ impl App {
             let what = if st.scope.is_some() { "in this chat (Tab: every chat)" } else { "in every chat (Tab: just the open one)" };
             lines.push(Line::styled(format!("  Type words to find messages {what}; 2+ letters, accents and case don't matter."), dim));
             lines.push(Line::styled("  It searches what is on this computer: chats the history download has reached.", dim));
+            lines.push(Line::styled("  Ctrl+S asks Teams' own search too (☁ marks what the cache did not have).", dim));
         }
         let words: Vec<String> = fold(&st.query).split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect();
         // two lines a result; keep the selected one on screen
@@ -3179,7 +3257,8 @@ impl App {
             let bg = if on { Style::new().bg(Color::Rgb(45, 50, 70)) } else { Style::new() };
             let chat = self.conv(conv).map(|c| self.title(c)).unwrap_or_else(|| "(not in your list)".into());
             let who = if m.sender_mri() == Some(self.me.as_str()) { "you".to_string() } else { self.sender_name(m) };
-            let head = format!(" {} · {} · {}", chat, crate::util::dated_time(m.time()), who);
+            let cloud = if m.id.as_ref().is_some_and(|id| st.cloud.contains(id)) { "☁ " } else { "" };
+            let head = format!(" {cloud}{} · {} · {}", chat, crate::util::dated_time(m.time()), who);
             lines.push(Line::from(Span::styled(fit(&head, width), bg.add_modifier(Modifier::BOLD))));
             lines.push(snippet_line(&html::to_plain(m.content.as_deref().unwrap_or("")), &words, width, bg));
             lines.push(Line::from(""));
