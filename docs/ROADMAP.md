@@ -48,11 +48,20 @@ screen lives in memory.
 
 ## Open questions
 
-- **Scheduled send (step 12), not mapped yet.** In Teams web, with text in
-  Notes' box, a right-click on Send opened no menu, and the box has no
-  "schedule" button. Next: the send button's long press or its ⌄ beside
-  it, still in Notes, reading the request before anything is sent. Needs:
-  another session (or the user pointing at where Teams offers it).
+- **Scheduled send (step 12), half mapped.** What the bundles and the
+  service say: a scheduled message is a draft, `draftType:
+  "ScheduledDraft"`, `draftDetails: {sendAt: "<ms>"}`, `innerThreadId:
+  "<chat>[;messageid=<reply root>]"` (a plain roamed draft is
+  `"RegularDraft"`), kept in the user's drafts stream
+  (`19:teamsstream_drafts_<user guid>`, alias `48:drafts`), reached at
+  `{chatsvc}/v1/users/ME/drafts`; web schedules 7 days ahead at most
+  (`scheduleMessageDayLimit`), desktop 120. Here that stream does not
+  exist yet (`LocationLookupFailed`, then `ThreadNotFound` on a POST): it
+  is made the first time a draft roams, and the code that makes it is in
+  a chunk headless Teams web never loaded (a right-click on Send opened
+  no menu, in Notes). Needs the user: schedule one message to Notes in
+  Teams desktop once (Send ▸ right-click ▸ Schedule message), then the
+  drafts route can be read and the request copied.
 
 - **Answering an invitation and joining a meeting (the user).** The
   agenda's `a`/`t`/`d` (and `A`/`T`/`D` with a message) call Graph's
