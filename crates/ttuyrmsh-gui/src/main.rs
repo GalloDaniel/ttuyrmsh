@@ -10,6 +10,7 @@
 //! script, and the window cannot navigate away from the app.
 
 mod alerts;
+mod claude;
 mod find;
 mod list;
 mod panels;
@@ -487,6 +488,11 @@ fn main() {
             people::set_note,
             people::statuses,
             alerts::viewing,
+            claude::privates,
+            claude::remove_private,
+            claude::summarize,
+            claude::rewrites,
+            claude::rewrite,
             list::sections,
             list::move_chat,
             list::mute,

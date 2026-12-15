@@ -694,7 +694,11 @@ there when the other needs it. Checked items are done in the GUI.
       chat in view while focused), calls started, meetings at their
       reminder; `TTUYRMSH_GUI_NO_NOTIFY` turns them off (bench/gui.py does)
 - Activity is left out, as in the TUI (see Out for now)
-- [ ] AI: summarize, rewrite
+- [x] AI (`ai.rs`, now in the core): a summary of the chat (its menu:
+      80 messages, 24 hours, 7 days) kept as a private line, shown at the
+      chat's end with the TUI's own (talkback, drafts: use, copy, remove);
+      the composer's rewrites (✦), undoable with Ctrl+Z. The talkback
+      (asking Claude about the chat) stays in the TUI for now
 
 
 - **Benchmark against Teams web**, same machine, same chats: start-up

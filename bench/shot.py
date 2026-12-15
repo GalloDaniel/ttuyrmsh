@@ -81,6 +81,8 @@ MOCK = """
         { file: false, name: "https://example.com/tema-escuro", url: "https://example.com/tema-escuro", who: "Ana Souza", time: new Date(Date.now() - 86400e3).toISOString(), msg: "30" },
       ];
       case "around": return [];
+      case "privates": return a.conv === "19:design@thread.v2" ? [{ id: 1, ts: Date.now() - 600e3, role: "claude", markdown: "", html: "<p><strong>Summary: The last 8 messages</strong></p><ul><li>A nova tela de chats saiu; a lista ficou mais leve.</li><li>Limite de memória combinado: 250 MB com tudo ligado.</li><li>Em aberto: ajustar o espaçamento entre as bolhas (Bia).</li></ul>" }] : [];
+      case "rewrites": return [[0, "Rewrite, clearer"], [1, "Shorten"], [2, "More formal"], [3, "More casual"], [4, "Translate to English"], [5, "Translate to Portuguese"]];
       case "presence": return Object.fromEntries(a.mris.map((m, i) => [m, { availability: ["Available", "Busy", "Away"][i % 3], activity: ["Available", "InAMeeting", "Away"][i % 3], note: i === 0 ? "De férias até 5/1 🌴" : null, out_of_office: false }]));
       case "profile": return { mri: a.mri, name: "Ana Souza", email: "ana@example.com", job: "Product designer", department: "Design", company: "Lume", guest: false, presence: { availability: "Available", activity: "Available", note: "De férias até 5/1 🌴", out_of_office: false } };
       case "people_search": return [{ mri: "8:orgid:1", name: "Ana Souza", detail: "Product designer" }, { mri: "8:orgid:4", name: "Ana Paula Reis", detail: "ana.reis@example.com" }];
@@ -184,6 +186,15 @@ SCENES = {
   i.value = "ana";
   i.dispatchEvent(new Event("input"));
   await new Promise((r) => setTimeout(r, 400));
+  return true;
+})()
+""",
+    "claude": """
+(async () => {
+  closeMention();
+  setContext(null);
+  document.getElementById("claude-btn").click();
+  await new Promise((r) => setTimeout(r, 150));
   return true;
 })()
 """,

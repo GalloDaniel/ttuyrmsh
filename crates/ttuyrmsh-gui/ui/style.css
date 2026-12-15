@@ -412,3 +412,15 @@ blockquote.quote[data-mid]:hover { border-left-color: var(--brand); }
 .found .avatar { width: 26px; height: 26px; font-size: 10px; }
 .found .detail { margin-left: auto; color: var(--fg3); font-size: 12px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; max-width: 45%; }
 .modal .field { width: 100%; box-sizing: border-box; margin-bottom: 8px; }
+
+/* ---- Claude ---- */
+.privates { max-width: 1100px; margin: 12px auto 0; padding: 0 24px; display: flex; flex-direction: column; gap: 6px; }
+.priv-head { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--fg3); }
+.priv-head .ico { width: 13px; height: 13px; color: #8764b8; }
+.priv { border-left: 3px solid #8764b8; background: #f6f2fb; border-radius: 6px; padding: 8px 12px; }
+.priv.me { border-left-color: var(--fg3); background: var(--card); }
+.priv .meta { display: flex; gap: 8px; font-size: 12px; color: var(--fg2); margin-bottom: 4px; }
+.priv .meta .who { font-weight: 600; }
+.priv .body { overflow-wrap: anywhere; }
+.priv .body p { margin: 4px 0; }
+.priv .hit-tools { margin-top: 6px; }

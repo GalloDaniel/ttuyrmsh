@@ -232,6 +232,8 @@ function chatMenu(c, anchor) {
     { label: "Nickname…", act: () => ownDialog(c, "Nickname", "Only you see it, only here. Empty takes it away.", c.title !== c.real ? c.title : "", "set_nick", "nick") },
     { label: "Tags…", act: () => ownDialog(c, "Tags", "Only here: #tag filters the list. Separate with spaces or commas.", c.tags.map((t) => "#" + t).join(" "), "set_tags", "tags") },
     { label: "Copy link", act: () => { copy(c.link); toast("Link copied"); } },
+    "-",
+    { label: "Summarize with Claude ▸", keep: true, act: () => showMenu(summarizeItems(c), anchor) },
   ].filter(Boolean), anchor);
 }
 
@@ -347,6 +349,9 @@ async function openChat(id) {
   msgs.forEach((m, i) => frag.appendChild(item(i)));
   $("msgs").replaceChildren(frag);
   drawSeen();
+  privates = [];
+  drawPrivates();
+  loadPrivates(c);
   const box = $("messages");
   box.scrollTop = box.scrollHeight;
   const line = $("msgs").querySelector(".newline");
@@ -1029,6 +1034,95 @@ function tellViewing() {
 }
 window.addEventListener("focus", tellViewing);
 window.addEventListener("blur", tellViewing);
+
+// ---- Claude: summaries and rewrites -------------------------------------------
+// Claude Code (`claude -p`, your own login), as the TUI's. A summary is a
+// private line: only here, kept in the cache (the TUI shows it too).
+
+let privates = [];
+
+async function loadPrivates(c) {
+  privates = await invoke("privates", { conv: c.id }).catch(() => []);
+  if (current === c) drawPrivates();
+}
+
+const ROLE = { me: "You, to Claude", claude: "Claude", draft: "Draft by Claude" };
+
+function drawPrivates() {
+  const box = $("privates");
+  box.hidden = !privates.length || !atNewest;
+  if (box.hidden) return box.replaceChildren();
+  const head = el("div", "priv-head");
+  head.append(icon("sparkle"), el("span", null, "Only you see these, kept on this computer"));
+  box.replaceChildren(head, ...privates.map((p) => {
+    const row = el("div", "priv " + p.role);
+    const meta = el("div", "meta");
+    meta.append(el("span", "who", ROLE[p.role] || p.role), el("span", "at", listTime(p.ts)));
+    const body = el("div", "body");
+    body.innerHTML = p.html; // sanitized in Rust
+    const tools = el("div", "hit-tools");
+    if (p.role === "draft") tools.appendChild(itemButton("Use in the box", "Edit and send it yourself", () => {
+      setEditor(p.html);
+      compose.focus();
+    }));
+    tools.append(
+      itemButton("Copy", "Copy the text", () => { copy(p.markdown); toast("Copied"); }),
+      itemButton("Remove", "Remove this line", async () => {
+        await invoke("remove_private", { id: p.id }).catch((e) => toast(String(e)));
+        loadPrivates(current);
+      }),
+    );
+    row.append(meta, body, tools);
+    return row;
+  }));
+}
+
+async function summarize(c, span, label) {
+  toast(`✦ Claude is summarizing ${label}…`);
+  try {
+    const p = await invoke("summarize", { conv: c.id, span });
+    if (current !== c) return toast(`✦ The summary of ${c.title} is ready`);
+    privates.push(p);
+    drawPrivates();
+    const box = $("messages");
+    box.scrollTop = box.scrollHeight;
+  } catch (e) {
+    toast(`✦ ${e}`);
+  }
+}
+
+function summarizeItems(c) {
+  return [
+    { label: "The last 80 messages", act: () => summarize(c, "", "the last 80 messages") },
+    { label: "The last 24 hours", act: () => summarize(c, "24h", "the last 24 hours") },
+    { label: "The last 7 days", act: () => summarize(c, "7d", "the last 7 days") },
+  ];
+}
+
+$("claude-btn").addEventListener("click", async (e) => {
+  if (isEmpty()) return toast("Write something first");
+  const anchor = e.currentTarget;
+  const list = await invoke("rewrites").catch(() => []);
+  showMenu(list.map(([how, label]) => ({
+    label,
+    act: async () => {
+      const before = compose.innerHTML;
+      toast(`✦ ${label}…`);
+      try {
+        const html = await invoke("rewrite", { htmlIn: composed().html, how });
+        if (compose.innerHTML !== before) return toast("✦ The box changed meanwhile: rewrite left out");
+        // as an edit, so Ctrl+Z brings the old text back
+        compose.focus();
+        document.execCommand("selectAll");
+        document.execCommand("insertHTML", false, html);
+        placeholder();
+        toast("✦ Rewritten · Ctrl+Z undoes it");
+      } catch (err) {
+        toast(`✦ ${err}`);
+      }
+    },
+  })), anchor);
+});
 
 // ---- people ------------------------------------------------------------------
 // Presence and the profile card, a group's members, new chats and groups,
