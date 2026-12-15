@@ -78,7 +78,19 @@ pub struct Event {
     pub attendees: usize,
     /// the attendees' names, as the invitation has them
     pub people: Vec<String>,
+    /// each attendee: name, address, and their answer ("accepted",
+    /// "tentativelyAccepted", "declined", "none"…)
+    pub guests: Vec<Guest>,
+    /// one occurrence of a series
+    pub recurring: bool,
     pub preview: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Guest {
+    pub name: String,
+    pub email: String,
+    pub response: String,
 }
 
 impl Event {
@@ -112,6 +124,17 @@ impl Event {
             web_link: v["webLink"].as_str().map(str::to_string),
             attendees: v["attendees"].as_array().map_or(0, Vec::len),
             people: v["attendees"].as_array().into_iter().flatten().filter_map(|a| a["emailAddress"]["name"].as_str()).filter(|n| !n.is_empty()).map(str::to_string).collect(),
+            guests: v["attendees"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|a| Guest {
+                    name: a["emailAddress"]["name"].as_str().unwrap_or("").to_string(),
+                    email: a["emailAddress"]["address"].as_str().unwrap_or("").to_string(),
+                    response: a["status"]["response"].as_str().unwrap_or("none").to_string(),
+                })
+                .collect(),
+            recurring: matches!(v["type"].as_str(), Some("occurrence" | "exception" | "seriesMaster")),
             preview: s("bodyPreview"),
         })
     }
