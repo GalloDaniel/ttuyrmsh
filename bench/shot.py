@@ -101,14 +101,22 @@ MOCK = """
         { item_id: "2", conv: "19:ana_me@unq.gbl.spaces", title: "Ana Souza", id: "2", sender: "Ana Souza", preview: "Me lembra de revisar o contrato", due_ms: Date.now() + 864e5, done_ms: 0 },
       ];
       case "scheduled_list": return [{ id: "s1", conv: "19:design@thread.v2", at_ms: Date.now() + 864e5, html: "<p>Bom dia! Saiu a versão nova 🎉</p>" }];
-      case "calls_list": return [
+      case "calls_list_unused": return [
         { incoming: true, state: "missed", group: false, name: "Caio Lima", mri: "8:orgid:3", thread: null, start_ms: Date.now() - 1800e3, seconds: null },
         { incoming: false, state: "accepted", group: false, name: "Ana Souza", mri: "8:orgid:1", thread: null, start_ms: Date.now() - 864e5, seconds: 754 },
         { incoming: true, state: "accepted", group: true, name: "Weekly sync", mri: null, thread: "19:meeting_x@thread.v2", start_ms: Date.now() - 3 * 864e5, seconds: 2710 },
       ];
       case "agenda": {
-        const at = (d, h, m) => { const t = new Date(a.fromMs + d * 864e5); t.setHours(h, m, 0, 0); return t.getTime(); };
+        const today = new Date(); today.setHours(0, 0, 0, 0);
+        const off = Math.round((today.getTime() - a.fromMs) / 864e5);
+        const at = (d, h, m) => { const t = new Date(a.fromMs + (d + off) * 864e5); t.setHours(h, m, 0, 0); return t.getTime(); };
+        const now = new Date(); const live = now.getHours();
+        const g = [["Caio Lima", "caio@example.com", "accepted"], ["Ana Souza", "ana@example.com", "accepted"], ["Bia Rocha", "bia@example.com", "none"], ["Davi Prado", "davi@example.com", "tentativelyAccepted"], ["Eva Lins", "eva@example.com", "declined"]];
         return [
+          { id: "e0", subject: "Biblioteca de componentes", start_ms: at(0, live, 0), end_ms: at(0, live + 1, 0), all_day: false, cancelled: false, show_as: "busy", response: "accepted", organizer: "Ana Souza", location: "Microsoft Teams Meeting; Sala Economia", join_url: "https://example.com/j", chat: "19:meeting_x@thread.v2", web_link: "https://example.com/o", attendees: 5, people: [], guests: g, recurring: false, preview: "" },
+          { id: "e4", subject: "Férias do Caio", start_ms: Date.parse(new Date(at(1, 0, 0)).toISOString().slice(0, 10) + "T00:00:00Z") + 864e5, end_ms: Date.parse(new Date(at(1, 0, 0)).toISOString().slice(0, 10) + "T00:00:00Z") + 2 * 864e5, all_day: true, cancelled: false, show_as: "free", response: "none", organizer: "Caio Lima", location: "", join_url: null, chat: null, web_link: null, attendees: 9, people: [], guests: [], recurring: false, preview: "" },
+          { id: "e5", subject: "Pré-refino", start_ms: at(1, 10, 0), end_ms: at(1, 11, 0), all_day: false, cancelled: false, show_as: "busy", response: "accepted", organizer: "Ana Souza", location: "Microsoft Teams Meeting", join_url: "https://example.com/j", chat: null, web_link: null, attendees: 4, people: [], guests: g.slice(0, 4), recurring: true, preview: "Reunião do Microsoft Teams. Ingressar: https://example.com/meet/123 ID da reunião: 229 899 885 195 Senha: abc123. Pauta: revisar as histórias da sprint, estimativas e riscos." },
+          { id: "e6", subject: "Consulta", start_ms: at(1, 13, 0), end_ms: at(1, 15, 30), all_day: false, cancelled: false, show_as: "tentative", response: "none", organizer: "Davi Prado", location: "Microsoft Teams Meeting", join_url: "https://example.com/j", chat: null, web_link: null, attendees: 2, people: [], guests: [], recurring: false, preview: "" },
           { id: "e1", subject: "Weekly sync", start_ms: at(0, 10, 0), end_ms: at(0, 10, 30), all_day: false, cancelled: false, show_as: "busy", response: "accepted", organizer: "Caio Lima", location: "Microsoft Teams", join_url: "https://example.com/j", chat: "19:meeting_x@thread.v2", web_link: "https://example.com/o", attendees: 6, people: [], preview: "" },
           { id: "e2", subject: "Design review", start_ms: at(1, 14, 0), end_ms: at(1, 15, 0), all_day: false, cancelled: false, show_as: "tentative", response: "none", organizer: "Ana Souza", location: "Sala 3", join_url: null, chat: null, web_link: null, attendees: 4, people: [], preview: "" },
           { id: "e3", subject: "Planejamento Q1", start_ms: at(3, 9, 0), end_ms: at(3, 11, 0), all_day: false, cancelled: false, show_as: "busy", response: "organizer", organizer: "You", location: "Microsoft Teams", join_url: "https://example.com/j", chat: null, web_link: null, attendees: 9, people: [], preview: "" },
@@ -168,11 +176,11 @@ SCENES = {
     "reminders": """
 (async () => { closeMention(); showPanel("reminders"); await new Promise((r) => setTimeout(r, 150)); return true; })()
 """,
-    "calls": """
-(async () => { closeMention(); showPanel("calls"); await new Promise((r) => setTimeout(r, 150)); return true; })()
+    "top": """
+(async () => { closeMention(); $("msgs").parentElement.scrollTop = 0; return true; })()
 """,
-    "calendar": """
-(async () => { closeMention(); showPanel("calendar"); await new Promise((r) => setTimeout(r, 150)); return true; })()
+    "event": """
+(async () => { closeMention(); await new Promise((r) => setTimeout(r, 200)); openDetail(agenda.events.find((e) => e.id === "e5")); return true; })()
 """,
     "profile": """
 (async () => { closeMention(); profileCard("8:orgid:1"); await new Promise((r) => setTimeout(r, 150)); return true; })()
@@ -199,7 +207,7 @@ SCENES = {
 })()
 """,
     "meeting": """
-(async () => { closeMention(); showPanel("calendar"); await new Promise((r) => setTimeout(r, 150)); newMeeting(); await new Promise((r) => setTimeout(r, 100)); return true; })()
+(async () => { closeMention(); newMeeting(); await new Promise((r) => setTimeout(r, 100)); return true; })()
 """,
     "filter": """
 (async () => {
@@ -261,9 +269,11 @@ def chrome(profile, w, h):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
-    ap.add_argument("--width", type=int, default=1300)
+    ap.add_argument("--width", type=int, default=1500)
     ap.add_argument("--height", type=int, default=860)
     ap.add_argument("--scene", choices=sorted(SCENES))
+    ap.add_argument("--lang", choices=["en", "pt", "es"], default="en")
+    ap.add_argument("--theme", choices=["light", "dark"], default="light")
     a = ap.parse_args()
 
     class Quiet(http.server.SimpleHTTPRequestHandler):
@@ -277,7 +287,7 @@ def main():
     with tempfile.TemporaryDirectory() as profile:
         proc, ws = chrome(profile, a.width, a.height)
         try:
-            ws.call("Page.addScriptToEvaluateOnNewDocument", {"source": MOCK.replace("__DATA__", json.dumps({"chats": chats, "messages": messages}))})
+            ws.call("Page.addScriptToEvaluateOnNewDocument", {"source": f"localStorage.setItem('lang', '{a.lang}'); localStorage.setItem('theme', '{a.theme}');\n" + MOCK.replace("__DATA__", json.dumps({"chats": chats, "messages": messages}))})
             ws.call("Page.navigate", {"url": f"http://127.0.0.1:{server.server_port}/index.html"})
             time.sleep(1)
             ws.js(SCENE)

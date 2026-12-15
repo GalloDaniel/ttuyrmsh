@@ -2,6 +2,8 @@
 // pages from the disk cache; message HTML arrives already sanitized.
 "use strict";
 
+translatePage(document.body);
+
 const invoke = window.__TAURI__.core.invoke;
 const $ = (id) => document.getElementById(id);
 const PAGE = 40;
@@ -74,16 +76,16 @@ const sameDay = (a, b) => a.toDateString() === b.toDateString();
 function listTime(ms) {
   if (!ms) return "";
   const d = new Date(ms), now = new Date();
-  if (sameDay(d, now)) return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  if (now - d < 6 * 864e5) return d.toLocaleDateString([], { weekday: "short" });
-  return d.toLocaleDateString([], { day: "2-digit", month: "2-digit" });
+  if (sameDay(d, now)) return d.toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit" });
+  if (now - d < 6 * 864e5) return d.toLocaleDateString(LOCALE, { weekday: "short" });
+  return d.toLocaleDateString(LOCALE, { day: "2-digit", month: "2-digit" });
 }
 
 function dayLabel(d) {
   const now = new Date();
-  if (sameDay(d, now)) return "Today";
-  if (sameDay(d, new Date(now - 864e5))) return "Yesterday";
-  return d.toLocaleDateString([], { weekday: "long", day: "numeric", month: "long", year: d.getFullYear() === now.getFullYear() ? undefined : "numeric" });
+  if (sameDay(d, now)) return t("Today");
+  if (sameDay(d, new Date(now - 864e5))) return t("Yesterday");
+  return d.toLocaleDateString(LOCALE, { weekday: "long", day: "numeric", month: "long", year: d.getFullYear() === now.getFullYear() ? undefined : "numeric" });
 }
 
 function report(what) {
@@ -118,14 +120,16 @@ function chatRow(c) {
   li.setAttribute("role", "option");
   li.dataset.id = c.id;
   const draft = drafts.get(c.id) && !(current && current.id === c.id);
-  const prev = el("span", "prev", c.preview);
-  if (draft) prev.replaceChildren(el("b", "draft", "Draft "), document.createTextNode(c.preview));
+  // the core writes "You: " before your own last message
+  const preview = c.preview.startsWith("You: ") ? t("You") + ": " + c.preview.slice(5) : c.preview;
+  const prev = el("span", "prev", preview);
+  if (draft) prev.replaceChildren(el("b", "draft", t("Draft ")), document.createTextNode(preview));
   const name = el("span", "name");
   name.appendChild(el("span", "t", c.title));
   if (c.muted) name.appendChild(icon("bell-slash"));
   for (const t of c.tags) name.appendChild(el("span", "tag", "#" + t));
   const more = el("button", "icon-btn more");
-  more.title = "More options";
+  more.title = t("More options");
   more.appendChild(icon("dots-three"));
   li.append(avatar(c.title, c.kind), name, el("span", "when", listTime(c.ms)), prev, more);
   return li;
@@ -141,7 +145,7 @@ function drawChats() {
   const frag = document.createDocumentFragment();
   if (f || chip || !sections.length) {
     for (const c of chats) if (keeps(c, f)) frag.appendChild(chatRow(c));
-    if (!frag.childNodes.length) frag.appendChild(el("li", "nothing", f || chip ? "No chats match" : "No chats yet"));
+    if (!frag.childNodes.length) frag.appendChild(el("li", "nothing", f || chip ? t("No chats match") : t("No chats yet")));
     ul.replaceChildren(frag);
     return;
   }
@@ -159,7 +163,7 @@ function drawChats() {
     list.forEach((c) => placed.add(c.id));
     const head = el("li", "sec" + (collapsed.has(sec.id) ? " shut" : ""));
     head.dataset.sec = sec.id;
-    head.append(icon("caret-down"), el("span", null, sec.name));
+    head.append(icon("caret-down"), el("span", null, sec.kind === "user" ? sec.name : t(sec.name)));
     const unread = list.filter((c) => c.unread).length;
     if (unread && collapsed.has(sec.id)) head.appendChild(el("span", "count", String(unread)));
     frag.appendChild(head);
@@ -219,27 +223,27 @@ function chatMenu(c, anchor) {
   const targets = sections.filter((s) => s.kind !== "recent" && s !== here);
   showMenu([
     c.unread
-      ? { label: "Mark as read", act: () => chatAct(c, () => { c.unread = false; }, "mark_read", { conv: c.id }) }
-      : { label: "Mark as unread", act: () => chatAct(c, () => { c.unread = true; }, "chat_unread", { conv: c.id }) },
-    LIVE && targets.length && { label: "Move to ▸", keep: true, act: () => showMenu(targets.map((s) => ({
+      ? { label: t("Mark as read"), act: () => chatAct(c, () => { c.unread = false; }, "mark_read", { conv: c.id }) }
+      : { label: t("Mark as unread"), act: () => chatAct(c, () => { c.unread = true; }, "chat_unread", { conv: c.id }) },
+    LIVE && targets.length && { label: t("Move to ▸"), keep: true, act: () => showMenu(targets.map((s) => ({
       label: s.name,
       act: () => moveChat(c, here, s),
     })), anchor) },
-    LIVE && here && { label: `Remove from ${here.name}`, act: () => moveChat(c, here, null) },
-    c.kind !== "notes" && { label: c.muted ? "Unmute" : "Mute", act: () => chatAct(c, () => { c.muted = !c.muted; }, "mute", { conv: c.id, on: !c.muted }) },
-    { label: c.hidden ? "Show" : "Hide", act: () => chatAct(c, () => { c.hidden = !c.hidden; }, "hide", { conv: c.id, on: !c.hidden }) },
+    LIVE && here && { label: t("Remove from {0}", { 0: here.name }), act: () => moveChat(c, here, null) },
+    c.kind !== "notes" && { label: c.muted ? t("Unmute") : t("Mute"), act: () => chatAct(c, () => { c.muted = !c.muted; }, "mute", { conv: c.id, on: !c.muted }) },
+    { label: c.hidden ? t("Show") : t("Hide"), act: () => chatAct(c, () => { c.hidden = !c.hidden; }, "hide", { conv: c.id, on: !c.hidden }) },
     "-",
-    { label: "Nickname…", act: () => ownDialog(c, "Nickname", "Only you see it, only here. Empty takes it away.", c.title !== c.real ? c.title : "", "set_nick", "nick") },
-    { label: "Tags…", act: () => ownDialog(c, "Tags", "Only here: #tag filters the list. Separate with spaces or commas.", c.tags.map((t) => "#" + t).join(" "), "set_tags", "tags") },
-    { label: "Copy link", act: () => { copy(c.link); toast("Link copied"); } },
+    { label: t("Nickname…"), act: () => ownDialog(c, t("Nickname"), t("Only you see it, only here. Empty takes it away."), c.title !== c.real ? c.title : "", "set_nick", "nick") },
+    { label: t("Tags…"), act: () => ownDialog(c, t("Tags"), t("Only here: #tag filters the list. Separate with spaces or commas."), c.tags.map((t) => "#" + t).join(" "), "set_tags", "tags") },
+    { label: t("Copy link"), act: () => { copy(c.link); toast(t("Link copied")); } },
     "-",
-    { label: "Summarize with Claude ▸", keep: true, act: () => showMenu(summarizeItems(c), anchor) },
+    { label: t("Summarize with Claude ▸"), keep: true, act: () => showMenu(summarizeItems(c), anchor) },
   ].filter(Boolean), anchor);
 }
 
 // at once here, then on the server; put back if it says no
 async function chatAct(c, change, cmd, args) {
-  if (!LIVE) return toast("Offline: showing the cache");
+  if (!LIVE) return toast(t("Offline: showing the cache"));
   const before = { ...c };
   change();
   drawChats();
@@ -248,7 +252,7 @@ async function chatAct(c, change, cmd, args) {
   } catch (e) {
     Object.assign(c, before);
     drawChats();
-    toast(`Couldn't do it: ${e}`);
+    toast(t("Couldn't do it: {0}", { 0: e }));
   }
 }
 
@@ -259,11 +263,11 @@ async function moveChat(c, from, to) {
   drawChats();
   try {
     await invoke("move_chat", { conv: c.id, from: from ? from.id : null, to: to ? to.id : null });
-    toast(to ? `Moved to ${to.name}` : "Back in Chats");
+    toast(to ? t("Moved to {0}", { 0: to.name }) : t("Back in Chats"));
   } catch (e) {
     sections = was;
     drawChats();
-    toast(`Couldn't move it: ${e}`);
+    toast(t("Couldn't move it: {0}", { 0: e }));
   }
 }
 
@@ -273,14 +277,14 @@ function ownDialog(c, title, hint, value, cmd, field) {
     const input = el("input", "field");
     input.value = value;
     card.appendChild(input);
-    buttons(card, close, "Save", async () => {
+    buttons(card, close, t("Save"), async () => {
       try {
         chats = await invoke(cmd, { key: c.key, [field]: input.value });
         if (current) current = chats.find((x) => x.id === current.id) || current;
         drawChats();
         if (current && current.id === c.id) $("conv-title").textContent = current.title;
       } catch (e) {
-        toast(`Couldn't save: ${e}`);
+        toast(t("Couldn't save: {0}", { 0: e }));
       }
     });
     setTimeout(() => input.focus(), 0);
@@ -394,7 +398,7 @@ function drawSeen() {
   const others = info.horizons.filter(([mri]) => mri !== me);
   const read = others.filter(([, ms]) => ms >= last.id).length;
   if (!read) return;
-  const label = read === others.length ? "Seen" : `Seen by ${read} of ${others.length}`;
+  const label = read === others.length ? t("Seen") : t("Seen by {0} of {1}", { 0: read, 1: others.length });
   const seen = el("div", "seen");
   seen.id = "seen";
   seen.append(icon("eye"), el("span", null, label));
@@ -406,7 +410,7 @@ function drawSeen() {
 function drawJump() {
   const b = $("jump");
   b.hidden = !unseen;
-  b.textContent = `↓ ${unseen} new message${unseen === 1 ? "" : "s"}`;
+  b.textContent = "↓ " + (unseen === 1 ? t("1 new message") : t("{0} new messages", { 0: unseen }));
 }
 
 $("jump").addEventListener("click", async () => {
@@ -430,7 +434,7 @@ async function jumpTo(id) {
   if (i < 0) {
     const rows = await invoke("around", { conv: chat.id, id, pages: 20 }).catch((e) => (toast(String(e)), null));
     if (chat !== current || !rows) return;
-    if (!rows.length) return toast("That message isn't in the history here");
+    if (!rows.length) return toast(t("That message isn't in the history here"));
     msgs = rows;
     atOldest = false;
     atNewest = false;
@@ -506,7 +510,7 @@ async function moreFromTeams() {
     s.server = (s.server || []).concat(res.hits);
     s.serverTotal = res.total;
   } catch (e) {
-    toast(`Teams' search: ${e}`);
+    toast(t("Teams' search: {0}", { 0: e }));
   } finally {
     s.busy = false;
     if (search === s) drawResults();
@@ -557,7 +561,7 @@ function hitRow(h) {
   const li = el("li", "hit");
   const when = new Date(h.row.ms);
   const head = el("div", "hit-head");
-  head.append(el("b", null, h.title), el("span", "hit-who", h.row.mine ? "You" : h.row.sender), el("span", "hit-when", listTime(h.row.ms) + (sameDay(when, new Date()) ? "" : " " + when.getFullYear())));
+  head.append(el("b", null, h.title), el("span", "hit-who", h.row.mine ? t("You") : h.row.sender), el("span", "hit-when", listTime(h.row.ms) + (sameDay(when, new Date()) ? "" : " " + when.getFullYear())));
   li.append(avatar(h.title, "group"), head, marked(textOf(h.row).replace(/\s+/g, " "), search.q));
   li.addEventListener("click", () => openHit(h));
   return li;
@@ -568,10 +572,10 @@ function drawResults() {
   if (!s) return;
   const box = $("results");
   const head = el("div", "res-head");
-  head.appendChild(el("h2", null, `Results for “${s.q}”`));
+  head.appendChild(el("h2", null, t("Results for “{0}”", { 0: s.q })));
   const chips = el("div", "chips");
   const scoped = s.scope && chats.find((c) => c.id === s.scope);
-  for (const [label, scope] of [["All chats", null], ...(current || scoped ? [[`In ${(scoped || current).title}`, (scoped || current).id]] : [])]) {
+  for (const [label, scope] of [[t("All chats"), null], ...(current || scoped ? [[t("In {0}", { 0: (scoped || current).title }), (scoped || current).id]] : [])]) {
     const b = el("button", s.scope === scope ? "on" : "", label);
     b.addEventListener("click", () => {
       search.scope = scope;
@@ -580,23 +584,23 @@ function drawResults() {
     chips.appendChild(b);
   }
   const x = el("button", "icon-btn", "×");
-  x.title = "Close (Esc)";
+  x.title = t("Close (Esc)");
   x.addEventListener("click", () => {
     $("search").value = "";
     closeResults();
   });
   head.append(chips, x);
   const list = el("ul", "hits");
-  if (!s.local) list.appendChild(el("li", "nothing", "Searching…"));
-  else if (!s.local.length) list.appendChild(el("li", "nothing", "Nothing in the history here"));
+  if (!s.local) list.appendChild(el("li", "nothing", t("Searching…")));
+  else if (!s.local.length) list.appendChild(el("li", "nothing", t("Nothing in the history here")));
   else s.local.forEach((h) => list.appendChild(hitRow(h)));
   const more = el("div", "res-more");
   if (s.server) {
-    list.appendChild(el("li", "res-sep", `From Teams · ${s.serverTotal} in all`));
+    list.appendChild(el("li", "res-sep", t("From Teams · {0} in all", { 0: s.serverTotal })));
     s.server.forEach((h) => list.appendChild(hitRow(h)));
   }
   if (LIVE && (!s.server || s.server.length < s.serverTotal)) {
-    const b = el("button", "btn", s.busy ? "Searching Teams…" : s.server ? "More from Teams" : "Search Teams too (Ctrl+Enter)");
+    const b = el("button", "btn", s.busy ? t("Searching Teams…") : s.server ? t("More from Teams") : t("Search Teams too (Ctrl+Enter)"));
     b.disabled = s.busy;
     b.addEventListener("click", moreFromTeams);
     more.appendChild(b);
@@ -616,10 +620,10 @@ async function openHit(h) {
   await jumpTo(h.row.id);
 }
 
-// ---- panels: Saved, Reminders, Calls, Calendar ---------------------------------
+// ---- panels: Saved, Reminders ---------------------------------------------------
 // In the conversation's place, as the TUI's; opening a chat closes them.
 
-let panel = null; // "saved" | "reminders" | "calls" | "calendar"
+let panel = null; // "saved" | "reminders"
 
 function showPanel(kind) {
   closeResults();
@@ -631,11 +635,8 @@ function showPanel(kind) {
   tellViewing();
   $("panel").hidden = false;
   for (const [id, k] of [["row-saved", "saved"], ["row-reminders", "reminders"]]) $(id).classList.toggle("on", k === kind);
-  for (const [id, k] of [["app-chat", null], ["app-calendar", "calendar"], ["app-calls", "calls"]]) {
-    $(id).classList.toggle("on", k === kind || (k === null && (kind === "saved" || kind === "reminders")));
-  }
-  $("panel").replaceChildren(panelHead(kind), el("p", "nothing", "Loading…"));
-  ({ saved: loadSaved, reminders: loadReminders, calls: loadCalls, calendar: loadCalendar })[kind]();
+  $("panel").replaceChildren(panelHead(kind), el("p", "nothing", t("Loading…")));
+  ({ saved: loadSaved, reminders: loadReminders })[kind]();
 }
 
 function closePanel() {
@@ -643,20 +644,19 @@ function closePanel() {
   panel = null;
   setTimeout(tellViewing, 0);
   $("panel").hidden = true;
-  for (const id of ["row-saved", "row-reminders", "app-calendar", "app-calls"]) $(id).classList.remove("on");
-  $("app-chat").classList.add("on");
+  for (const id of ["row-saved", "row-reminders"]) $(id).classList.remove("on");
   if (current) $("conv").hidden = false;
   else $("empty").hidden = false;
 }
 
-const TITLES = { saved: "Saved", reminders: "Reminders", calls: "Calls", calendar: "Calendar" };
+const TITLES = { saved: t("Saved"), reminders: t("Reminders") };
 
 function panelHead(kind, ...extra) {
   const head = el("div", "res-head");
   head.appendChild(el("h2", null, TITLES[kind]));
   head.append(...extra);
   const x = el("button", "icon-btn", "×");
-  x.title = "Close";
+  x.title = t("Close");
   x.addEventListener("click", closePanel);
   head.appendChild(x);
   return head;
@@ -693,7 +693,7 @@ function itemButton(label, title, run) {
   return b;
 }
 
-const dateLabel = (ms) => new Date(ms).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+const dateLabel = (ms) => new Date(ms).toLocaleString(LOCALE, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 
 // -- saved
 async function loadSaved() {
@@ -701,7 +701,7 @@ async function loadSaved() {
   try {
     list = await invoke("saved_list");
   } catch (e) {
-    return panelBody("saved", null, [], `Couldn't read them: ${e}`);
+    return panelBody("saved", null, [], t("Couldn't read them: {0}", { 0: e }));
   }
   $("n-saved").textContent = list.length || "";
   savedIds = new Set(list.map((s) => s.id));
@@ -711,19 +711,19 @@ async function loadSaved() {
   panelBody("saved", null, list.map((s) => {
     const li = el("li", "hit");
     const head = el("div", "hit-head");
-    head.append(el("b", null, s.title), el("span", "hit-who", s.row ? (s.row.mine ? "You" : s.row.sender) : ""), el("span", "hit-when", s.row ? listTime(s.row.ms) : ""));
+    head.append(el("b", null, s.title), el("span", "hit-who", s.row ? (s.row.mine ? t("You") : s.row.sender) : ""), el("span", "hit-when", s.row ? listTime(s.row.ms) : ""));
     const body = el("div", "hit-body");
-    body.appendChild(el("span", "snip", s.row ? textOf(s.row).replace(/\s+/g, " ").slice(0, 280) : "(not readable now)"));
+    body.appendChild(el("span", "snip", s.row ? textOf(s.row).replace(/\s+/g, " ").slice(0, 280) : t("(not readable now)")));
     const tools = el("div", "hit-tools");
-    if (s.due) tools.appendChild(el("span", "due" + (s.due < today ? " over" : s.due === today ? " today" : ""), s.due < today ? `Overdue · ${s.due}` : s.due === today ? "Due today" : `Due ${s.due}`));
+    if (s.due) tools.appendChild(el("span", "due" + (s.due < today ? " over" : s.due === today ? " today" : ""), s.due < today ? t("Overdue · {0}", { 0: s.due }) : s.due === today ? t("Due today") : t("Due {0}", { 0: s.due })));
     tools.append(
-      itemButton(s.due ? "Change due" : "Due date…", "Only here: tomorrow, +3, fri, 20/12", () => dueDialog(s)),
-      itemButton("Unsave", "Remove from Saved", async () => {
+      itemButton(s.due ? t("Change due") : t("Due date…"), t("Only here: tomorrow, +3, fri, 20/12"), () => dueDialog(s)),
+      itemButton(t("Unsave"), t("Remove from Saved"), async () => {
         try {
           await invoke("save", { conv: s.conv, id: s.id, save: false });
           loadSaved();
         } catch (e) {
-          toast(`Couldn't: ${e}`);
+          toast(t("Couldn't: {0}", { 0: e }));
         }
       }),
     );
@@ -731,16 +731,16 @@ async function loadSaved() {
     li.append(avatar(s.title, "group"), head, body);
     li.addEventListener("click", () => openAt(s.conv, s.title, s.id));
     return li;
-  }), "Nothing saved. Save a message from its menu.");
+  }), t("Nothing saved. Save a message from its menu."));
 }
 
 function dueDialog(s) {
-  modal("Due date", (card, close) => {
-    card.appendChild(el("p", "hint", "Only here, on this computer: today, tomorrow, +3, +2w, fri, 20/12. Empty takes it away."));
+  modal(t("Due date"), (card, close) => {
+    card.appendChild(el("p", "hint", t("Only here, on this computer: today, tomorrow, +3, +2w, fri, 20/12. Empty takes it away.")));
     const input = el("input", "field");
     input.value = s.due || "";
     card.appendChild(input);
-    buttons(card, close, "Save", async () => {
+    buttons(card, close, t("Save"), async () => {
       try {
         await invoke("set_due", { conv: s.conv, id: s.id, date: input.value });
         loadSaved();
@@ -758,7 +758,7 @@ async function loadReminders() {
   try {
     list = await invoke("reminders_list");
   } catch (e) {
-    return panelBody("reminders", null, [], `Couldn't read them: ${e}`);
+    return panelBody("reminders", null, [], t("Couldn't read them: {0}", { 0: e }));
   }
   const now = Date.now();
   const open = list.filter((r) => !r.done_ms).length;
@@ -767,7 +767,7 @@ async function loadReminders() {
     const li = el("li", "hit" + (r.done_ms ? " done" : ""));
     const head = el("div", "hit-head");
     const over = !r.done_ms && r.due_ms <= now;
-    head.append(el("b", null, r.title), el("span", "hit-who", r.sender), el("span", "hit-when" + (over ? " over" : ""), r.done_ms ? "Done" : dateLabel(r.due_ms)));
+    head.append(el("b", null, r.title), el("span", "hit-who", r.sender), el("span", "hit-when" + (over ? " over" : ""), r.done_ms ? t("Done") : dateLabel(r.due_ms)));
     const body = el("div", "hit-body");
     body.appendChild(el("span", "snip", r.preview));
     const tools = el("div", "hit-tools");
@@ -777,24 +777,24 @@ async function loadReminders() {
         toast(done);
         loadReminders();
       } catch (e) {
-        toast(`Couldn't: ${e}`);
+        toast(t("Couldn't: {0}", { 0: e }));
       }
     };
     if (!r.done_ms) {
       tools.append(
-        itemButton("Done", "Mark as completed", run("reminder_done", { conv: r.conv, id: r.id }, "Completed")),
-        itemButton("Later ▸", "Remind me later", (e) => showMenu(laterItems().map(([label, ms]) => ({
+        itemButton(t("Done"), t("Mark as completed"), run("reminder_done", { conv: r.conv, id: r.id }, t("Completed"))),
+        itemButton(t("Later ▸"), t("Remind me later"), (e) => showMenu(laterItems().map(([label, ms]) => ({
           label,
-          act: run("remind", { conv: r.conv, id: r.id, atMs: ms }, `I'll remind you ${dateLabel(ms)}`),
+          act: run("remind", { conv: r.conv, id: r.id, atMs: ms }, t("I'll remind you {0}", { 0: dateLabel(ms) })),
         })), e.currentTarget)),
       );
     }
-    tools.appendChild(itemButton("Remove", "Remove the reminder", run("reminder_remove", { conv: r.conv, id: r.id }, "Removed")));
+    tools.appendChild(itemButton(t("Remove"), t("Remove the reminder"), run("reminder_remove", { conv: r.conv, id: r.id }, t("Removed"))));
     body.appendChild(tools);
     li.append(avatar(r.title, "group"), head, body);
     li.addEventListener("click", () => openAt(r.conv, r.title, r.id));
     return li;
-  }), "No reminders. Set one from a message's menu.");
+  }), t("No reminders. Set one from a message's menu."));
 }
 
 function laterItems() {
@@ -805,188 +805,11 @@ function laterItems() {
     d.setHours(h, 0, 0, 0);
     return d.getTime();
   };
-  return [["In 20 minutes", now + 20 * 60e3], ["In 1 hour", now + 60 * 60e3], ["In 3 hours", now + 3 * 60 * 60e3], ["Tomorrow at 9:00", day(1, 9)], ["Next week", day(7, 9)]];
-}
-
-// -- calls
-async function loadCalls() {
-  let list;
-  try {
-    list = await invoke("calls_list");
-  } catch (e) {
-    return panelBody("calls", null, [], `Couldn't read the call log: ${e}`);
-  }
-  const dur = (s) => (s >= 3600 ? `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m` : s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`);
-  panelBody("calls", null, list.map((c) => {
-    const li = el("li", "hit call");
-    const missed = c.state === "missed" || c.state === "declined";
-    const kind = missed ? "phone-x" : c.incoming ? "phone-incoming" : "phone-outgoing";
-    const head = el("div", "hit-head");
-    head.append(el("b", missed ? "over" : null, c.name), el("span", "hit-when", c.start_ms ? listTime(c.start_ms) : ""));
-    const what = `${c.incoming ? "Incoming" : "Outgoing"}${c.group ? " group" : ""} call · ${c.state}${c.seconds ? " · " + dur(c.seconds) : ""}`;
-    const body = el("div", "hit-body");
-    body.appendChild(el("span", "snip", what));
-    const ic = el("span", "call-ico" + (missed ? " over" : ""));
-    ic.appendChild(icon(kind));
-    li.append(ic, head, body);
-    li.title = "Open the chat";
-    li.addEventListener("click", async () => {
-      if (c.thread) return openById(c.thread, c.name);
-      if (!c.mri) return;
-      const [id, title] = await invoke("chat_with", { mri: c.mri });
-      openById(id, title, "one");
-    });
-    return li;
-  }), "No calls in the log.");
-}
-
-// -- calendar: a week at a time, from Outlook
-let weekStart = (() => {
-  const d = new Date();
-  d.setHours(0, 0, 0, 0);
-  d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); // Monday
-  return d;
-})();
-
-async function loadCalendar() {
-  const from = weekStart.getTime();
-  const to = from + 7 * 864e5;
-  const nav = el("div", "chips");
-  const step = (days) => () => {
-    weekStart = new Date(weekStart.getTime() + days * 864e5);
-    showPanel("calendar");
-  };
-  const today = itemButton("Today", "This week", () => {
-    const d = new Date();
-    d.setHours(0, 0, 0, 0);
-    d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
-    weekStart = d;
-    showPanel("calendar");
-  });
-  const last = new Date(to - 864e5);
-  nav.append(itemButton("New meeting", "A Teams meeting; the people you add are invited", newMeeting),
-    itemButton("‹", "Previous week", step(-7)), today, itemButton("›", "Next week", step(7)),
-    el("span", "week", `${weekStart.toLocaleDateString([], { day: "numeric", month: "short" })} – ${last.toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" })}`));
-  const head = panelHead("calendar", nav);
-  let events;
-  try {
-    events = await invoke("agenda", { fromMs: from, toMs: to });
-  } catch (e) {
-    return panelBody("calendar", head, [], `Couldn't read the calendar: ${e}`);
-  }
-  const items = [];
-  let day = null;
-  const time = (ms) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  for (const ev of events) {
-    const d = new Date(ev.start_ms);
-    if (!day || !sameDay(day, d)) {
-      day = d;
-      const label = dayLabel(d);
-      const weekday = d.toLocaleDateString([], { weekday: "long" });
-      items.push(el("li", "res-sep", label.toLowerCase().includes(weekday.toLowerCase()) || sameDay(d, new Date()) ? label : `${label} · ${weekday}`));
-    }
-    items.push(eventRow(ev, ev.all_day ? "All day" : `${time(ev.start_ms)} – ${time(ev.end_ms)}`));
-  }
-  panelBody("calendar", head, items, "Nothing this week.");
-}
-
-const ANSWERS = { accepted: "Accepted", tentative: "Tentative", declined: "Declined", organizer: "Organizer", none: "Not answered" };
-
-function eventRow(ev, when) {
-  const li = el("li", "hit event-row" + (ev.cancelled ? " done" : ""));
-  const now = Date.now();
-  const on = ev.start_ms - 10 * 60e3 <= now && now < ev.end_ms;
-  const head = el("div", "hit-head");
-  head.append(el("b", null, ev.subject), el("span", "hit-when" + (on ? " now" : ""), ev.cancelled ? "Cancelled" : when));
-  const body = el("div", "hit-body");
-  const where = [ev.organizer && `by ${ev.organizer}`, ev.location, ev.attendees > 1 && `${ev.attendees} people`].filter(Boolean).join(" · ");
-  body.appendChild(el("span", "snip", where));
-  const tools = el("div", "hit-tools");
-  tools.appendChild(el("span", "due answer-" + ev.response, ANSWERS[ev.response]));
-  if (ev.join_url && !ev.cancelled) tools.appendChild(itemButton("Join", "Join in the browser", () => invoke("open_url", { url: ev.join_url }).catch((e) => toast(String(e)))));
-  if (ev.chat) tools.appendChild(itemButton("Chat", "The meeting's chat", () => openById(ev.chat, ev.subject, "meeting")));
-  if (ev.response !== "organizer" && !ev.cancelled) {
-    tools.appendChild(itemButton("Answer ▸", "Accept, tentative or decline", (e) => showMenu(["accepted", "tentative", "declined"].flatMap((a) => [
-      { label: ANSWERS[a].replace("Accepted", "Accept").replace("Declined", "Decline"), act: () => answer(ev, a, null) },
-      { label: `${ANSWERS[a].replace("Accepted", "Accept").replace("Declined", "Decline")}, with a message…`, act: () => answerDialog(ev, a) },
-    ]), e.currentTarget)));
-  }
-  if (ev.web_link) tools.appendChild(itemButton("Outlook", "Open in Outlook on the web", () => invoke("open_url", { url: ev.web_link }).catch(() => {})));
-  if (ev.response === "organizer" || ev.cancelled) {
-    tools.appendChild(itemButton("Delete", ev.cancelled ? "Remove from your calendar" : "Delete: Outlook tells the attendees", () =>
-      confirmDialog(ev.cancelled ? "Remove it from your calendar?" : "Delete this event? Outlook tells the attendees.", "Delete", async () => {
-        try {
-          await invoke("delete_event", { id: ev.id });
-          toast("Deleted");
-          showPanel("calendar");
-        } catch (e) {
-          toast(`Couldn't: ${e}`);
-        }
-      })));
-  }
-  body.appendChild(tools);
-  if (ev.preview) li.title = ev.preview;
-  const ic = el("span", "call-ico");
-  ic.appendChild(icon("calendar-blank"));
-  li.append(ic, head, body);
-  return li;
-}
-
-function newMeeting() {
-  pickPeople("New meeting", "Send invitation", [], async (picked, f) => {
-    const ms = new Date(f.when.value).getTime();
-    const minutes = Number(f.minutes.value);
-    if (!f.title.value.trim()) return toast("A title first");
-    if (!(ms > Date.now() - 60e3)) return toast("That time has passed");
-    const emails = picked.map((p) => p.email).filter(Boolean);
-    const without = picked.filter((p) => !p.email).map((p) => p.name);
-    try {
-      await invoke("create_meeting", { subject: f.title.value, startMs: ms, minutes, attendees: emails });
-      toast(`Meeting made${without.length ? `; no address for ${without.join(", ")}` : ""}`);
-      showPanel("calendar");
-    } catch (e) {
-      toast(`Couldn't: ${e}`);
-    }
-  }, (card) => {
-    const title = el("input", "field");
-    title.placeholder = "Title";
-    const when = el("input", "field");
-    when.type = "datetime-local";
-    const d = new Date(Date.now() + 60 * 60e3);
-    d.setMinutes(0, 0, 0);
-    when.value = new Date(d - d.getTimezoneOffset() * 60e3).toISOString().slice(0, 16);
-    const minutes = el("select", "field");
-    for (const m of [15, 30, 45, 60, 90, 120]) minutes.appendChild(Object.assign(el("option", null, `${m} minutes`), { value: m, selected: m === 30 }));
-    card.append(title, when, minutes);
-    setTimeout(() => title.focus(), 0);
-    return { title, when, minutes };
-  }, true);
-}
-
-async function answer(ev, a, comment) {
-  try {
-    await invoke("respond", { id: ev.id, answer: a, comment });
-    toast(`${ANSWERS[a]}: the organizer is told`);
-    showPanel("calendar");
-  } catch (e) {
-    toast(`Couldn't answer: ${e}`);
-  }
-}
-
-function answerDialog(ev, a) {
-  modal(`${ANSWERS[a]}: a message to the organizer`, (card, close) => {
-    const input = el("textarea", "field");
-    input.rows = 3;
-    card.appendChild(input);
-    buttons(card, close, "Send", () => answer(ev, a, input.value));
-    setTimeout(() => input.focus(), 0);
-  });
+  return [[t("In 20 minutes"), now + 20 * 60e3], [t("In 1 hour"), now + 60 * 60e3], [t("In 3 hours"), now + 3 * 60 * 60e3], [t("Tomorrow at 9:00"), day(1, 9)], [t("Next week"), day(7, 9)]];
 }
 
 $("row-saved").addEventListener("click", () => showPanel("saved"));
 $("row-reminders").addEventListener("click", () => showPanel("reminders"));
-$("app-calendar").addEventListener("click", () => showPanel("calendar"));
-$("app-calls").addEventListener("click", () => showPanel("calls"));
 $("app-chat").addEventListener("click", closePanel);
 
 // ---- scheduled messages ------------------------------------------------------
@@ -1013,19 +836,19 @@ function drawScheduled() {
     const row = el("div", "msg mine first sched");
     const b = el("div", "bubble");
     const meta = el("div", "meta");
-    meta.append(icon("clock"), el("span", "time", `Scheduled for ${dateLabel(s.at_ms)}`));
+    meta.append(icon("clock"), el("span", "time", t("Scheduled for {0}", { 0: dateLabel(s.at_ms) })));
     const body = el("div", "body");
     body.innerHTML = s.html; // sanitized in Rust
     const tools = el("div", "hit-tools");
     tools.append(
-      itemButton("Edit", "Change the text or the time", () => editScheduled(s)),
-      itemButton("Cancel", "It won't be sent", () => confirmDialog("Cancel this scheduled message? It won't be sent.", "Cancel it", async () => {
+      itemButton(t("Edit"), t("Change the text or the time"), () => editScheduled(s)),
+      itemButton(t("Cancel"), t("It won't be sent"), () => confirmDialog(t("Cancel this scheduled message? It won't be sent."), t("Cancel it"), async () => {
         try {
           await invoke("scheduled_cancel", { id: s.id });
-          toast("Cancelled");
+          toast(t("Cancelled"));
           loadScheduled();
         } catch (e) {
-          toast(`Couldn't: ${e}`);
+          toast(t("Couldn't: {0}", { 0: e }));
         }
       })),
     );
@@ -1036,7 +859,7 @@ function drawScheduled() {
 }
 
 function editScheduled(s) {
-  modal("Edit the scheduled message", (card, close) => {
+  modal(t("Edit the scheduled message"), (card, close) => {
     const text = el("div", "editor field");
     text.contentEditable = "true";
     text.innerHTML = s.html;
@@ -1045,15 +868,15 @@ function editScheduled(s) {
     const d = new Date(s.at_ms);
     when.value = new Date(d - d.getTimezoneOffset() * 60e3).toISOString().slice(0, 16);
     card.append(text, when);
-    buttons(card, close, "Save", async () => {
+    buttons(card, close, t("Save"), async () => {
       const ms = new Date(when.value).getTime();
-      if (!(ms > Date.now())) return toast("That time has passed");
+      if (!(ms > Date.now())) return toast(t("That time has passed"));
       try {
         await invoke("scheduled_edit", { id: s.id, html: text.innerHTML, people: [], atMs: ms });
-        toast("Changed");
+        toast(t("Changed"));
         loadScheduled();
       } catch (e) {
-        toast(`Couldn't: ${e}`);
+        toast(t("Couldn't: {0}", { 0: e }));
       }
     });
   });
@@ -1078,14 +901,14 @@ async function loadPrivates(c) {
   if (current === c) drawPrivates();
 }
 
-const ROLE = { me: "You, to Claude", claude: "Claude", draft: "Draft by Claude" };
+const ROLE = { me: t("You, to Claude"), claude: "Claude", draft: t("Draft by Claude") };
 
 function drawPrivates() {
   const box = $("privates");
   box.hidden = !privates.length || !atNewest;
   if (box.hidden) return box.replaceChildren();
   const head = el("div", "priv-head");
-  head.append(icon("sparkle"), el("span", null, "Only you see these, kept on this computer"));
+  head.append(icon("sparkle"), el("span", null, t("Only you see these, kept on this computer")));
   box.replaceChildren(head, ...privates.map((p) => {
     const row = el("div", "priv " + p.role);
     const meta = el("div", "meta");
@@ -1093,13 +916,13 @@ function drawPrivates() {
     const body = el("div", "body");
     body.innerHTML = p.html; // sanitized in Rust
     const tools = el("div", "hit-tools");
-    if (p.role === "draft") tools.appendChild(itemButton("Use in the box", "Edit and send it yourself", () => {
+    if (p.role === "draft") tools.appendChild(itemButton(t("Use in the box"), t("Edit and send it yourself"), () => {
       setEditor(p.html);
       compose.focus();
     }));
     tools.append(
-      itemButton("Copy", "Copy the text", () => { copy(p.markdown); toast("Copied"); }),
-      itemButton("Remove", "Remove this line", async () => {
+      itemButton(t("Copy"), t("Copy the text"), () => { copy(p.markdown); toast(t("Copied")); }),
+      itemButton(t("Remove"), t("Remove this line"), async () => {
         await invoke("remove_private", { id: p.id }).catch((e) => toast(String(e)));
         loadPrivates(current);
       }),
@@ -1110,10 +933,10 @@ function drawPrivates() {
 }
 
 async function summarize(c, span, label) {
-  toast(`✦ Claude is summarizing ${label}…`);
+  toast(t("✦ Claude is summarizing {0}…", { 0: label }));
   try {
     const p = await invoke("summarize", { conv: c.id, span });
-    if (current !== c) return toast(`✦ The summary of ${c.title} is ready`);
+    if (current !== c) return toast(t("✦ The summary of {0} is ready", { 0: c.title }));
     privates.push(p);
     drawPrivates();
     const box = $("messages");
@@ -1125,14 +948,14 @@ async function summarize(c, span, label) {
 
 function summarizeItems(c) {
   return [
-    { label: "The last 80 messages", act: () => summarize(c, "", "the last 80 messages") },
-    { label: "The last 24 hours", act: () => summarize(c, "24h", "the last 24 hours") },
-    { label: "The last 7 days", act: () => summarize(c, "7d", "the last 7 days") },
+    { label: t("The last 80 messages"), act: () => summarize(c, "", t("the last 80 messages")) },
+    { label: t("The last 24 hours"), act: () => summarize(c, "24h", t("the last 24 hours")) },
+    { label: t("The last 7 days"), act: () => summarize(c, "7d", t("the last 7 days")) },
   ];
 }
 
 $("claude-btn").addEventListener("click", async (e) => {
-  if (isEmpty()) return toast("Write something first");
+  if (isEmpty()) return toast(t("Write something first"));
   const anchor = e.currentTarget;
   const list = await invoke("rewrites").catch(() => []);
   showMenu(list.map(([how, label]) => ({
@@ -1142,13 +965,13 @@ $("claude-btn").addEventListener("click", async (e) => {
       toast(`✦ ${label}…`);
       try {
         const html = await invoke("rewrite", { htmlIn: composed().html, how });
-        if (compose.innerHTML !== before) return toast("✦ The box changed meanwhile: rewrite left out");
+        if (compose.innerHTML !== before) return toast(t("✦ The box changed meanwhile: rewrite left out"));
         // as an edit, so Ctrl+Z brings the old text back
         compose.focus();
         document.execCommand("selectAll");
         document.execCommand("insertHTML", false, html);
         placeholder();
-        toast("✦ Rewritten · Ctrl+Z undoes it");
+        toast(t("✦ Rewritten · Ctrl+Z undoes it"));
       } catch (err) {
         toast(`✦ ${err}`);
       }
@@ -1161,13 +984,13 @@ $("claude-btn").addEventListener("click", async (e) => {
 // and your status, as the TUI's people panel and status menu.
 
 const AVAIL = {
-  Available: ["Available", "#6bb700"], AvailableIdle: ["Available", "#6bb700"],
-  Busy: ["Busy", "#c4314b"], BusyIdle: ["Busy", "#c4314b"], InACall: ["In a call", "#c4314b"], InAMeeting: ["In a meeting", "#c4314b"],
-  DoNotDisturb: ["Do not disturb", "#c4314b"], Presenting: ["Presenting", "#c4314b"], Focusing: ["Focusing", "#c4314b"],
-  Away: ["Away", "#ffaa44"], BeRightBack: ["Be right back", "#ffaa44"],
-  Offline: ["Offline", "#8a8886"], PresenceUnknown: ["Unknown", "#8a8886"],
+  Available: [t("Available"), "#6bb700"], AvailableIdle: [t("Available"), "#6bb700"],
+  Busy: [t("Busy"), "#c4314b"], BusyIdle: [t("Busy"), "#c4314b"], InACall: [t("In a call"), "#c4314b"], InAMeeting: [t("In a meeting"), "#c4314b"],
+  DoNotDisturb: [t("Do not disturb"), "#c4314b"], Presenting: [t("Presenting"), "#c4314b"], Focusing: [t("Focusing"), "#c4314b"],
+  Away: [t("Away"), "#ffaa44"], BeRightBack: [t("Be right back"), "#ffaa44"],
+  Offline: [t("Offline"), "#8a8886"], PresenceUnknown: [t("Unknown"), "#8a8886"],
 };
-const availOf = (p) => AVAIL[p && (p.activity in AVAIL ? p.activity : p.availability)] || [p ? p.availability : "Unknown", "#8a8886"];
+const availOf = (p) => AVAIL[p && (p.activity in AVAIL ? p.activity : p.availability)] || [p ? p.availability : t("Unknown"), "#8a8886"];
 
 function dot(p) {
   const d = el("span", "pdot");
@@ -1184,22 +1007,22 @@ async function drawSub(c) {
   if (c.kind === "one" && c.key.startsWith("8:")) {
     const p = (await invoke("presence", { mris: [c.key] }).catch(() => ({})))[c.key];
     if (current !== c || !p) return;
-    sub.append(dot(p), el("span", null, availOf(p)[0] + (p.out_of_office ? " · Out of office" : "") + (p.note ? ` · ${p.note.replace(/<[^>]*>/g, "")}` : "")));
+    sub.append(dot(p), el("span", null, availOf(p)[0] + (p.out_of_office ? t(" · Out of office") : "") + (p.note ? ` · ${p.note.replace(/<[^>]*>/g, "")}` : "")));
   }
 }
 
 $("conv-title").addEventListener("click", () => current && current.kind === "one" && current.key.startsWith("8:") && profileCard(current.key));
 
 async function profileCard(mri) {
-  if (!LIVE) return toast("Offline: showing the cache");
+  if (!LIVE) return toast(t("Offline: showing the cache"));
   modal("", async (card, close) => {
     card.classList.add("profile");
-    card.appendChild(el("p", "hint", "Loading…"));
+    card.appendChild(el("p", "hint", t("Loading…")));
     let p;
     try {
       p = await invoke("profile", { mri });
     } catch (e) {
-      card.replaceChildren(el("p", "hint", `Couldn't read the profile: ${e}`));
+      card.replaceChildren(el("p", "hint", t("Couldn't read the profile: {0}", { 0: e })));
       return;
     }
     const top = el("div", "pc-top");
@@ -1209,23 +1032,23 @@ async function profileCard(mri) {
     id.append(el("h3", null, p.name + (p.guest ? " (Guest)" : "")));
     if (p.presence) {
       const line = el("div", "pc-pres");
-      line.append(dot(p.presence), el("span", null, availOf(p.presence)[0] + (p.presence.out_of_office ? " · Out of office" : "")));
+      line.append(dot(p.presence), el("span", null, availOf(p.presence)[0] + (p.presence.out_of_office ? t(" · Out of office") : "")));
       id.appendChild(line);
     }
     top.append(av, id);
     const rows = el("div", "pc-rows");
     if (p.presence && p.presence.note) rows.appendChild(el("p", "pc-note", p.presence.note.replace(/<[^>]*>/g, "")));
-    for (const [label, v] of [["Job", p.job], ["Department", p.department], ["Company", p.company], ["Email", p.email]]) {
+    for (const [label, v] of [[t("Job"), p.job], [t("Department"), p.department], [t("Company"), p.company], [t("Email"), p.email]]) {
       if (!v) continue;
       const r = el("div", "pc-row");
       r.append(el("span", "k", label), el("span", "v", v));
-      if (label === "Email") {
-        const b = itemButton("Copy", "Copy the address", () => { copy(v); toast("Copied"); });
+      if (label === t("Email")) {
+        const b = itemButton(t("Copy"), t("Copy the address"), () => { copy(v); toast(t("Copied")); });
         r.appendChild(b);
       }
       rows.appendChild(r);
     }
-    const chat = itemButton(mri === window.__TTUYRMSH_ME__ ? "Your notes" : "Chat", "Your chat with them", async () => {
+    const chat = itemButton(mri === window.__TTUYRMSH_ME__ ? t("Your notes") : t("Chat"), t("Your chat with them"), async () => {
       close();
       const [cid, title] = await invoke("chat_with", { mri });
       openById(cid, title, mri === window.__TTUYRMSH_ME__ ? "notes" : "one");
@@ -1243,13 +1066,13 @@ $("people-btn").addEventListener("click", () => {
 $("more-btn").addEventListener("click", (e) => current && chatMenu(current, e.currentTarget));
 
 function membersDialog(c) {
-  if (!LIVE) return toast("Offline: showing the cache");
-  modal(`People · ${c.title}`, async (card, close) => {
+  if (!LIVE) return toast(t("Offline: showing the cache"));
+  modal(t("People · {0}", { 0: c.title }), async (card, close) => {
     const list = el("ul", "members");
     card.appendChild(list);
     const draw = async () => {
       const i = await invoke("chat_info", { conv: c.id }).catch(() => null);
-      if (!i) return list.replaceChildren(el("li", "hint", "Couldn't read the members"));
+      if (!i) return list.replaceChildren(el("li", "hint", t("Couldn't read the members")));
       if (current === c) info.members = i.members;
       const pres = await invoke("presence", { mris: i.members.map(([m]) => m) }).catch(() => ({}));
       const me = window.__TTUYRMSH_ME__;
@@ -1261,10 +1084,10 @@ function membersDialog(c) {
         n.addEventListener("click", () => profileCard(mri));
         li.appendChild(n);
         if (c.kind === "group" && mri !== me) {
-          li.appendChild(itemButton("Remove", `Remove ${name} from the group`, () => confirmDialog(`Remove ${name} from the group?`, "Remove", async () => {
+          li.appendChild(itemButton(t("Remove"), t("Remove {0} from the group", { 0: name }), () => confirmDialog(t("Remove {0} from the group?", { 0: name }), t("Remove"), async () => {
             try {
               await invoke("remove_member", { conv: c.id, mri });
-              toast(`Removed ${name}`);
+              toast(t("Removed {0}", { 0: name }));
               draw();
             } catch (e) {
               toast(String(e));
@@ -1278,7 +1101,7 @@ function membersDialog(c) {
     if (c.kind !== "group") return;
     const tools = el("div", "hit-tools");
     tools.append(
-      itemButton("Add people", "Add someone to the group", () => pickPeople("Add to the group", "Add", [], async (picked) => {
+      itemButton(t("Add people"), t("Add someone to the group"), () => pickPeople(t("Add to the group"), t("Add"), [], async (picked) => {
         for (const p of picked) {
           try {
             await invoke("add_member", { conv: c.id, mri: p.mri });
@@ -1286,28 +1109,28 @@ function membersDialog(c) {
             toast(String(e));
           }
         }
-        toast(`Added ${picked.map((p) => p.name).join(", ")}`);
+        toast(t("Added {0}", { 0: picked.map((p) => p.name).join(", ") }));
         draw();
       })),
-      itemButton("Rename", "The group's name (empty: the members' names)", () => modal("Rename the group", (card2, close2) => {
+      itemButton(t("Rename"), t("The group's name (empty: the members' names)"), () => modal(t("Rename the group"), (card2, close2) => {
         const input = el("input", "field");
         input.value = c.real !== c.title ? "" : c.title;
         card2.appendChild(input);
-        buttons(card2, close2, "Save", async () => {
+        buttons(card2, close2, t("Save"), async () => {
           try {
             await invoke("rename", { conv: c.id, topic: input.value });
-            toast("Renamed");
+            toast(t("Renamed"));
           } catch (e) {
             toast(String(e));
           }
         });
         setTimeout(() => input.focus(), 0);
       })),
-      itemButton("Leave", "You stop getting its messages", () => confirmDialog("Leave the group? You stop getting its messages.", "Leave", async () => {
+      itemButton(t("Leave"), t("You stop getting its messages"), () => confirmDialog(t("Leave the group? You stop getting its messages."), t("Leave"), async () => {
         try {
           await invoke("leave", { conv: c.id });
           close();
-          toast("You left the group");
+          toast(t("You left the group"));
         } catch (e) {
           toast(String(e));
         }
@@ -1323,7 +1146,7 @@ function pickPeople(title, label, start, done, extra, nobodyOk) {
     const picked = [...start];
     const chips = el("div", "attachments");
     const input = el("input", "field");
-    input.placeholder = "Type a name or address";
+    input.placeholder = t("Type a name or address");
     const found = el("ul", "menu found");
     const drawChips = () => chips.replaceChildren(...picked.map((p, i) => {
       const chip = el("span", "chip");
@@ -1361,7 +1184,7 @@ function pickPeople(title, label, start, done, extra, nobodyOk) {
     card.append(chips, input, found);
     const more = extra ? extra(card, picked) : null;
     buttons(card, close, label, () => {
-      if (!picked.length && !nobodyOk) return toast("Pick someone first");
+      if (!picked.length && !nobodyOk) return toast(t("Pick someone first"));
       done(picked, more);
     });
     setTimeout(() => input.focus(), 0);
@@ -1371,8 +1194,8 @@ function pickPeople(title, label, start, done, extra, nobodyOk) {
 // a new chat: one person opens your 1:1; more make a group with its first
 // message, as Teams
 function newChat() {
-  if (!LIVE) return toast("Offline: showing the cache");
-  pickPeople("New chat", "Start chat", [], async (picked, nameBox) => {
+  if (!LIVE) return toast(t("Offline: showing the cache"));
+  pickPeople(t("New chat"), t("Start chat"), [], async (picked, nameBox) => {
     if (picked.length === 1) {
       const [id, title] = await invoke("chat_with", { mri: picked[0].mri });
       return openById(id, title, "one");
@@ -1383,10 +1206,10 @@ function newChat() {
     chats.unshift({ id, title, real: title, kind: "group", preview: "", ms: Date.now(), unread: false, muted: false, tags: [], hidden: false, read_ms: 0, key: id, link: "", fresh: { members: picked.map((p) => p.mri), topic } });
     drawChats();
     await openChat(id);
-    toast("The group is made with its first message");
+    toast(t("The group is made with its first message"));
   }, (card) => {
     const name = el("input", "field");
-    name.placeholder = "Group name (optional, for more than one person)";
+    name.placeholder = t("Group name (optional, for more than one person)");
     card.appendChild(name);
     return name;
   });
@@ -1425,11 +1248,11 @@ async function loadMe() {
   if (!LIVE) return;
   const me = window.__TTUYRMSH_ME__;
   $("me").hidden = false;
-  $("me-avatar").replaceWith(Object.assign(avatar(window.__TTUYRMSH_MYNAME__ || "Me", "one"), { id: "me-avatar" }));
+  $("me-avatar").replaceWith(Object.assign(avatar(window.__TTUYRMSH_MYNAME__ || t("Me"), "one"), { id: "me-avatar" }));
   myPresence = (await invoke("presence", { mris: [me] }).catch(() => ({})))[me] || null;
   const d = $("me-dot");
   d.style.background = availOf(myPresence)[1];
-  $("me").title = `${availOf(myPresence)[0]}${myPresence && myPresence.note ? " · " + myPresence.note.replace(/<[^>]*>/g, "") : ""} — change your status`;
+  $("me").title = availOf(myPresence)[0] + (myPresence && myPresence.note ? " · " + myPresence.note.replace(/<[^>]*>/g, "") : "") + " — " + t("change your status");
 }
 
 $("me").addEventListener("click", async (e) => {
@@ -1439,34 +1262,34 @@ $("me").addEventListener("click", async (e) => {
   const set = (a) => async () => {
     try {
       await invoke("set_status", { availability: a });
-      toast(a ? `Status: ${list.find((s) => s[1] === a)[0]}` : "Status reset");
+      toast(a ? t("Status: {0}", { 0: list.find((s) => s[1] === a)[0] }) : t("Status reset"));
     } catch (err) {
-      toast(`Couldn't: ${err}`);
+      toast(t("Couldn't: {0}", { 0: err }));
     }
     setTimeout(loadMe, 1500);
   };
   const note = myPresence && myPresence.note;
   showMenu([
     ...list.map(([label, a]) => ({ label: `${now === a ? "✓ " : ""}${label}`, act: set(a) })),
-    { label: "Reset status", act: set(null) },
+    { label: t("Reset status"), act: set(null) },
     "-",
-    { label: note ? "Edit status message…" : "Set status message…", act: () => modal("Status message", (card, close) => {
+    { label: note ? t("Edit status message…") : t("Set status message…"), act: () => modal(t("Status message"), (card, close) => {
       const input = el("textarea", "field");
       input.rows = 3;
       input.value = note ? note.replace(/<[^>]*>/g, "") : "";
       card.appendChild(input);
-      buttons(card, close, "Save", async () => {
+      buttons(card, close, t("Save"), async () => {
         try {
           await invoke("set_note", { note: input.value });
-          toast(input.value.trim() ? "Status message set" : "Status message cleared");
+          toast(input.value.trim() ? t("Status message set") : t("Status message cleared"));
         } catch (err) {
-          toast(`Couldn't: ${err}`);
+          toast(t("Couldn't: {0}", { 0: err }));
         }
         setTimeout(loadMe, 1500);
       });
       setTimeout(() => input.focus(), 0);
     }) },
-    note && { label: "Clear status message", act: async () => {
+    note && { label: t("Clear status message"), act: async () => {
       await invoke("set_note", { note: "" }).catch((err) => toast(String(err)));
       setTimeout(loadMe, 1500);
     } },
@@ -1496,7 +1319,7 @@ async function openShared() {
   document.querySelector(".composer").hidden = true;
   $("tab-chat").classList.remove("on");
   $("tab-shared").classList.add("on");
-  $("sh-list").replaceChildren(el("li", "nothing", "Reading the history…"));
+  $("sh-list").replaceChildren(el("li", "nothing", t("Reading the history…")));
   const items = await invoke("shared", { conv: chat.id }).catch(() => []);
   if (chat !== current || $("shared").hidden) return;
   sharedItems = items;
@@ -1509,14 +1332,14 @@ function drawShared() {
   $("sh-links").classList.toggle("on", !sharedFiles);
   const shown = (sharedItems || []).filter((i) => i.file === sharedFiles);
   if (!shown.length) {
-    $("sh-list").replaceChildren(el("li", "nothing", sharedFiles ? "No files in the history here" : "No links in the history here"));
+    $("sh-list").replaceChildren(el("li", "nothing", sharedFiles ? t("No files in the history here") : t("No links in the history here")));
     return;
   }
   $("sh-list").replaceChildren(...shown.map((it) => {
     const li = el("li", "sh");
     const open = el("button", "sh-open");
     open.append(icon(it.file ? "file" : "link-simple"), el("span", "sh-name", it.name));
-    open.title = it.file ? "Download and open" : it.url;
+    open.title = it.file ? t("Download and open") : it.url;
     open.addEventListener("click", () => {
       if (it.file) openFile({ name: it.name, url: it.url });
       else invoke("open_url", { url: it.url }).catch(() => {});
@@ -1524,7 +1347,7 @@ function drawShared() {
     const when = it.time ? new Date(it.time) : null;
     const meta = el("span", "sh-meta", `${it.who}${when ? " · " + listTime(when.getTime()) : ""}`);
     const go = el("button", "icon-btn");
-    go.title = "Go to the message";
+    go.title = t("Go to the message");
     go.appendChild(icon("arrow-square-out"));
     go.addEventListener("click", () => {
       closeShared();
@@ -1564,7 +1387,7 @@ function item(i) {
   const first = newDay || !!prev.event || prev.sender !== m.sender || prev.mine !== m.mine || m.ms - prev.ms > 5 * 60e3;
   const wrap = el("div", "item");
   if (newDay) wrap.appendChild(el("div", "day", dayLabel(d)));
-  if (m.id === newLineId) wrap.appendChild(el("div", "newline", "New messages"));
+  if (m.id === newLineId) wrap.appendChild(el("div", "newline", t("New messages")));
   wrap.appendChild(m.event ? drawEvent(m) : drawMessage(m, first));
   return wrap;
 }
@@ -1610,7 +1433,7 @@ async function loadOlder() {
       }
     });
   } catch (e) {
-    toast(`Couldn't load older messages: ${e}`);
+    toast(t("Couldn't load older messages: {0}", { 0: e }));
   } finally {
     loading = false;
     $("older").hidden = true;
@@ -1647,7 +1470,7 @@ async function loadNewer() {
 }
 
 const QUICK = [["like", "👍"], ["heart", "❤️"], ["laugh", "😆"], ["surprised", "😮"], ["sad", "😢"], ["angry", "😠"]];
-const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const clock = (ms) => new Date(ms).toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit" });
 
 // a thread or call event: a quiet line
 function drawEvent(m) {
@@ -1668,7 +1491,7 @@ function drawMessage(m, first) {
     const who = el("span", "who", m.sender);
     if (m.sender_mri && m.sender_mri.startsWith("8:")) {
       who.classList.add("link");
-      who.title = "Profile";
+      who.title = t("Profile");
       who.addEventListener("click", (e) => {
         e.stopPropagation();
         profileCard(m.sender_mri);
@@ -1677,41 +1500,48 @@ function drawMessage(m, first) {
     meta.appendChild(who);
   }
   meta.appendChild(el("span", "at", clock(m.ms)));
-  if (m.edited && !m.deleted) meta.appendChild(el("span", "ed", "Edited"));
-  if (info.pinned.has(String(m.id))) meta.appendChild(el("span", "ed", "📌 Pinned"));
-  if (savedIds.has(String(m.id))) meta.appendChild(el("span", "ed", "🔖 Saved"));
-  if (m.pending) meta.appendChild(el("span", "ed", "Sending…"));
+  if (m.edited && !m.deleted) meta.appendChild(el("span", "ed", t("Edited")));
+  if (info.pinned.has(String(m.id))) meta.appendChild(el("span", "ed", t("📌 Pinned")));
+  if (savedIds.has(String(m.id))) meta.appendChild(el("span", "ed", t("🔖 Saved")));
+  if (m.pending) meta.appendChild(el("span", "ed", t("Sending…")));
   if (m.failed) {
-    const f = el("span", "fail", "Failed to send");
+    const f = el("span", "fail", t("Failed to send"));
     f.title = m.failed;
-    const r = el("span", "retry", "Retry");
+    const r = el("span", "retry", t("Retry"));
     r.addEventListener("click", () => retry(m));
     meta.append(f, r);
   }
-  b.appendChild(meta);
+  // as Teams: the name and time above the bubble, not in it; a later
+  // message of the same run shows them only when something is to say
+  const col = el("div", "col");
+  if (first || meta.querySelector(".ed, .fail")) col.appendChild(meta);
+  b.title = new Date(m.ms).toLocaleString(LOCALE, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
   const body = el("div", "body");
-  if (m.deleted) body.appendChild(el("span", "deleted", "This message has been deleted."));
+  if (m.deleted) body.appendChild(el("span", "deleted", t("This message has been deleted.")));
   else body.innerHTML = m.html; // sanitized in Rust (ammonia); CSP forbids inline script
   b.appendChild(body);
   for (const f of m.files || []) {
     const card = el("button", "file");
-    card.title = f.url ? "Download and open" : "No link to this file";
+    card.title = f.url ? t("Download and open") : t("No link to this file");
     card.append(icon("paperclip"), el("span", "fname", f.name), el("span", "fkind", (f.kind || "").toUpperCase()));
     card.addEventListener("click", () => openFile(f));
     b.appendChild(card);
   }
+  let reacts = null;
   if (m.reactions.length) {
     const r = el("div", "reacts");
     for (const x of m.reactions) {
       const chip = el("button", "react" + (x.mine ? " mine" : ""), x.n > 1 ? `${x.emoji} ${x.n}` : x.emoji);
-      chip.title = (x.who && x.who.length ? x.who.join(", ") + "\n" : "") + (x.mine ? "Click to remove yours" : "Click to react");
+      chip.title = (x.who && x.who.length ? x.who.join(", ") + "\n" : "") + (x.mine ? t("Click to remove yours") : t("Click to react"));
       chip.addEventListener("click", () => toggleReaction(m, x.key));
       r.appendChild(chip);
     }
-    b.appendChild(r);
+    reacts = r;
   }
   if (LIVE && !m.pending && !m.failed && !m.deleted) b.appendChild(actions(m));
-  row.appendChild(b);
+  col.appendChild(b);
+  if (reacts) col.appendChild(reacts);
+  row.appendChild(col);
   return row;
 }
 
@@ -1725,12 +1555,12 @@ function actions(m) {
     bar.appendChild(btn);
   }
   const all = el("button", "qr");
-  all.title = "More reactions";
+  all.title = t("More reactions");
   all.appendChild(icon("smiley"));
   all.addEventListener("click", (e) => emojiPicker(e.currentTarget, (key) => toggleReaction(m, key)));
   bar.appendChild(all);
   const more = el("button", "qr more");
-  more.title = "More options";
+  more.title = t("More options");
   more.appendChild(icon("dots-three"));
   more.addEventListener("click", (e) => messageMenu(m, e.currentTarget));
   bar.appendChild(more);
@@ -1760,7 +1590,7 @@ async function toggleReaction(m, key) {
   } catch (e) {
     m.reactions = before;
     redrawMsg(m);
-    toast(`Couldn't react: ${e}`);
+    toast(t("Couldn't react: {0}", { 0: e }));
   }
 }
 
@@ -1773,30 +1603,30 @@ function messageMenu(m, anchor) {
   const id = String(m.id), conv = current.id;
   const saved = savedIds.has(id), pinned = info.pinned.has(id);
   const items = [
-    { label: "Reply", act: () => setContext("reply", m) },
-    m.mine && { label: "Edit", act: () => setContext("edit", m) },
-    { label: "Forward", act: () => forwardDialog(m) },
+    { label: t("Reply"), act: () => setContext("reply", m) },
+    m.mine && { label: t("Edit"), act: () => setContext("edit", m) },
+    { label: t("Forward"), act: () => forwardDialog(m) },
     "-",
-    { label: "Copy text", act: () => copy(textOf(m)) },
-    { label: "Copy link", act: () => copy(msgLink(conv, id)) },
+    { label: t("Copy text"), act: () => copy(textOf(m)) },
+    { label: t("Copy link"), act: () => copy(msgLink(conv, id)) },
     "-",
-    { label: saved ? "Remove from saved" : "Save this message", act: () => act(saved ? "Removed from saved" : "Saved 🔖", "save", { conv, id, save: !saved }, () => {
+    { label: saved ? t("Remove from saved") : t("Save this message"), act: () => act(saved ? t("Removed from saved") : t("Saved 🔖"), "save", { conv, id, save: !saved }, () => {
       saved ? savedIds.delete(id) : savedIds.add(id);
       redrawMsg(m);
     }) },
-    { label: pinned ? "Unpin" : "Pin for everyone", act: () => act(pinned ? "Unpinned" : "📌 Pinned for everyone", "pin", { conv, id, pin: !pinned }, () => {
+    { label: pinned ? t("Unpin") : t("Pin for everyone"), act: () => act(pinned ? t("Unpinned") : t("📌 Pinned for everyone"), "pin", { conv, id, pin: !pinned }, () => {
       pinned ? info.pinned.delete(id) : info.pinned.add(id);
       redrawMsg(m);
     }) },
-    { label: "Remind me ▸", keep: true, act: () => showMenu(remindItems(m), anchor) },
-    !m.mine && { label: "Mark as unread", act: () => act("Marked as unread", "mark_unread", { conv, id: m.id }, () => {
+    { label: t("Remind me ▸"), keep: true, act: () => showMenu(remindItems(m), anchor) },
+    !m.mine && { label: t("Mark as unread"), act: () => act(t("Marked as unread"), "mark_unread", { conv, id: m.id }, () => {
       const c = chats.find((x) => x.id === conv);
       if (c) c.unread = true;
       drawChats();
     }) },
-    (m.edited || m.deleted) && { label: "Edit history", act: () => historyDialog(m) },
+    (m.edited || m.deleted) && { label: t("Edit history"), act: () => historyDialog(m) },
     m.mine && "-",
-    m.mine && { label: "Delete", danger: true, act: () => confirmDialog("Delete this message?", "Delete", () => act("Deleted", "delete", { conv, id }, () => {
+    m.mine && { label: t("Delete"), danger: true, act: () => confirmDialog(t("Delete this message?"), t("Delete"), () => act(t("Deleted"), "delete", { conv, id }, () => {
       m.deleted = true;
       redrawMsg(m);
     })) },
@@ -1805,16 +1635,16 @@ function messageMenu(m, anchor) {
 }
 
 function remindItems(m) {
-  const at = (ms) => () => act(`I'll remind you ${new Date(ms).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })}`, "remind", { conv: current.id, id: String(m.id), atMs: ms });
+  const at = (ms) => () => act(t("I'll remind you {0}", { 0: new Date(ms).toLocaleString(LOCALE, { weekday: "short", hour: "2-digit", minute: "2-digit" }) }), "remind", { conv: current.id, id: String(m.id), atMs: ms });
   const now = Date.now();
   const tomorrow = new Date();
   tomorrow.setDate(tomorrow.getDate() + 1);
   tomorrow.setHours(9, 0, 0, 0);
   return [
-    { label: "In 20 minutes", act: at(now + 20 * 60e3) },
-    { label: "In 1 hour", act: at(now + 60 * 60e3) },
-    { label: "In 3 hours", act: at(now + 3 * 60 * 60e3) },
-    { label: "Tomorrow at 9:00", act: at(tomorrow.getTime()) },
+    { label: t("In 20 minutes"), act: at(now + 20 * 60e3) },
+    { label: t("In 1 hour"), act: at(now + 60 * 60e3) },
+    { label: t("In 3 hours"), act: at(now + 3 * 60 * 60e3) },
+    { label: t("Tomorrow at 9:00"), act: at(tomorrow.getTime()) },
   ];
 }
 
@@ -1825,7 +1655,7 @@ async function act(done, cmd, args, after) {
     if (after) after();
     toast(done);
   } catch (e) {
-    toast(`Couldn't do it: ${e}`);
+    toast(t("Couldn't do it: {0}", { 0: e }));
   }
 }
 
@@ -1844,15 +1674,15 @@ function copy(text) {
   ta.select();
   const ok = document.execCommand("copy");
   ta.remove();
-  toast(ok ? "Copied" : "Couldn't copy");
+  toast(ok ? t("Copied") : t("Couldn't copy"));
 }
 
 function openFile(f) {
-  if (!f.url) return toast("No link to this file");
-  toast(`Downloading ${f.name}…`);
+  if (!f.url) return toast(t("No link to this file"));
+  toast(t("Downloading {0}…", { 0: f.name }));
   invoke("open_file", { url: f.url, name: f.name }).then(
-    (path) => toast(`Saved to ${path}`),
-    (e) => toast(`Couldn't open it: ${e}`),
+    (path) => toast(t("Saved to {0}", { 0: path })),
+    (e) => toast(t("Couldn't open it: {0}", { 0: e })),
   );
 }
 
@@ -1909,7 +1739,7 @@ function modal(title, build) {
 
 function buttons(card, close, label, run, danger) {
   const row = el("div", "btns");
-  const cancel = el("button", "btn", "Cancel");
+  const cancel = el("button", "btn", t("Cancel"));
   cancel.addEventListener("click", close);
   const ok = el("button", "btn primary" + (danger ? " danger" : ""), label);
   ok.addEventListener("click", () => {
@@ -1926,9 +1756,9 @@ function confirmDialog(text, label, run) {
 }
 
 function forwardDialog(m) {
-  modal("Forward to", (card, close) => {
+  modal(t("Forward to"), (card, close) => {
     const q = el("input", "field");
-    q.placeholder = "Search chats";
+    q.placeholder = t("Search chats");
     const list = el("div", "pick");
     const picked = new Set();
     const draw = () => {
@@ -1946,9 +1776,9 @@ function forwardDialog(m) {
     q.addEventListener("input", draw);
     card.append(q, list);
     draw();
-    buttons(card, close, "Forward", () => {
+    buttons(card, close, t("Forward"), () => {
       if (!picked.size) return;
-      act(`Forwarded to ${picked.size} chat${picked.size > 1 ? "s" : ""}`, "forward", { conv: current.id, id: String(m.id), targets: [...picked] });
+      act(picked.size > 1 ? t("Forwarded to {0} chats", { 0: picked.size }) : t("Forwarded to 1 chat"), "forward", { conv: current.id, id: String(m.id), targets: [...picked] });
     });
     setTimeout(() => q.focus(), 0);
   });
@@ -1959,29 +1789,29 @@ async function historyDialog(m) {
   try {
     versions = await invoke("versions", { conv: current.id, id: m.id });
   } catch (e) {
-    return toast(`Couldn't read the history: ${e}`);
+    return toast(t("Couldn't read the history: {0}", { 0: e }));
   }
-  modal("Edit history", (card, close) => {
+  modal(t("Edit history"), (card, close) => {
     const list = el("div", "history");
-    if (!versions.length) list.appendChild(el("p", "hint", "No earlier version was seen by this app."));
+    if (!versions.length) list.appendChild(el("p", "hint", t("No earlier version was seen by this app.")));
     for (const v of versions) {
       const item = el("div", "version");
-      item.appendChild(el("div", "meta", v.edited ? "Earlier version" : "First version"));
+      item.appendChild(el("div", "meta", v.edited ? t("Earlier version") : t("First version")));
       const body = el("div", "body");
       body.innerHTML = v.html; // sanitized in Rust
       item.appendChild(body);
       list.appendChild(item);
     }
     const now = el("div", "version");
-    now.appendChild(el("div", "meta", "Now"));
+    now.appendChild(el("div", "meta", t("Now")));
     const body = el("div", "body");
-    if (m.deleted) body.appendChild(el("span", "deleted", "Deleted"));
+    if (m.deleted) body.appendChild(el("span", "deleted", t("Deleted")));
     else body.innerHTML = m.html;
     now.appendChild(body);
     list.appendChild(now);
     card.appendChild(list);
     const row = el("div", "btns");
-    const ok = el("button", "btn primary", "Close");
+    const ok = el("button", "btn primary", t("Close"));
     ok.addEventListener("click", close);
     row.appendChild(ok);
     card.appendChild(row);
@@ -2007,13 +1837,13 @@ function toast(text) {
 $("msgs").addEventListener("click", (e) => {
   const img = e.target.closest("img.pic");
   if (!img) return;
-  toast("Opening the image…");
-  invoke("open_image", { full: img.dataset.full }).catch((err) => toast(`Couldn't open it: ${err}`));
+  toast(t("Opening the image…"));
+  invoke("open_image", { full: img.dataset.full }).catch((err) => toast(t("Couldn't open it: {0}", { 0: err })));
 });
 $("msgs").addEventListener("error", (e) => {
   if (e.target.tagName !== "IMG") return;
   if (BENCH) invoke("ready", { what: "image failed", at: Date.now() });
-  e.target.replaceWith(el("span", "imgph", "Image unavailable"));
+  e.target.replaceWith(el("span", "imgph", t("Image unavailable")));
 }, true);
 $("msgs").addEventListener("load", (e) => {
   if (BENCH && e.target.tagName === "IMG") invoke("ready", { what: "image shown", at: Date.now() });
@@ -2153,9 +1983,9 @@ function drawTyping() {
   const names = current ? [...(typing.get(current.id) || new Map()).keys()] : [];
   $("typing").textContent =
     names.length === 0 ? "" :
-    names.length === 1 ? `${names[0]} is typing…` :
-    names.length === 2 ? `${names[0]} and ${names[1]} are typing…` :
-    "Several people are typing…";
+    names.length === 1 ? t("{0} is typing…", { 0: names[0] }) :
+    names.length === 2 ? t("{0} and {1} are typing…", { 0: names[0], 1: names[1] }) :
+    t("Several people are typing…");
 }
 
 // ---- composer --------------------------------------------------------------
@@ -2170,7 +2000,7 @@ const drafts = new Map(); // chat id -> { html, attachments }
 
 if (LIVE) {
   compose.contentEditable = "true";
-  compose.dataset.placeholder = "Type a message";
+  compose.dataset.placeholder = t("Type a message");
   for (const b of document.querySelectorAll(".composer .tools button")) b.disabled = false;
 }
 
@@ -2257,7 +2087,7 @@ compose.addEventListener("paste", async (e) => {
     attachments.push(await invoke("paste_image", { data }));
     drawAttachments();
   } catch (err) {
-    toast(`Couldn't paste the image: ${err}`);
+    toast(t("Couldn't paste the image: {0}", { 0: err }));
   }
 });
 
@@ -2267,16 +2097,16 @@ $("send").addEventListener("click", () => sendNow());
 // ---- formatting --------------------------------------------------------------
 
 const FORMAT = [
-  ["B", "Bold (Ctrl+B)", () => document.execCommand("bold")],
-  ["I", "Italic (Ctrl+I)", () => document.execCommand("italic")],
-  ["U", "Underline (Ctrl+U)", () => document.execCommand("underline")],
-  ["S", "Strikethrough", () => document.execCommand("strikeThrough")],
-  ["•", "Bulleted list", () => document.execCommand("insertUnorderedList")],
-  ["1.", "Numbered list", () => document.execCommand("insertOrderedList")],
-  ["❝", "Quote", () => document.execCommand("formatBlock", false, "blockquote")],
-  ["</>", "Code", () => document.execCommand("formatBlock", false, "pre")],
-  ["🔗", "Insert link", () => linkDialog()],
-  ["⌫", "Clear formatting", () => { document.execCommand("removeFormat"); document.execCommand("formatBlock", false, "div"); }],
+  ["B", t("Bold (Ctrl+B)"), () => document.execCommand("bold")],
+  ["I", t("Italic (Ctrl+I)"), () => document.execCommand("italic")],
+  ["U", t("Underline (Ctrl+U)"), () => document.execCommand("underline")],
+  ["S", t("Strikethrough"), () => document.execCommand("strikeThrough")],
+  ["•", t("Bulleted list"), () => document.execCommand("insertUnorderedList")],
+  ["1.", t("Numbered list"), () => document.execCommand("insertOrderedList")],
+  ["❝", t("Quote"), () => document.execCommand("formatBlock", false, "blockquote")],
+  ["</>", t("Code"), () => document.execCommand("formatBlock", false, "pre")],
+  ["🔗", t("Insert link"), () => linkDialog()],
+  ["⌫", t("Clear formatting"), () => { document.execCommand("removeFormat"); document.execCommand("formatBlock", false, "div"); }],
 ];
 for (const [label, title, run] of FORMAT) {
   const b = el("button", "fbtn", label);
@@ -2298,13 +2128,13 @@ $("fmt-toggle").addEventListener("click", () => {
 function linkDialog() {
   const sel = window.getSelection();
   const range = sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
-  modal("Insert link", (card, close) => {
+  modal(t("Insert link"), (card, close) => {
     const url = el("input", "field");
     url.placeholder = "https://";
     card.appendChild(url);
-    buttons(card, close, "Insert", () => {
+    buttons(card, close, t("Insert"), () => {
       const href = url.value.trim();
-      if (!/^(https?:|mailto:)/.test(href)) return toast("Only web and mail links");
+      if (!/^(https?:|mailto:)/.test(href)) return toast(t("Only web and mail links"));
       compose.focus();
       if (range) {
         sel.removeAllRanges();
@@ -2413,7 +2243,7 @@ async function emojiPicker(anchor, pick) {
   const pop = el("div", "menu emoji-pop");
   pop.id = "menu";
   const q = el("input", "field");
-  q.placeholder = "Search emoji";
+  q.placeholder = t("Search emoji");
   const grid = el("div", "emoji-grid");
   const draw = () => {
     const f = q.value.trim().toLowerCase();
@@ -2462,7 +2292,7 @@ $("attach").addEventListener("click", async () => {
     attachments.push(...(await invoke("pick_files")));
     drawAttachments();
   } catch (e) {
-    toast(`Couldn't attach: ${e}`);
+    toast(t("Couldn't attach: {0}", { 0: e }));
   }
 });
 
@@ -2473,7 +2303,7 @@ function drawAttachments() {
     const chip = el("span", "chip");
     chip.append(icon(a.image ? "smiley" : "paperclip"), el("span", null, a.name));
     const x = el("button", "x", "×");
-    x.title = "Remove";
+    x.title = t("Remove");
     x.addEventListener("click", () => {
       attachments.splice(i, 1);
       drawAttachments();
@@ -2492,7 +2322,7 @@ function setContext(kind, m) {
   const bar = $("context");
   bar.hidden = !context;
   if (!context) return;
-  $("context-text").textContent = kind === "edit" ? "Editing your message" : `Replying to ${m.sender || "yourself"}: ${textOf(m).slice(0, 120)}`;
+  $("context-text").textContent = kind === "edit" ? t("Editing your message") : t("Replying to {0}: {1}", { 0: m.sender || t("yourself"), 1: textOf(m).slice(0, 120) });
   if (kind === "edit") setEditor(m.html); // sanitized in Rust
   compose.focus();
 }
@@ -2504,7 +2334,7 @@ $("context-x").addEventListener("click", () => {
 // ---- sending -----------------------------------------------------------------
 
 $("schedule").addEventListener("click", (e) => {
-  if (isEmpty() && !attachments.length) return toast("Write the message first");
+  if (isEmpty() && !attachments.length) return toast(t("Write the message first"));
   const at = (d) => () => sendNow(d.getTime());
   const day = (plus, h) => {
     const d = new Date();
@@ -2515,27 +2345,27 @@ $("schedule").addEventListener("click", (e) => {
   const monday = new Date();
   monday.setDate(monday.getDate() + ((8 - monday.getDay()) % 7 || 7));
   monday.setHours(9, 0, 0, 0);
-  const label = (d) => d.toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  const label = (d) => d.toLocaleString(LOCALE, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
   const today17 = day(0, 17);
   showMenu([
-    today17 > Date.now() + 5 * 60e3 && { label: `Later today · ${label(today17)}`, act: at(today17) },
-    { label: `Tomorrow · ${label(day(1, 9))}`, act: at(day(1, 9)) },
-    { label: `Next Monday · ${label(monday)}`, act: at(monday) },
-    { label: "Custom time…", act: () => scheduleDialog() },
+    today17 > Date.now() + 5 * 60e3 && { label: t("Later today · {0}", { 0: label(today17) }), act: at(today17) },
+    { label: t("Tomorrow · {0}", { 0: label(day(1, 9)) }), act: at(day(1, 9)) },
+    { label: t("Next Monday · {0}", { 0: label(monday) }), act: at(monday) },
+    { label: t("Custom time…"), act: () => scheduleDialog() },
   ].filter(Boolean), e.currentTarget);
 });
 
 function scheduleDialog() {
-  modal("Schedule send", (card, close) => {
+  modal(t("Schedule send"), (card, close) => {
     const when = el("input", "field");
     when.type = "datetime-local";
     const d = new Date(Date.now() + 60 * 60e3);
     d.setMinutes(0, 0, 0);
     when.value = new Date(d - d.getTimezoneOffset() * 60e3).toISOString().slice(0, 16);
     card.appendChild(when);
-    buttons(card, close, "Schedule", () => {
+    buttons(card, close, t("Schedule"), () => {
       const ms = new Date(when.value).getTime();
-      if (!(ms > Date.now())) return toast("That time has passed");
+      if (!(ms > Date.now())) return toast(t("That time has passed"));
       sendNow(ms);
     });
   });
@@ -2566,7 +2396,7 @@ async function sendNow(atMs) {
     } catch (e) {
       m.html = before;
       redrawMsg(m);
-      toast(`Couldn't edit: ${e}`);
+      toast(t("Couldn't edit: {0}", { 0: e }));
     }
     return;
   }
@@ -2577,10 +2407,10 @@ async function sendNow(atMs) {
   if (atMs) {
     try {
       await invoke("send", { conv: chat.id, html: raw, people, cmid, reply, attachments: files, atMs });
-      toast(`Scheduled for ${new Date(atMs).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })}`);
+      toast(t("Scheduled for {0}", { 0: new Date(atMs).toLocaleString(LOCALE, { weekday: "short", hour: "2-digit", minute: "2-digit" }) }));
       loadScheduled();
     } catch (e) {
-      toast(`Couldn't schedule: ${e}`);
+      toast(t("Couldn't schedule: {0}", { 0: e }));
       setEditor(raw);
     }
     return;
@@ -2634,7 +2464,7 @@ function redrawEcho(chat, echo) {
 }
 
 $("join").addEventListener("click", () => {
-  if (current) invoke("join", { conv: current.id }).catch((e) => toast(`Couldn't join: ${e}`));
+  if (current) invoke("join", { conv: current.id }).catch((e) => toast(t("Couldn't join: {0}", { 0: e })));
 });
 
 // ---- start -----------------------------------------------------------------
@@ -2659,8 +2489,8 @@ $("join").addEventListener("click", () => {
   setInterval(loadMe, 5 * 60e3);
   // benchmark: read every panel once, as a check against the real account
   if (Number(new URLSearchParams(location.search).get("panels"))) {
-    for (const [cmd, args] of [["saved_list", {}], ["reminders_list", {}], ["calls_list", {}], ["scheduled_list", {}],
-      ["agenda", { fromMs: weekStart.getTime(), toMs: weekStart.getTime() + 7 * 864e5 }],
+    for (const [cmd, args] of [["saved_list", {}], ["reminders_list", {}], ["scheduled_list", {}],
+      ["agenda", { fromMs: Date.now(), toMs: Date.now() + 7 * 864e5 }],
       ["presence", { mris: [window.__TTUYRMSH_ME__] }], ["profile", { mri: window.__TTUYRMSH_ME__ }], ["people_search", { q: "a" }]]) {
       const t = Date.now();
       await invoke(cmd, args).then((l) => report(`${cmd}: ${Array.isArray(l) ? l.length : Object.keys(l).length} in ${Date.now() - t} ms`), (e) => report(`${cmd} failed: ${e}`));
@@ -2690,3 +2520,21 @@ $("join").addEventListener("click", () => {
     await sendNow();
   }
 })();
+
+// ---- settings: theme and language ---------------------------------------------
+$("settings").addEventListener("click", (e) => {
+  const tick = (on) => (on ? "✓ " : "   ");
+  showMenu([
+    ...THEMES.map((th) => ({ label: tick(THEME === th) + t({ system: "Theme: the system's", light: "Theme: light", dark: "Theme: dark" }[th]), act: () => {
+      THEME = th;
+      localStorage.setItem("theme", th);
+      applyTheme();
+    } })),
+    "-",
+    ...Object.entries(LANGS).map(([k, name]) => ({ label: tick(LANG === k) + name, act: () => {
+      if (k === LANG) return;
+      localStorage.setItem("lang", k);
+      location.reload();
+    } })),
+  ], e.currentTarget);
+});

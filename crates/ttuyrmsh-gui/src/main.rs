@@ -471,7 +471,6 @@ fn main() {
             panels::scheduled_list,
             panels::scheduled_cancel,
             panels::scheduled_edit,
-            panels::calls_list,
             panels::chat_with,
             panels::agenda,
             panels::respond,
@@ -561,6 +560,42 @@ mod tests {
             r#"<span itemscope="" itemtype="http://schema.skype.com/Mention" itemid="0">Ana</span> <img itemtype="http://schema.skype.com/Emoji" alt="😀" src="https://x/e.png">"#,
         );
         assert_eq!(html, r#"<span class="mention">Ana</span> 😀"#);
+    }
+}
+
+#[cfg(test)]
+mod i18n {
+    /// The texts the page shows, t("…") in its scripts.
+    fn keys(js: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut rest = js;
+        while let Some(i) = rest.find("t(\"") {
+            let before = rest[..i].chars().last();
+            rest = &rest[i + 3..];
+            if before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.') {
+                continue;
+            }
+            let mut end = 0;
+            let b = rest.as_bytes();
+            while b[end] != b'"' {
+                end += if b[end] == b'\\' { 2 } else { 1 };
+            }
+            out.push(serde_json::from_str::<String>(&format!("\"{}\"", &rest[..end])).unwrap());
+        }
+        out
+    }
+
+    #[test]
+    fn every_text_has_its_translations() {
+        let ui = concat!(env!("CARGO_MANIFEST_DIR"), "/ui/");
+        let read = |f: &str| std::fs::read_to_string(format!("{ui}{f}")).unwrap();
+        let texts: Vec<String> = ["app.js", "agenda.js"].iter().flat_map(|f| keys(&read(f))).collect();
+        assert!(texts.len() > 250, "{}", texts.len());
+        for lang in ["pt", "es"] {
+            let dict = read(&format!("i18n-{lang}.js"));
+            let missing: Vec<&String> = texts.iter().filter(|k| !dict.contains(&format!("  {}: ", serde_json::to_string(k).unwrap()))).collect();
+            assert!(missing.is_empty(), "{lang} lacks {missing:?}");
+        }
     }
 }
 

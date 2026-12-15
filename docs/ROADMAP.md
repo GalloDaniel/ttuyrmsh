@@ -679,9 +679,11 @@ there when the other needs it. Checked items are done in the GUI.
 - [x] Search: the cache as you type (all chats or the open one; Ctrl+E,
       Ctrl+F), Teams' own search on demand (Ctrl+Enter, paged); a result
       opens its chat at the message
-- [x] Calendar: the week from Outlook (the cache when offline), join, the
-      meeting's chat, answer (with a message), open in Outlook, delete, a
-      new Teams meeting with invitations
+- [x] Calendar: on the right, as the Teams app's agenda (a week strip, the
+      days, the meeting on now as a card with Join); an event's details:
+      answer (with a message), its people and their answers, its chat,
+      Outlook, delete; a new Teams meeting with invitations
+- [x] English, Portuguese and Spanish; light, dark or the system's theme
 - [x] Keys: Alt+↑↓ the previous or next chat, Ctrl+Alt+G a chat by name,
       Ctrl+E / Ctrl+F search, Ctrl+N a new chat
 - [x] Calls: the call log; a click opens the chat

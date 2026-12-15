@@ -4,7 +4,11 @@
 <meta charset="utf-8">
 <title>ttuyrmsh</title>
 <link rel="stylesheet" href="style.css">
+<script src="i18n.js"></script>
+<script src="i18n-pt.js"></script>
+<script src="i18n-es.js"></script>
 <script src="app.js" defer></script>
+<script src="agenda.js" defer></script>
 </head>
 <body>
 <header class="topbar">
@@ -13,13 +17,14 @@
     <input id="search" type="search" placeholder="Search (Ctrl+E)" autocomplete="off" spellcheck="false">
   </div>
   <div class="offline" id="offline" hidden title="Teams' push channel is down: checking for new messages every few seconds">Reconnecting…</div>
+  <button class="icon-btn agenda-btn" id="agenda-btn" title="Calendar"><svg class="ico"><use href="icons.svg#calendar-blank"/></svg></button>
   <button class="me" id="me" title="Your status" hidden><span class="avatar" id="me-avatar"></span><span class="dot" id="me-dot"></span></button>
 </header>
 
 <nav class="rail" aria-label="Apps">
   <button class="app on" id="app-chat" title="Chat"><svg class="ico"><use href="icons.svg#chat-circle-text-fill"/></svg><span>Chat</span></button>
-  <button class="app" id="app-calendar" title="Calendar"><svg class="ico"><use href="icons.svg#calendar-blank"/></svg><span>Calendar</span></button>
-  <button class="app" id="app-calls" title="Calls"><svg class="ico"><use href="icons.svg#phone"/></svg><span>Calls</span></button>
+  <div class="spacer"></div>
+  <button class="app" id="settings" title="Settings"><svg class="ico"><use href="icons.svg#gear-six"/></svg></button>
 </nav>
 
 <section class="list" aria-label="Chats">
@@ -77,5 +82,6 @@
 <main class="empty" id="empty"><p>Pick a chat</p></main>
 <main class="results" id="results" hidden></main>
 <main class="results" id="panel" hidden></main>
+<aside class="agenda" id="agenda" aria-label="Calendar"></aside>
 </body>
 </html>

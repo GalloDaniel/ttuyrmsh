@@ -179,51 +179,6 @@ pub async fn scheduled_edit(h: AppHandle, id: String, html: String, people: Vec<
     c.update_scheduled(&s, &app.me, &name, &body, &mentions, at).await.map_err(err)
 }
 
-// ---- calls -----------------------------------------------------------------
-
-#[derive(Serialize)]
-pub struct CallRow {
-    incoming: bool,
-    state: String,
-    group: bool,
-    /// the other side, or the group chat's title
-    name: String,
-    mri: Option<String>,
-    thread: Option<String>,
-    start_ms: Option<i64>,
-    seconds: Option<i64>,
-}
-
-#[tauri::command]
-pub async fn calls_list(h: AppHandle) -> Result<Vec<CallRow>, String> {
-    let (b, c) = client_of(&h).await?;
-    let app = h.state::<App>();
-    let logs = c.call_logs(&app.me, 100).await.map_err(err)?;
-    resolve(&app, &b, logs.iter().filter_map(|l| l.other.as_ref().map(|(m, _)| m.clone())).collect()).await;
-    let titles = titles(&app);
-    let names = app.names.read().map_err(|_| "names")?;
-    Ok(logs
-        .into_iter()
-        .map(|l| {
-            let name = match (&l.other, &l.thread) {
-                (Some((mri, given)), _) => names.get(mri).map(str::to_string).or(given.clone()).unwrap_or_else(|| "Someone".into()),
-                (None, Some(t)) => titles.get(t).cloned().unwrap_or_else(|| "Group call".into()),
-                _ => "Call".into(),
-            };
-            CallRow {
-                name,
-                mri: l.other.map(|(m, _)| m),
-                start_ms: l.start.as_deref().and_then(|s| DateTime::parse_from_rfc3339(s).ok()).map(|t| t.timestamp_millis()),
-                incoming: l.incoming,
-                state: l.state,
-                group: l.group,
-                thread: l.thread,
-                seconds: l.seconds,
-            }
-        })
-        .collect())
-}
-
 /// Your 1:1 chat with someone (Notes for yourself): its id and title. A
 /// new one is made by its first message.
 #[tauri::command]
@@ -258,6 +213,9 @@ pub struct EventRow {
     web_link: Option<String>,
     attendees: usize,
     people: Vec<String>,
+    /// (name, address, answer)
+    guests: Vec<(String, String, String)>,
+    recurring: bool,
     preview: String,
 }
 
@@ -316,6 +274,8 @@ pub async fn agenda(h: AppHandle, from_ms: i64, to_ms: i64) -> Result<Vec<EventR
             web_link: e.web_link,
             attendees: e.attendees,
             people: e.people,
+            guests: e.guests.into_iter().map(|g| (g.name, g.email, g.response)).collect(),
+            recurring: e.recurring,
             preview: e.preview,
         })
         .collect())
