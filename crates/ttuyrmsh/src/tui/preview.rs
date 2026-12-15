@@ -70,11 +70,7 @@ impl Previews {
     }
 }
 
-/// The reduced view to fetch for a Teams image URL.
-pub(super) fn thumbnail_url(url: &str) -> Option<String> {
-    let (obj, _) = url.rsplit_once("/views/")?;
-    Some(format!("{obj}/views/imgpsh_thumbnail_sx"))
-}
+pub(super) use ttuyrmsh_core::media::thumbnail_url;
 
 impl App {
     /// Draws the previews whose room is wholly on screen; asks for the

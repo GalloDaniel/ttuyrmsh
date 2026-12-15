@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use crate::chatsvc::Message;
 use crate::html;
+use crate::profiles::Names;
 
 /// A file attached to a message (SharePoint / OneDrive).
 #[derive(Debug, Clone, PartialEq)]
@@ -43,6 +44,69 @@ pub enum Activity {
 }
 
 impl Activity {
+    /// The line a chat shows for it ("Ana added Bia"), and a link when
+    /// it has one (a recording).
+    pub fn describe(&self, me: &str, names: &Names) -> (String, Option<String>) {
+        let a = self;
+        let name = |mri: &str| -> String {
+            if mri == me {
+                "you".into()
+            } else {
+                names.get(mri).unwrap_or("someone").to_string()
+            }
+        };
+        let list = |v: Vec<String>| -> String {
+            match v.len() {
+                0 => "someone".into(),
+                1 => v[0].clone(),
+                n => format!("{} and {}", v[..n - 1].join(", "), v[n - 1]),
+            }
+        };
+        let names = |mris: &[String]| list(mris.iter().map(|m| name(m)).collect());
+        let guests = |who: &[(String, String)]| {
+            list(who.iter().map(|(id, n)| if n.is_empty() { name(id) } else { n.clone() }).collect())
+        };
+        let text = match a {
+            Activity::Added { by, who } => format!("{} added {}", name(by), names(who)),
+            Activity::Removed { by, who } if who.len() == 1 && &who[0] == by => format!("{} left", name(by)),
+            Activity::Removed { by, who } => format!("{} removed {}", name(by), names(who)),
+            Activity::Joined { who } => format!("{} joined", guests(who)),
+            Activity::Left { who } => format!("{} left", guests(who)),
+            Activity::Topic { by, topic } => format!("{} renamed the chat to “{topic}”", name(by)),
+            Activity::Picture { by } => format!("{} changed the picture", name(by)),
+            Activity::Pinned { by, pinned } => {
+                format!("{} {} a message", name(by), if *pinned { "pinned" } else { "unpinned" })
+            }
+            Activity::App { by, name: app } => format!("{} added the app {app}", name(by)),
+            Activity::MeetingSettings { by } => format!("{} changed the meeting settings", name(by)),
+            Activity::CallStarted { by } => format!("📞 {} started a call", name(by)),
+            Activity::CallMissed { by } => format!("📞 missed call from {}", name(by)),
+            Activity::CallEnded { secs, people } => {
+                let mut t = "📞 call ended".to_string();
+                if let Some(s) = secs.filter(|s| *s > 0) {
+                    t.push_str(&match (s / 3600, s % 3600 / 60, s % 60) {
+                        (0, 0, s) => format!(" · {s}s"),
+                        (0, m, _) => format!(" · {m} min"),
+                        (h, m, _) => format!(" · {h}h {m:02}min"),
+                    });
+                }
+                if let Some(n) = people.filter(|n| *n > 1) {
+                    t.push_str(&format!(" · {n} people"));
+                }
+                t
+            }
+            Activity::Recording { title, url } => {
+                let t = match title {
+                    Some(t) => format!("🎥 recording: {t}"),
+                    None => "🎥 recording available".into(),
+                };
+                return (t, url.clone());
+            }
+            Activity::Transcript => "📝 transcript available".into(),
+        };
+        (text, None)
+    }
+
     /// MRIs whose names the line needs.
     pub fn people(&self) -> Vec<String> {
         match self {

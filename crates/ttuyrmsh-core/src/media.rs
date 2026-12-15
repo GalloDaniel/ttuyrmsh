@@ -51,6 +51,13 @@ pub fn is_teams_media(url: &str) -> bool {
     host.ends_with(".asyncgw.teams.microsoft.com") || host.ends_with(".asm.skype.com")
 }
 
+/// The reduced view of a Teams image (about 360×270, 12 KB): what a
+/// conversation shows; the original opens on demand.
+pub fn thumbnail_url(url: &str) -> Option<String> {
+    let (obj, _) = url.rsplit_once("/views/")?;
+    Some(format!("{obj}/views/imgpsh_thumbnail_sx"))
+}
+
 fn extension(content_type: Option<&str>, url: &str) -> &'static str {
     let ct = content_type.unwrap_or("").to_ascii_lowercase();
     let by_type = [
