@@ -2327,20 +2327,35 @@ $("send").addEventListener("click", () => sendNow());
 
 // ---- formatting --------------------------------------------------------------
 
+// Teams' groups: marks, lists, blocks and links; discard at the far right
 const FORMAT = [
-  ["B", t("Bold (Ctrl+B)"), () => document.execCommand("bold")],
-  ["I", t("Italic (Ctrl+I)"), () => document.execCommand("italic")],
-  ["U", t("Underline (Ctrl+U)"), () => document.execCommand("underline")],
-  ["S", t("Strikethrough"), () => document.execCommand("strikeThrough")],
-  ["•", t("Bulleted list"), () => document.execCommand("insertUnorderedList")],
-  ["1.", t("Numbered list"), () => document.execCommand("insertOrderedList")],
-  ["❝", t("Quote"), () => document.execCommand("formatBlock", false, "blockquote")],
-  ["</>", t("Code"), () => document.execCommand("formatBlock", false, "pre")],
-  ["🔗", t("Insert link"), () => linkDialog()],
-  ["⌫", t("Clear formatting"), () => { document.execCommand("removeFormat"); document.execCommand("formatBlock", false, "div"); }],
+  ["text-b", t("Bold (Ctrl+B)"), () => document.execCommand("bold")],
+  ["text-italic", t("Italic (Ctrl+I)"), () => document.execCommand("italic")],
+  ["text-underline", t("Underline (Ctrl+U)"), () => document.execCommand("underline")],
+  ["text-strikethrough", t("Strikethrough"), () => document.execCommand("strikeThrough")],
+  "|",
+  ["list-bullets", t("Bulleted list"), () => document.execCommand("insertUnorderedList")],
+  ["list-numbers", t("Numbered list"), () => document.execCommand("insertOrderedList")],
+  "|",
+  ["quotes", t("Quote"), () => document.execCommand("formatBlock", false, "blockquote")],
+  ["link-simple", t("Insert link"), () => linkDialog()],
+  ["code", t("Code"), () => document.execCommand("formatBlock", false, "pre")],
+  ["text-t-slash", t("Clear formatting"), () => { document.execCommand("removeFormat"); document.execCommand("formatBlock", false, "div"); }],
+  "<>",
+  ["trash", t("Discard"), () => { setEditor(""); compose.focus(); }],
 ];
-for (const [label, title, run] of FORMAT) {
-  const b = el("button", "fbtn", label);
+for (const f of FORMAT) {
+  if (f === "|") {
+    $("fmt").appendChild(el("span", "fsep"));
+    continue;
+  }
+  if (f === "<>") {
+    $("fmt").appendChild(el("span", "spacer"));
+    continue;
+  }
+  const [name, title, run] = f;
+  const b = el("button", "fbtn");
+  b.appendChild(icon(name));
   b.title = title;
   b.addEventListener("mousedown", (e) => e.preventDefault()); // keep the selection
   b.addEventListener("click", () => {
@@ -2353,6 +2368,7 @@ for (const [label, title, run] of FORMAT) {
 $("fmt-toggle").addEventListener("click", () => {
   $("fmt").hidden = !$("fmt").hidden;
   $("fmt-toggle").classList.toggle("on", !$("fmt").hidden);
+  $("fmt").parentElement.classList.toggle("expanded", !$("fmt").hidden);
   compose.focus();
 });
 
@@ -2404,6 +2420,7 @@ function mentionPopup() {
   if (!list.length) return;
   const pop = el("div", "menu mention-pop");
   pop.id = "mention-pop";
+  pop.appendChild(el("div", "mention-h", t("Suggestions")));
   list.forEach(([mri, name], i) => {
     const b = el("button", "mi" + (i === 0 ? " sel" : ""));
     b.append(avatar(name, "one"), el("span", null, name));
@@ -2414,9 +2431,10 @@ function mentionPopup() {
     pop.appendChild(b);
   });
   document.body.appendChild(pop);
-  const r = $("compose").getBoundingClientRect();
-  pop.style.left = r.left + "px";
-  pop.style.top = r.top - pop.offsetHeight - 6 + "px";
+  // as Teams': on the box's top edge, a little in from its left
+  const r = $("compose").closest(".box").getBoundingClientRect();
+  pop.style.left = r.left + 15 + "px";
+  pop.style.top = r.top - pop.offsetHeight + "px";
   mention = { ...q, list, at: 0 };
 }
 
@@ -2429,7 +2447,7 @@ function closeMention() {
 function mentionKey(e) {
   if (e.key === "ArrowDown" || e.key === "ArrowUp") {
     mention.at = (mention.at + (e.key === "ArrowDown" ? 1 : mention.list.length - 1)) % mention.list.length;
-    [...$("mention-pop").children].forEach((b, i) => b.classList.toggle("sel", i === mention.at));
+    [...$("mention-pop").querySelectorAll(".mi")].forEach((b, i) => b.classList.toggle("sel", i === mention.at));
   } else if (e.key === "Enter" || e.key === "Tab") {
     pickMention(mention.at);
   } else if (e.key === "Escape") {

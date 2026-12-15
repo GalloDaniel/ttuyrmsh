@@ -262,18 +262,24 @@ body.previews .chat .prev { display: block; }
 .msg.mine .react { background: var(--card); }
 
 .typing { height: 18px; padding: 0 80px 0 40px; max-width: 1180px; width: 100%; margin: 0 auto; font-size: 12px; color: var(--fg2); }
-.composer { padding: 2px 24px 20px; }
+/* measured on Teams web: under the bubbles' column, 24 px from the
+   bottom; one 46 px line with a 6 px corner, the tools inside it */
+.composer { width: 100%; max-width: 1180px; margin: 0 auto; padding: 2px 80px 24px; }
 .composer .box {
-  max-width: 1052px; margin: 0 auto; display: flex; flex-direction: column; gap: 4px;
-  background: var(--card); border-radius: 4px; padding: 6px 8px 6px 14px;
-  border: 1px solid var(--line); box-shadow: inset 0 -1px 0 var(--line);
+  display: flex; flex-direction: column; gap: 0;
+  background: var(--card); border-radius: 6px; padding: 0 6px 0 12px;
+  border: 1px solid var(--line);
 }
 .composer textarea {
   flex: 1; border: 0; outline: 0; font: inherit; line-height: 20px; background: none; resize: none;
   padding: 6px 0; max-height: 188px; overflow-y: auto; color: var(--fg);
 }
-.composer .box:focus-within { box-shadow: inset 0 -2px 0 var(--brand); }
-.composer .tools { display: flex; gap: 2px; }
+.composer .box:focus-within { border-bottom-color: var(--brand); box-shadow: inset 0 -1px 0 var(--brand); }
+.composer .tools { display: flex; gap: 0; align-items: center; height: 44px; }
+.composer .tools .icon-btn { color: var(--fg-icon); }
+.composer .tools .ico { width: 20px; height: 20px; }
+.composer .send { margin-left: 9px; position: relative; }
+.composer .send::before { content: ""; position: absolute; left: -5px; top: 6px; bottom: 6px; width: 1px; background: var(--line); }
 .composer .send { color: var(--brand); }
 
 /* ---- message extras ---- */
@@ -353,29 +359,39 @@ button.react { cursor: pointer; }
   background: var(--toast-bg); color: var(--toast-fg); padding: 8px 16px; border-radius: 6px; font-size: 13px;
 }
 .offscreen { position: fixed; left: -9999px; top: 0; }
+/* what you reply to or edit: Teams' quote card, in the box */
 .context {
-  max-width: 1052px; margin: 0 auto 4px; display: flex; align-items: center; gap: 8px;
-  padding: 4px 4px 4px 12px; border-left: 3px solid var(--brand); background: var(--bubble);
+  display: flex; align-items: center; gap: 8px; margin: 8px 0 0; position: relative;
+  padding: 3px 2px 3px 16px; border: 1px solid var(--quote-line); background: var(--quote-bg);
   border-radius: 4px; font-size: 12px; color: var(--fg2);
+  box-shadow: 0 0 2px rgba(0,0,0,calc(.12 * var(--shadow))), 0 1px 2px rgba(0,0,0,calc(.14 * var(--shadow)));
 }
+.context::before { content: ""; position: absolute; left: 4px; top: 4px; bottom: 4px; width: 3px; border-radius: 2px; background: var(--chip-line); }
+.context .icon-btn { width: 24px; height: 24px; }
 .context span { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 
 /* ---- composer ---- */
 .composer .row { display: flex; align-items: flex-end; gap: 8px; }
+.composer .fmt { margin: 0 -6px 0 -12px; padding: 4px 8px; }
 .editor {
-  position: relative; flex: 1; min-height: 20px; max-height: 188px; overflow-y: auto; padding: 6px 0; outline: 0;
+  position: relative; flex: 1; min-height: 20px; max-height: 188px; overflow-y: auto; padding: 12px 0; outline: 0;
   line-height: 20px; overflow-wrap: anywhere; color: var(--fg);
 }
-.editor.blank::before { content: attr(data-placeholder); color: var(--fg3); pointer-events: none; position: absolute; }
+.editor.blank::before { content: attr(data-placeholder); color: var(--fg2); pointer-events: none; position: absolute; }
 .editor p, .editor div { margin: 0; }
 .editor blockquote { margin: 2px 0; padding: 2px 10px; border-left: 3px solid var(--fg3); color: var(--fg2); }
 .editor pre { margin: 2px 0; padding: 6px; background: var(--code-bg); border-radius: 4px; font-family: monospace; font-size: 13px; }
 .editor a { color: var(--brand); }
 .editor .mention, .body .mention { color: var(--brand); font-weight: 600; }
-.fmt { display: flex; gap: 2px; padding-bottom: 4px; border-bottom: 1px solid var(--line); }
-.fbtn { min-width: 30px; height: 28px; border-radius: 4px; font-weight: 600; color: var(--fg2); }
+/* Teams' bar: 32 px icon buttons in groups, no rule under it; the box
+   grows to a few lines while it shows */
+.fmt { display: flex; align-items: center; gap: 0; }
+.fbtn { width: 32px; height: 32px; border-radius: 4px; color: var(--fg-icon); display: inline-flex; align-items: center; justify-content: center; }
+.fbtn .ico { width: 20px; height: 20px; }
 .fbtn:hover { background: var(--hover); color: var(--brand); }
-#fmt-toggle.on { color: var(--brand); background: var(--brand-bg); }
+.fsep { width: 1px; height: 16px; margin: 0 4px; background: var(--line); }
+.box.expanded .editor { min-height: 80px; }
+#fmt-toggle.on { color: var(--brand); }
 .attachments { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip {
   display: inline-flex; align-items: center; gap: 6px; padding: 3px 4px 3px 8px; border-radius: 4px;
@@ -384,9 +400,12 @@ button.react { cursor: pointer; }
 .chip .ico { width: 14px; height: 14px; }
 .chip .x { width: 20px; height: 20px; border-radius: 3px; }
 .chip .x:hover { background: var(--hover); }
-.mention-pop .mi { display: flex; align-items: center; gap: 8px; }
-.mention-pop .mi.sel { background: var(--brand-bg); }
-.mention-pop .avatar { width: 24px; height: 24px; font-size: 10px; }
+/* measured on Teams web: 414 px, "Suggestions" over 32 px avatars */
+.mention-pop { width: 414px; padding: 0 0 4px; gap: 0; }
+.mention-h { margin: 10px 0 10px 20px; color: var(--fg-icon); }
+.mention-pop .mi { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 4px 19px; margin: 2px 0; border-radius: 2px; }
+.mention-pop .mi.sel { background: var(--hover); }
+.mention-pop .avatar { width: 32px; height: 32px; font-size: 12px; margin-right: 12px; }
 /* measured on Teams web: 318 px, a tab row, a search box with a line
    under it, headed sections of 46 px cells, six to a row */
 .emoji-pop { width: 318px; max-height: 487px; padding: 0; gap: 0; }
