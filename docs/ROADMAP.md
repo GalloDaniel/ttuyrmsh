@@ -48,6 +48,11 @@ screen lives in memory.
 
 ## Open questions
 
+- **Answering an invitation and joining a meeting (the user).** The
+  agenda's `a`/`t`/`d` (and `A`/`T`/`D` with a message) call Graph's
+  documented `accept`/`tentativelyAccept`/`decline` with `sendResponse`,
+  and `j` opens the join link; both are seen by others, so neither was
+  tried here. Try them on a real invitation.
 - **The ring of a 1:1 call (the user, with someone who calls).** Mapping
   it needs a real incoming call: with netcap running on Teams web, have
   someone call, then read which Trouter registration and push it used
@@ -444,6 +449,45 @@ to be confirmed with `inventory`):
      clicks work as elsewhere. On an event: `Enter` opens its meeting chat
      in the middle pane, `j` joins, `a`/`t`/`d` accept, tentative,
      decline, `n` creates a meeting.
+   - Done, on Microsoft Graph instead of a HAR: the token our login gets
+     for Graph already has `Calendars.ReadWrite`, and `calendarView`
+     carries all the mapping asked for (attendees and responses, location,
+     body preview, recurrence as occurrences, join link, all-day, `showAs`
+     for out-of-office, the reminder). `calendar.rs` reads a range (paged,
+     in UTC), answers (`accept`, `tentativelyAccept`, `decline`, with an
+     optional comment, the organizer told), makes Teams meetings
+     (`isOnlineMeeting`, `teamsForBusiness`) and deletes your own. Events
+     go to an `events` table of the cache (made when missing, nothing
+     else touched) and the agenda reads it first, so it shows before the
+     network answers; it keeps the days around today in memory and loads
+     a week more when the selection nears an end, Graph again every 5 min.
+     - Agenda pane on the right from 130 columns (F3 shows and picks it,
+       F3 again hides it; Tab from the conversation goes there), the
+       one-line strip above the chat when narrower: today, tomorrow and
+       the days after, free time of 30 min or more as one line, the red
+       "now" line, ✓ ? ✗ · for your answer, ▶ on what is under way,
+       cancelled ones struck through, the selected one's length,
+       organizer and place under it; starts on the meeting under way or
+       next. All-day events keep their own date (midnight UTC is the day
+       before here) and show on each of their days.
+     - Keys: Enter opens the meeting's chat (Outlook on the web when it
+       has none here), `j` joins in the browser, `a`/`t`/`d` twice to
+       answer (`A`/`T`/`D` with a message), `x` twice deletes one of
+       yours (says how many people it cancels for), `n` a new meeting
+       (title, when as "15/12 14:00", "tomorrow 9:30" or "14:00",
+       minutes, and e-mails or "chat" for the open chat's people). Clicks
+       and the wheel work. `Alt+J` joins the meeting under way or within
+       15 minutes (after a call that just started in a chat).
+     - The reminder: a desktop notification and the status line at each
+       event's reminder time ("📅 Daily in 5 min · Alt+J join").
+     - `ttuyrmsh agenda [--days N] [--json]`: from now on, with join links
+       and each meeting's chat id, for agents.
+     - Checked here: reading (two weeks, ~60 events), the pane, the strip,
+       and making a meeting with nobody in it, in the past, deleted after.
+       Not tried here: answering an invitation and joining (the organizer
+       and the others would see it; Open questions). Left out: proposing a
+       new time, attendee availability when making a meeting, editing a
+       meeting, the event's full body and attendee list, working hours.
 10. **`ttuyrmsh mcp`**: an MCP server over stdio for Claude Code and other
     agents, with write access from the start. `claude mcp add ttuyrmsh --
     ttuyrmsh mcp`; then a session can be asked to "tell the backend group

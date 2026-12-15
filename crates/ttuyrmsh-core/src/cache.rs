@@ -90,6 +90,17 @@ CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(
     tokenize = 'unicode61 remove_diacritics 2'
 );";
 
+/// Calendar events (Graph's JSON, packed), by when they start: the agenda
+/// reads the days it shows from here. Made when missing.
+const EVENTS_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS events (
+    id    TEXT PRIMARY KEY,
+    start INTEGER NOT NULL,
+    end   INTEGER NOT NULL,
+    raw   BLOB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS events_start ON events (start);";
+
 /// Bumped when the tables or `DICT` change. Version 2 is converted (it
 /// can hold hours of backfill); anything older is dropped and filled again.
 const SCHEMA_VERSION: i32 = 3;
@@ -236,6 +247,7 @@ impl Cache {
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}; VACUUM;"))?;
         }
         conn.execute_batch(SEARCH_SCHEMA)?;
+        conn.execute_batch(EVENTS_SCHEMA)?;
         Ok(Self { conn: Mutex::new(conn), nums: Mutex::new(HashMap::new()) })
     }
 
@@ -303,6 +315,31 @@ impl Cache {
     }
 
     /// Stores conversations as the service sent them (latest state wins).
+    /// The events of `[from, to)` (ms) as the calendar has them now: the
+    /// ones stored for that range are replaced.
+    pub fn put_events(&self, from: i64, to: i64, events: &[(String, i64, i64, Value)]) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM events WHERE start < ?2 AND end > ?1", rusqlite::params![from, to])?;
+        for (id, start, end, raw) in events {
+            tx.execute("INSERT OR REPLACE INTO events (id, start, end, raw) VALUES (?1, ?2, ?3, ?4)", rusqlite::params![id, start, end, pack(raw)])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The stored events that overlap `[from, to)` (ms), by start.
+    pub fn events(&self, from: i64, to: i64) -> Result<Vec<Value>> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = conn.prepare("SELECT raw FROM events WHERE start < ?2 AND end > ?1 ORDER BY start")?;
+        let rows = st.query_map(rusqlite::params![from, to], |r| r.get::<_, Vec<u8>>(0))?;
+        let mut out = Vec::new();
+        for raw in rows {
+            out.push(serde_json::from_slice(&unpack(&raw?)?)?);
+        }
+        Ok(out)
+    }
+
     pub fn put_conversations(&self, raws: &[Value]) -> Result<()> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;

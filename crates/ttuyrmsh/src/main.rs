@@ -108,6 +108,15 @@ enum Cmd {
     },
     /// Count the people of your recent 1:1 chats by presence (no names)
     Presence,
+    /// Your calendar from now on: what is next, with join links
+    Agenda {
+        /// How many days ahead
+        #[arg(long, default_value_t = 1)]
+        days: i64,
+        /// Print the events as JSON (for agents: what is next and its link)
+        #[arg(long)]
+        json: bool,
+    },
     /// Find messages in the local cache (every word, accents ignored), or
     /// with --server in Teams' own search (what was never downloaded too)
     Search {
@@ -174,6 +183,7 @@ async fn main() -> Result<()> {
         Cmd::Delete { chat, message } => delete(&http, &chat, &message).await,
         Cmd::Backfill => backfill(&http).await,
         Cmd::Presence => presence(&http).await,
+        Cmd::Agenda { days, json } => agenda(&http, days, json).await,
         Cmd::Search { limit, server, words } => search(&http, &words.join(" "), limit, server).await,
         Cmd::Inventory { chats, limit, json } => inventory::run(&http, chats, limit, json).await,
     }
@@ -471,6 +481,58 @@ async fn search(http: &Client, query: &str, limit: u32, server: bool) -> Result<
         println!("nothing found");
     } else if found.is_empty() {
         println!("nothing found (the cache has what the TUI and `backfill` downloaded; --server asks Teams)");
+    }
+    Ok(())
+}
+
+/// Your events from the start of today to `days` ahead (kept in the cache
+/// for the TUI's agenda), as lines or JSON.
+async fn agenda(http: &Client, days: i64, json: bool) -> Result<()> {
+    use ttuyrmsh_core::calendar;
+    let mut session = Session::load()?;
+    session.ensure_fresh(http).await?;
+    let token = session.token_for(http, ttuyrmsh_core::share::GRAPH_RESOURCE).await?;
+    let today = chrono::Local::now().date_naive().and_hms_opt(0, 0, 0).unwrap().and_local_timezone(chrono::Local).unwrap().with_timezone(&chrono::Utc);
+    let (from, to) = (today, today + chrono::Duration::days(days.max(1)));
+    let found = calendar::events(http, &token, from, to).await?;
+    if let Some(cache) = open_cache() {
+        let rows: Vec<_> = found.iter().map(|(e, raw)| (e.id.clone(), e.start.timestamp_millis(), e.end.timestamp_millis(), raw.clone())).collect();
+        let _ = cache.put_events(from.timestamp_millis(), to.timestamp_millis(), &rows);
+    }
+    let now = chrono::Utc::now();
+    let events: Vec<&calendar::Event> = found.iter().map(|(e, _)| e).filter(|e| e.end > now && !e.cancelled).collect();
+    if json {
+        let out: Vec<serde_json::Value> = events
+            .iter()
+            .map(|e| {
+                serde_json::json!({
+                    "subject": e.subject, "start": e.start.to_rfc3339(), "end": e.end.to_rfc3339(), "all_day": e.all_day,
+                    "response": e.response.as_str(), "show_as": e.show_as, "organizer": e.organizer, "location": e.location,
+                    "join_url": e.join_url, "chat": e.chat, "id": e.id,
+                })
+            })
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&out)?);
+        return Ok(());
+    }
+    let mut day = None;
+    for e in &events {
+        let start = e.start.with_timezone(&chrono::Local);
+        // an all-day event under way shows today
+        let on = e.day().max(chrono::Local::now().date_naive());
+        if day != Some(on) {
+            day = Some(on);
+            println!("{}", on.format("%a %d/%m"));
+        }
+        let when = if e.all_day { "all day    ".to_string() } else { format!("{}–{}", start.format("%H:%M"), e.end.with_timezone(&chrono::Local).format("%H:%M")) };
+        let now_mark = if e.start <= now { "▶" } else { " " };
+        println!(" {now_mark}{when} {} {}{}", e.response.mark(), e.subject, if e.organizer.is_empty() || e.response == calendar::Response::Organizer { String::new() } else { format!(" · {}", e.organizer) });
+        if let Some(u) = &e.join_url {
+            println!("              {u}");
+        }
+    }
+    if events.is_empty() {
+        println!("nothing on your calendar");
     }
     Ok(())
 }

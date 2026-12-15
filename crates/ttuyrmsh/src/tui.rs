@@ -26,6 +26,7 @@ mod shared;
 mod msgbox;
 mod reminders;
 mod calls;
+mod agenda;
 use msgbox::{Popup, Tool};
 use ttuyrmsh_core::profiles::Names;
 use ttuyrmsh_core::reqwest::Client;
@@ -134,6 +135,10 @@ enum Msg {
     Saved(Result<(Vec<SavedRef>, HashMap<String, Message>)>),
     Reminders(Result<Vec<ReminderRef>>),
     Calls(Result<Vec<ttuyrmsh_core::calls::CallLog>>),
+    /// the calendar's days `[from, to)` as Graph has them
+    Agenda(chrono::NaiveDate, chrono::NaiveDate, Result<Vec<ttuyrmsh_core::calendar::Event>>),
+    /// read those days again (after an answer or a new meeting)
+    AgendaReload(chrono::NaiveDate, chrono::NaiveDate),
     /// (words, chat, first result asked) and what Teams' search found
     ServerSearch(String, Option<String>, u32, Result<ttuyrmsh_core::search::Found>),
     /// read the reminders again (after a change)
@@ -230,6 +235,8 @@ enum Focus {
     Search,
     /// the group's people panel (Ctrl+G or the 👥 button)
     Members,
+    /// the calendar (F3)
+    Agenda,
 }
 
 /// The people panel of a group chat.
@@ -442,6 +449,8 @@ struct App {
     reminders: Vec<ReminderRef>,
     /// 📞 Calls
     calls: calls::CallsPanel,
+    /// 📅 your calendar
+    agenda: agenda::Agenda,
     /// a call that started in a chat (chat id, when): Alt+J joins it
     ringing: Option<(String, std::time::Instant)>,
     reminders_loading: bool,
@@ -806,6 +815,7 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         reminders: Vec::new(),
         calls: Default::default(),
         ringing: None,
+        agenda: Default::default(),
         reminders_loading: false,
         reminders_filter: None,
         reminders_sel: 0,
@@ -840,6 +850,7 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
     app.load_convs();
     app.load_saved();
     app.load_reminders();
+    app.start_agenda();
     // the search index, for messages stored before it existed: in steps,
     // so the cache stays free for the screen
     if let Some(cache) = app.backend.cache.clone() {
@@ -2187,6 +2198,8 @@ impl App {
             Msg::Reminders(res) => self.on_reminders(res),
             Msg::Calls(res) => self.calls_loaded(res),
             Msg::ServerSearch(q, scope, from, res) => self.server_found(q, scope, from, res),
+            Msg::Agenda(from, to, res) => self.agenda_loaded(from, to, res),
+            Msg::AgendaReload(from, to) => self.load_agenda(from, to),
             Msg::ReloadReminders => self.load_reminders(),
             Msg::Saved(res) => {
                 self.saved_loading = false;
@@ -2213,6 +2226,7 @@ impl App {
                 // edits, deletions and reactions come as sync events: the
                 // open conversation needs no reloads
                 // by time, not ticks: with push, ticks come when things happen
+                self.agenda_tick();
                 if self.last_presence.elapsed() >= Duration::from_secs(60) {
                     self.last_presence = std::time::Instant::now();
                     self.load_presences(true);
@@ -2436,6 +2450,18 @@ impl App {
         if alt && matches!(k.code, KeyCode::Char('j' | 'J')) {
             return self.join_ringing();
         }
+        // F3: the agenda (shown and picked, then hidden)
+        if k.code == KeyCode::F(3) && self.focus != Focus::Search {
+            if self.agenda.hidden {
+                self.focus_agenda();
+            } else if self.focus == Focus::Agenda {
+                self.agenda.hidden = true;
+                self.focus = Focus::List;
+            } else {
+                self.focus_agenda();
+            }
+            return;
+        }
         // Alt+O: the open chat's files and links
         if alt && matches!(k.code, KeyCode::Char('o' | 'O')) {
             return self.open_shared();
@@ -2480,6 +2506,7 @@ impl App {
             Focus::Filter => self.key_filter(k),
             Focus::Input => self.key_input(k),
             Focus::Messages => self.key_messages(k),
+            Focus::Agenda => self.key_agenda(k),
             Focus::NewChat => self.key_new_chat(k),
             Focus::Search => self.key_search(k),
             Focus::Members => self.key_members(k),
@@ -3494,9 +3521,10 @@ impl App {
                 self.focus = Focus::Input;
                 self.scroll = 0;
             }
+            // list → conversation → agenda (when it is a pane) → list
             KeyCode::Tab => {
                 self.selected_msg = None;
-                self.focus = Focus::List;
+                self.focus = if self.agenda.area.is_empty() { Focus::List } else { Focus::Agenda };
             }
             KeyCode::Enter | KeyCode::Char('r' | 'q') => self.reply_selected(),
             KeyCode::Char('f') => self.start_forward(),
@@ -3550,6 +3578,9 @@ impl App {
         match m.kind {
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown if self.shared.is_some() && inside(self.chat_area) => {
                 self.scroll_shared(m.kind == MouseEventKind::ScrollUp);
+            }
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown if inside(self.agenda.area) => {
+                self.scroll_agenda(m.kind == MouseEventKind::ScrollUp);
             }
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
                 let up = m.kind == MouseEventKind::ScrollUp;
@@ -3622,7 +3653,9 @@ impl App {
                     self.new_below = 0;
                     return;
                 }
-                if inside(self.list_area) {
+                if inside(self.agenda.area) {
+                    self.click_agenda(y);
+                } else if inside(self.list_area) {
                     self.click_list(x, y);
                 } else if self.click_pin_bar(x, y) {
                 } else if self.join_button.is_some_and(inside) {
@@ -4045,6 +4078,21 @@ impl App {
         self.more_button = None;
         self.shared_button = None;
         self.draw_list(f, left);
+        // the agenda: a pane when wide, a strip above the chat when not
+        self.agenda.area = Rect::default();
+        let right = if self.agenda.hidden {
+            right
+        } else if f.area().width >= agenda::WIDE {
+            let [chat, pane] = Layout::horizontal([Constraint::Min(20), Constraint::Length(agenda::PANE_WIDTH)]).areas(right);
+            self.draw_agenda(f, pane);
+            chat
+        } else if let Some(strip) = self.agenda_strip() {
+            let [top, chat] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(right);
+            f.render_widget(Paragraph::new(strip), top);
+            chat
+        } else {
+            right
+        };
         self.draw_chat(f, right);
         self.draw_shared(f);
         self.draw_status(f, status);
@@ -4968,6 +5016,7 @@ impl App {
                 Focus::Messages if self.open.as_deref() == Some(REMINDERS_ID) => {
                     "↑↓ pick · Enter go to the message · x done · d remove · m or ⋯ menu · 1-5 move · f filter · Esc chats"
                 }
+                Focus::Agenda => "↑↓ pick · Enter the meeting's chat · j join · a/t/d accept, tentative, decline (A/T/D with a message) · n new meeting · x delete yours · r reload · Esc or Tab chats · F3 hide",
                 Focus::Messages if self.open.as_deref() == Some(calls::CALLS_ID) => App::HINT,
                 Focus::Messages if self.open.as_deref() == Some(SAVED_ID) => {
                     "↑↓ pick · Enter go to the message · s un-save · y copy · r refresh · Esc chats"

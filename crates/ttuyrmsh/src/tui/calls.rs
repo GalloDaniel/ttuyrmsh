@@ -200,7 +200,11 @@ impl App {
     pub(super) fn join_ringing(&mut self) {
         match self.ringing.take().filter(|(_, at)| at.elapsed() < RING_FOR) {
             Some((id, _)) => self.open_in_browser_id(&id),
-            None => self.status = "no call started in the last 10 minutes".into(),
+            // else the meeting under way or about to start
+            None => match self.meeting_to_join().cloned() {
+                Some(e) => self.join_meeting(&e),
+                None => self.status = "no call started, and no meeting now or in the next 15 minutes".into(),
+            },
         }
     }
 }
