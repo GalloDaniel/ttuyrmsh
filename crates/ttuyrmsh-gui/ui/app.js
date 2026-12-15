@@ -5,6 +5,8 @@
 const invoke = window.__TAURI__.core.invoke;
 const $ = (id) => document.getElementById(id);
 const PAGE = 40;
+// started by the benchmark (it opens a chat): report when things show
+const BENCH = location.hash !== "";
 
 let chats = [];
 let current = null;   // chat row
@@ -130,6 +132,7 @@ async function openChat(id) {
   $("conv-title").textContent = c.title;
   $("conv-avatar").replaceWith(Object.assign(avatar(c.title, c.kind), { id: "conv-avatar" }));
   $("msgs").replaceChildren();
+  drawTyping();
   const page = await invoke("messages", { conv: id, before: null, after: null, limit: PAGE });
   if (current !== c) return;
   atOldest = page.length < PAGE;
@@ -262,6 +265,82 @@ document.addEventListener("click", (e) => {
   e.preventDefault();
   invoke("open_url", { url: a.href }).catch(() => {});
 });
+
+// ---- live ------------------------------------------------------------------
+// The Rust side syncs, writes the cache and sends what changed.
+
+const listen = window.__TAURI__.event.listen;
+
+listen("synced", ({ payload }) => {
+  chats = payload.chats;
+  if (current) current = chats.find((c) => c.id === current.id) || current;
+  drawChats();
+  if (!current) return;
+  const here = payload.messages.filter((m) => m.conv === current.id);
+  if (!here.length) return;
+  const box = $("messages");
+  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+  for (const { row } of here) {
+    const i = msgs.findIndex((m) => m.id === row.id);
+    if (i >= 0) {
+      msgs[i] = row; // edited, deleted, reacted to
+      redraw(i);
+      continue;
+    }
+    // only after what is shown; anything else is read from the cache when
+    // scrolled to
+    if (!atNewest || (msgs.length && row.id < msgs[msgs.length - 1].id)) continue;
+    msgs.push(row);
+    $("msgs").appendChild(item(msgs.length - 1));
+    if (BENCH) requestAnimationFrame(() => invoke("ready", { what: `live ${row.id}`, at: Date.now() }));
+    clearTyping(current.id, row.sender);
+  }
+  const extra = msgs.length - WINDOW;
+  if (extra > 0) {
+    anchored(() => {
+      msgs.splice(0, extra);
+      for (let k = 0; k < extra; k++) $("msgs").firstElementChild.remove();
+      redraw(0);
+      atOldest = false;
+    });
+  }
+  if (atBottom) box.scrollTop = box.scrollHeight;
+});
+
+listen("push", ({ payload: up }) => {
+  $("offline").hidden = up;
+  if (BENCH && up) invoke("ready", { what: "push up", at: Date.now() });
+});
+
+// who is typing, by chat: name -> timer (Teams repeats the signal while
+// typing goes on; silence for a while means it stopped)
+const typing = new Map();
+
+listen("typing", ({ payload: { conv, name, still } }) => {
+  if (!typing.has(conv)) typing.set(conv, new Map());
+  const who = typing.get(conv);
+  clearTimeout(who.get(name));
+  if (still) who.set(name, setTimeout(() => clearTyping(conv, name), 8000));
+  else who.delete(name);
+  drawTyping();
+});
+
+function clearTyping(conv, name) {
+  const who = typing.get(conv);
+  if (!who || !who.has(name)) return;
+  clearTimeout(who.get(name));
+  who.delete(name);
+  drawTyping();
+}
+
+function drawTyping() {
+  const names = current ? [...(typing.get(current.id) || new Map()).keys()] : [];
+  $("typing").textContent =
+    names.length === 0 ? "" :
+    names.length === 1 ? `${names[0]} is typing…` :
+    names.length === 2 ? `${names[0]} and ${names[1]} are typing…` :
+    "Several people are typing…";
+}
 
 // ---- start -----------------------------------------------------------------
 

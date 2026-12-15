@@ -30,7 +30,11 @@ body {
 button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
 .ico { width: 20px; height: 20px; flex: none; }
 
-.topbar { grid-area: top; display: flex; justify-content: center; align-items: center; }
+.topbar { grid-area: top; display: flex; justify-content: center; align-items: center; position: relative; }
+.offline {
+  position: absolute; right: 16px; font-size: 12px; color: var(--fg2);
+  padding: 2px 10px; border-radius: 10px; background: #fff4ce;
+}
 .search {
   display: flex; align-items: center; gap: 8px; width: min(560px, 50vw); height: 32px;
   padding: 0 10px; background: var(--card); border-radius: 4px; color: var(--fg2);
@@ -151,7 +155,8 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 }
 .msg.mine .react { background: #fff; }
 
-.composer { padding: 8px 24px 20px; }
+.typing { height: 18px; padding: 0 24px; max-width: 1100px; width: 100%; margin: 0 auto; font-size: 12px; color: var(--fg2); }
+.composer { padding: 2px 24px 20px; }
 .composer .box {
   max-width: 1052px; margin: 0 auto; display: flex; align-items: center; gap: 8px;
   background: var(--card); border-radius: 6px; padding: 6px 8px 6px 14px;

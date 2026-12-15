@@ -1,15 +1,17 @@
-//! Spike: a Teams-like window over ttuyrmsh-core, in a system webview
-//! (Tauri: WebKitGTK on Linux). Read-only and offline: chats and messages
-//! come from the TUI's disk cache, nothing goes to the network, so nothing
-//! here can be seen by anyone else. It exists to measure what an HTML/CSS
-//! front-end costs against the TUI (see bench/gui.py).
+//! A Teams-like window over ttuyrmsh-core, in a system webview (Tauri:
+//! WebKitGTK on Linux). The page draws; Rust keeps the data: chats and
+//! messages come from the disk cache, which the live sync (live.rs) keeps
+//! up to date. Reading only so far: nothing here is seen by anyone else.
+//! `TTUYRMSH_GUI_OFFLINE=1` leaves the network out (bench/gui.py).
 //!
 //! Message HTML is written by other people: it is sanitized here (ammonia,
 //! a whitelist) before the page sees it, the page's CSP forbids inline
 //! script, and the window cannot navigate away from the app.
 
+mod live;
+
 use std::collections::HashSet;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Instant;
 
 use serde::Serialize;
@@ -26,13 +28,14 @@ const CHATS: u32 = 300;
 static STARTED: OnceLock<(Instant, f64)> = OnceLock::new();
 
 struct App {
-    cache: Cache,
-    names: Names,
+    cache: Arc<Cache>,
+    /// written by the live sync when new people show up
+    names: RwLock<Names>,
     me: String,
 }
 
-#[derive(Serialize)]
-struct ChatRow {
+#[derive(Serialize, Clone)]
+pub(crate) struct ChatRow {
     id: String,
     title: String,
     preview: String,
@@ -44,8 +47,8 @@ struct ChatRow {
     kind: &'static str,
 }
 
-#[derive(Serialize)]
-struct MessageRow {
+#[derive(Serialize, Clone)]
+pub(crate) struct MessageRow {
     id: u64,
     sender: String,
     mine: bool,
@@ -77,6 +80,7 @@ fn chats(app: tauri::State<'_, App>) -> Result<Vec<ChatRow>, String> {
 
 fn chat_rows(app: &App) -> anyhow::Result<Vec<ChatRow>> {
     let convs = app.cache.conversations(CHATS)?;
+    let names = app.names.read().map_err(|_| anyhow::anyhow!("names lock"))?;
     let rows: Vec<ChatRow> = convs
         .iter()
         .filter(|c| c.is_chat() && !c.is_hidden())
@@ -103,7 +107,7 @@ fn chat_rows(app: &App) -> anyhow::Result<Vec<ChatRow>> {
                 .unwrap_or_default();
             Some(ChatRow {
                 id: c.id.clone(),
-                title: c.title(&app.me, &app.names),
+                title: c.title(&app.me, &names),
                 preview,
                 ms: c.last_message_ms(),
                 unread: c.is_unread(&app.me),
@@ -142,8 +146,9 @@ fn row(app: &App, m: &Message) -> Option<MessageRow> {
     let mri = m.sender_mri().unwrap_or("");
     let sender = app
         .names
-        .get(mri)
-        .map(str::to_string)
+        .read()
+        .ok()
+        .and_then(|n| n.get(mri).map(str::to_string))
         .or_else(|| m.imdisplayname.clone())
         .unwrap_or_default();
     Some(MessageRow {
@@ -250,7 +255,8 @@ fn main() {
     lean_webkit();
     let cache = Cache::open_default().expect("the ttuyrmsh cache: run ttuyrmsh once first");
     let me = Session::load().map(|s| s.me).unwrap_or_default();
-    let app = App { cache, names: Names::load(), me };
+    let app = App { cache: Arc::new(cache), names: RwLock::new(Names::load()), me };
+    let offline = std::env::var_os("TTUYRMSH_GUI_OFFLINE").is_some();
     // JSON is a JS expression: the page finds its first screen ready
     let first = format!(
         "window.__TTUYRMSH_CHATS__ = {};",
@@ -279,6 +285,9 @@ fn main() {
                 .on_navigation(|u| matches!(u.scheme(), "tauri") || u.host_str() == Some("tauri.localhost"))
                 .build()?;
             mark("window built", None);
+            if !offline {
+                live::start(a.handle().clone());
+            }
             Ok(())
         })
         .run(tauri::generate_context!())

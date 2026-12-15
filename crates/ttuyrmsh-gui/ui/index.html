@@ -12,6 +12,7 @@
     <svg class="ico"><use href="icons.svg#magnifying-glass"/></svg>
     <input id="search" type="search" placeholder="Search" autocomplete="off" spellcheck="false">
   </div>
+  <div class="offline" id="offline" hidden title="Teams' push channel is down: checking for new messages every few seconds">Reconnecting…</div>
 </header>
 
 <nav class="rail" aria-label="Apps">
@@ -43,6 +44,7 @@
     <button class="icon-btn" title="More"><svg class="ico"><use href="icons.svg#dots-three"/></svg></button>
   </div>
   <div class="messages" id="messages"><div id="msgs"></div></div>
+  <div class="typing" id="typing" aria-live="polite"></div>
   <div class="composer">
     <div class="box">
       <input id="compose" placeholder="Type a message (read-only spike)" disabled>

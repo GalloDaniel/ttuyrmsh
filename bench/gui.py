@@ -1,22 +1,26 @@
 #!/usr/bin/env python3
-"""The GUI spike (crates/ttuyrmsh-gui) on the same /proc meters as bench.py.
+"""The GUI (crates/ttuyrmsh-gui) on the same /proc meters as bench.py.
 
-Read-only and offline: the GUI draws from the disk cache and sends nothing.
-Prints numbers only. Run in a desktop session:
+Start-up, idle and scrolling run offline (the GUI draws from the disk
+cache). `--incoming N` runs it live and sends N messages to your Notes
+with `ttuyrmsh send`, timing each until it shows; they are deleted
+afterwards. Prints numbers only. Run in a desktop session:
 
-    cargo build --release -p ttuyrmsh-gui
-    python3 -I bench/gui.py [--runs 3] [--idle 30] [--chat 48:notes] [--scroll 15]
+    cargo build --release -p ttuyrmsh -p ttuyrmsh-gui
+    python3 -I bench/gui.py [--runs 3] [--idle 30] [--chat 48:notes] [--scroll 15] [--incoming 5]
 """
 import argparse, json, os, re, statistics, subprocess, sys, threading, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from bench import Meter  # noqa: E402
+from bench import Meter, NOTES, send_notes, delete_notes  # noqa: E402
 
 READY = re.compile(r"ttuyrmsh-gui: (.+) at ([\d.]+) s")
 
 
-def start(binary, chat, scroll):
+def start(binary, chat, scroll, live=False):
     env = dict(os.environ, TTUYRMSH_GUI_OPEN=chat, TTUYRMSH_GUI_SCROLL=str(scroll))
+    if not live:
+        env["TTUYRMSH_GUI_OFFLINE"] = "1"
     p = subprocess.Popen([binary], env=env, stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
     marks, lock = {}, threading.Lock()
 
@@ -27,6 +31,7 @@ def start(binary, chat, scroll):
                 with lock:
                     marks[m.group(1)] = float(m.group(2))
     threading.Thread(target=read, daemon=True).start()
+    p.t0 = time.time()
     return p, marks
 
 
@@ -48,6 +53,8 @@ def main():
     ap.add_argument("--chat", default="48:notes")
     ap.add_argument("--scroll", type=int, default=15)
     ap.add_argument("--bin", default=os.path.join(here, "..", "target", "release", "ttuyrmsh-gui"))
+    ap.add_argument("--incoming", type=int, default=0)
+    ap.add_argument("--tui", default=os.path.join(here, "..", "target", "release", "ttuyrmsh"), help="for --incoming: the ttuyrmsh that sends")
     ap.add_argument("--json")
     a = ap.parse_args()
 
@@ -73,6 +80,27 @@ def main():
     scrolled = m.stop()
     p.terminate(); p.wait()
 
+    shows, live = [], None
+    if a.incoming:
+        p, marks = start(a.bin, NOTES, 0, live=True)
+        wait(marks, lambda k: k == "push up", timeout=60)
+        time.sleep(12)  # past WebKit's busy start
+        m = Meter(p.pid); m.start()
+        ids = []
+        try:
+            for i in range(a.incoming):
+                sent = time.time()
+                mid = send_notes(a.tui, f"ttuyrmsh gui bench {i + 1}")
+                ids.append(mid)
+                if mid:
+                    _, at = wait(marks, lambda k, mid=mid: k == f"live {mid}", timeout=60)
+                    shows.append(p.t0 + at - sent)
+                m.hold(max(0, 4 - (time.time() - sent)))
+        finally:
+            live = m.stop()
+            p.terminate(); p.wait()
+            delete_notes(a.tui, ids)
+
     res = {
         "start_list_s": [min(lists), statistics.median(lists)],
         "start_chat_s": [min(opens), statistics.median(opens)],
@@ -83,6 +111,9 @@ def main():
     print(f"start-up to open chat  best {min(opens):.2f} s, median {statistics.median(opens):.2f} s")
     print(f"idle {a.idle} s            CPU {idle['cpu_pct']}%, PSS {idle['pss_mb']} MB, RSS {idle['rss_mb']} MB, {idle['procs']} processes")
     print(f"after {a.scroll} pages up    {res['scroll']['messages']} messages read ({res['scroll']['in_page']} in the page), PSS {scrolled['pss_mb']} MB (peak {scrolled['peak_pss_mb']}), CPU {scrolled['cpu_pct']}%")
+    if shows:
+        res["incoming"] = dict(live, shown_after_s=[round(x, 2) for x in shows])
+        print(f"incoming {len(shows)} messages  shown after {min(shows):.2f}–{max(shows):.2f} s (send included), CPU {live['cpu_pct']}%, PSS {live['pss_mb']} MB")
     if a.json:
         json.dump(res, open(a.json, "w"), indent=1)
 

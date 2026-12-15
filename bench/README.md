@@ -55,20 +55,21 @@ messages.
 Roughly 25× less memory and 40× less CPU at rest. Notes' history is
 short: the scroll numbers say little about long chats.
 
-## The GUI spike
+## The GUI
 
 `gui.py` measures `crates/ttuyrmsh-gui`, a Teams-like window in a system
-webview (Tauri; WebKitGTK on Linux), on the same meters. The spike is
-read-only and offline (chats from the disk cache), so it measures what an
-HTML/CSS front-end costs, not the network.
+webview (Tauri; WebKitGTK on Linux), on the same meters. Start-up, idle and
+scrolling run offline (from the disk cache), so they measure what an
+HTML/CSS front-end costs, not the network; `--incoming` runs it live and
+sends to your Notes, as `bench.py` does.
 
 ```
-cargo build --release -p ttuyrmsh-gui     # needs libwebkit2gtk-4.1-dev
-python3 -I bench/gui.py [--runs 5] [--idle 30] [--chat 48:notes] [--scroll 15]
+cargo build --release -p ttuyrmsh -p ttuyrmsh-gui     # needs libwebkit2gtk-4.1-dev
+python3 -I bench/gui.py [--runs 5] [--idle 30] [--chat 48:notes] [--scroll 15] [--incoming 5]
 ```
 
-2026-12-15, same machine (under load: start-up varies 0.45–1.0 s with it),
-release build, Wayland:
+2026-12-15, same machine (under load, load average 6–9: start-up varies
+0.45–1.0 s with it, paging CPU 14–33%), release build, Wayland:
 
 |                                    | TUI      | GUI spike                  | Teams web    |
 |------------------------------------|----------|----------------------------|--------------|
@@ -78,6 +79,9 @@ release build, Wayland:
 | 1,239 messages of a long chat read | –        | 238 MB, 300 in the page    | –            |
 | CPU paging up, one page per 0.5 s  | 0.7%     | 14–18%                     | 14.9%        |
 | binary                             | 10 MB    | 9.5 MB                     | –            |
+| live: new message on screen after  | 0.42–0.49 s | 0.57–0.69 s (send included) | 0.54–0.72 s |
+| live: CPU while messages arrive    | 0.2%     | 4.3%                       | 19.8%        |
+| live: memory (PSS)                 | 43 MB    | 245 MB                     | 1027 MB      |
 
 Where the 213 MB go: WebKit's web process ~115 MB (its own code ~55 MB,
 Mesa's LLVM 21 MB, heap and JS ~35 MB), the app's process ~75 MB (GTK,
