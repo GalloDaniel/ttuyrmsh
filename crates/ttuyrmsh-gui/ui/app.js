@@ -15,7 +15,9 @@ let current = null;   // chat row
 let msgs = [];        // rows of the open chat, oldest first
 let loading = false;
 let reported = new Set();
-let info = { pinned: new Set(), members: [], meeting: false }; // of the open chat
+let info = { pinned: new Set(), members: [], meeting: false, horizons: [] }; // of the open chat
+let newLineId = null;   // the first unread message when the chat opened: a line goes above it
+let unseen = 0;         // messages come while scrolled up
 let savedIds = new Set();
 
 // ---- helpers ---------------------------------------------------------------
@@ -309,7 +311,11 @@ async function openChat(id) {
   if (current && current !== c) stashDraft(current);
   current = c;
   msgs = [];
-  info = { pinned: new Set(), members: [], meeting: false };
+  info = { pinned: new Set(), members: [], meeting: false, horizons: [] };
+  newLineId = null;
+  unseen = 0;
+  drawJump();
+  closeShared();
   $("join").hidden = true;
   setContext(null);
   restoreDraft(c);
@@ -327,11 +333,20 @@ async function openChat(id) {
   atOldest = page.length < PAGE;
   loadedTotal = page.length;
   msgs = page;
+  // "New messages" above the first one after your read marker (none when
+  // they go past this page, as the TUI)
+  if (c.unread) {
+    const first = page.find((m) => m.id > c.read_ms && !m.mine && !m.event);
+    if (first && page[0].id <= c.read_ms) newLineId = first.id;
+  }
   const frag = document.createDocumentFragment();
   msgs.forEach((m, i) => frag.appendChild(item(i)));
   $("msgs").replaceChildren(frag);
+  drawSeen();
   const box = $("messages");
   box.scrollTop = box.scrollHeight;
+  const line = $("msgs").querySelector(".newline");
+  if (line && line.offsetTop < box.scrollHeight - box.clientHeight) box.scrollTop = line.offsetTop - 40;
   report("chat open");
   if (LIVE) {
     if (c.unread) {
@@ -339,14 +354,156 @@ async function openChat(id) {
       drawChats();
     }
     invoke("open_chat", { conv: id }).catch((e) => console.warn("open_chat", e));
-    invoke("chat_info", { conv: id }).then((i) => {
-      if (current !== c) return;
-      info = { pinned: new Set(i.pinned), members: i.members, meeting: i.meeting };
-      $("join").hidden = !i.meeting;
-      if (i.pinned.length) msgs.forEach((m, k) => info.pinned.has(String(m.id)) && redraw(k));
-    }, () => {});
+    loadInfo(c);
   }
 }
+
+// pinned messages, members (for mentions), the meeting, who read how far
+function loadInfo(c) {
+  invoke("chat_info", { conv: c.id }).then((i) => {
+    if (current !== c) return;
+    const had = info.pinned;
+    info = { pinned: new Set(i.pinned), members: i.members, meeting: i.meeting, horizons: i.horizons };
+    $("join").hidden = !i.meeting;
+    msgs.forEach((m, k) => (info.pinned.has(String(m.id)) !== had.has(String(m.id))) && redraw(k));
+    drawSeen();
+  }, () => {});
+}
+// "Seen" changes as others read: every 30 s while the window has focus
+setInterval(() => {
+  if (LIVE && current && document.hasFocus() && current.kind !== "notes") loadInfo(current);
+}, 30e3);
+
+// Teams' "Seen" under your last message, when it is the chat's newest
+function drawSeen() {
+  const old = $("seen");
+  if (old) old.remove();
+  const last = [...msgs].reverse().find((m) => !m.event);
+  if (!atNewest || !last || !last.mine || last.pending || last.failed || !info.horizons.length) return;
+  const me = window.__TTUYRMSH_ME__;
+  const others = info.horizons.filter(([mri]) => mri !== me);
+  const read = others.filter(([, ms]) => ms >= last.id).length;
+  if (!read) return;
+  const label = read === others.length ? "Seen" : `Seen by ${read} of ${others.length}`;
+  const seen = el("div", "seen");
+  seen.id = "seen";
+  seen.append(icon("eye"), el("span", null, label));
+  $("msgs").after(seen);
+}
+
+// ---- "↓ N new" and jumps -------------------------------------------------------
+
+function drawJump() {
+  const b = $("jump");
+  b.hidden = !unseen;
+  b.textContent = `↓ ${unseen} new message${unseen === 1 ? "" : "s"}`;
+}
+
+$("jump").addEventListener("click", async () => {
+  unseen = 0;
+  drawJump();
+  if (!atNewest) await openChat(current.id);
+  const box = $("messages");
+  box.scrollTop = box.scrollHeight;
+});
+
+// a reply's quote goes to the message it quotes (older pages come from
+// Teams until it shows)
+$("msgs").addEventListener("click", (e) => {
+  const q = e.target.closest("blockquote.quote[data-mid]");
+  if (q && !e.target.closest("a")) jumpTo(Number(q.dataset.mid));
+});
+
+async function jumpTo(id) {
+  const chat = current;
+  let i = msgs.findIndex((m) => m.id === id);
+  if (i < 0) {
+    const rows = await invoke("around", { conv: chat.id, id, pages: 20 }).catch((e) => (toast(String(e)), null));
+    if (chat !== current || !rows) return;
+    if (!rows.length) return toast("That message isn't in the history here");
+    msgs = rows;
+    atOldest = false;
+    atNewest = false;
+    const frag = document.createDocumentFragment();
+    msgs.forEach((m, k) => frag.appendChild(item(k)));
+    $("msgs").replaceChildren(frag);
+    drawSeen();
+    i = msgs.findIndex((m) => m.id === id);
+  }
+  const node = $("msgs").children[i];
+  if (!node) return;
+  node.scrollIntoView({ block: "center" });
+  node.classList.remove("flash");
+  void node.offsetWidth;
+  node.classList.add("flash");
+}
+
+// ---- the Shared tab ------------------------------------------------------------
+// The chat's files and links, newest first, from the cache (as far back as
+// the history was fetched), as the TUI's.
+
+let sharedItems = null;
+let sharedFiles = true;
+
+function closeShared() {
+  $("shared").hidden = true;
+  for (const id of ["messages", "typing"]) $(id).hidden = false;
+  document.querySelector(".composer").hidden = false;
+  $("tab-chat").classList.add("on");
+  $("tab-shared").classList.remove("on");
+  sharedItems = null;
+}
+
+async function openShared() {
+  const chat = current;
+  $("shared").hidden = false;
+  for (const id of ["messages", "typing", "jump"]) $(id).hidden = true;
+  document.querySelector(".composer").hidden = true;
+  $("tab-chat").classList.remove("on");
+  $("tab-shared").classList.add("on");
+  $("sh-list").replaceChildren(el("li", "nothing", "Reading the history…"));
+  const items = await invoke("shared", { conv: chat.id }).catch(() => []);
+  if (chat !== current || $("shared").hidden) return;
+  sharedItems = items;
+  sharedFiles = items.some((i) => i.file) || !items.length;
+  drawShared();
+}
+
+function drawShared() {
+  $("sh-files").classList.toggle("on", sharedFiles);
+  $("sh-links").classList.toggle("on", !sharedFiles);
+  const shown = (sharedItems || []).filter((i) => i.file === sharedFiles);
+  if (!shown.length) {
+    $("sh-list").replaceChildren(el("li", "nothing", sharedFiles ? "No files in the history here" : "No links in the history here"));
+    return;
+  }
+  $("sh-list").replaceChildren(...shown.map((it) => {
+    const li = el("li", "sh");
+    const open = el("button", "sh-open");
+    open.append(icon(it.file ? "file" : "link-simple"), el("span", "sh-name", it.name));
+    open.title = it.file ? "Download and open" : it.url;
+    open.addEventListener("click", () => {
+      if (it.file) openFile({ name: it.name, url: it.url });
+      else invoke("open_url", { url: it.url }).catch(() => {});
+    });
+    const when = it.time ? new Date(it.time) : null;
+    const meta = el("span", "sh-meta", `${it.who}${when ? " · " + listTime(when.getTime()) : ""}`);
+    const go = el("button", "icon-btn");
+    go.title = "Go to the message";
+    go.appendChild(icon("arrow-square-out"));
+    go.addEventListener("click", () => {
+      closeShared();
+      jumpTo(Number(it.msg));
+    });
+    li.append(open, meta, go);
+    return li;
+  }));
+}
+
+$("tab-shared").addEventListener("click", () => current && $("shared").hidden && openShared());
+$("tab-chat").addEventListener("click", () => !$("shared").hidden && closeShared());
+$("sh-files").addEventListener("click", () => { sharedFiles = true; drawShared(); });
+$("sh-links").addEventListener("click", () => { sharedFiles = false; drawShared(); });
 
 // the newest page again, from the cache (after the network brought more)
 async function reloadNewest() {
@@ -372,6 +529,7 @@ function item(i) {
   const first = newDay || !!prev.event || prev.sender !== m.sender || prev.mine !== m.mine || m.ms - prev.ms > 5 * 60e3;
   const wrap = el("div", "item");
   if (newDay) wrap.appendChild(el("div", "day", dayLabel(d)));
+  if (m.id === newLineId) wrap.appendChild(el("div", "newline", "New messages"));
   wrap.appendChild(m.event ? drawEvent(m) : drawMessage(m, first));
   return wrap;
 }
@@ -396,9 +554,11 @@ async function loadOlder() {
   loading = true;
   const chat = current;
   try {
-    const page = await invoke("messages", { conv: chat.id, before: msgs[0].id, after: null, limit: PAGE });
+    // the disk, then Teams' older pages once the cache runs out
+    $("older").hidden = false;
+    const { rows: page, more } = await invoke("older", { conv: chat.id, before: msgs[0].id, limit: PAGE });
     if (chat !== current) return;
-    if (page.length < PAGE) atOldest = true;
+    if (!more) atOldest = true;
     if (!page.length) return;
     loadedTotal += page.length;
     anchored(() => {
@@ -414,8 +574,11 @@ async function loadOlder() {
         atNewest = false;
       }
     });
+  } catch (e) {
+    toast(`Couldn't load older messages: ${e}`);
   } finally {
     loading = false;
+    $("older").hidden = true;
   }
 }
 
@@ -495,7 +658,7 @@ function drawMessage(m, first) {
     const r = el("div", "reacts");
     for (const x of m.reactions) {
       const chip = el("button", "react" + (x.mine ? " mine" : ""), x.n > 1 ? `${x.emoji} ${x.n}` : x.emoji);
-      chip.title = x.mine ? "Remove your reaction" : "React";
+      chip.title = (x.who && x.who.length ? x.who.join(", ") + "\n" : "") + (x.mine ? "Click to remove yours" : "Click to react");
       chip.addEventListener("click", () => toggleReaction(m, x.key));
       r.appendChild(chip);
     }
@@ -817,6 +980,10 @@ new ResizeObserver(() => {
 $("messages").addEventListener("scroll", (e) => {
   const box = e.target;
   stuck = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+  if (stuck && atNewest && unseen) {
+    unseen = 0;
+    drawJump();
+  }
   if (box.scrollTop < 600) loadOlder();
   else if (box.scrollHeight - box.scrollTop - box.clientHeight < 600) loadNewer();
 });
@@ -882,7 +1049,12 @@ listen("synced", ({ payload }) => {
       atOldest = false;
     });
   }
+  drawSeen();
   if (atBottom) box.scrollTop = box.scrollHeight;
+  else {
+    unseen += here.filter((m) => m.new && !m.row.mine && !m.row.event).length;
+    drawJump();
+  }
   if (LIVE && document.hasFocus() && here.some((m) => m.new && !m.row.mine)) {
     invoke("mark_read", { conv: current.id }).catch(() => {});
   }

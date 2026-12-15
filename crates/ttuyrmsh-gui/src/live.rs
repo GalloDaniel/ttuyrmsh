@@ -390,6 +390,64 @@ async fn sync(h: AppHandle, b: Arc<Backend>) {
 
 /// Names for new people first (a new 1:1 would be "(1:1)"), then one event
 /// with the list and the messages.
+/// Names for the people (MRIs) not known yet.
+async fn resolve(app: &App, b: &Backend, mris: Vec<String>) {
+    let mut wanted: Vec<String> = mris.into_iter().filter(|m| app.names.read().is_ok_and(|n| n.get(m).is_none())).collect();
+    wanted.sort();
+    wanted.dedup();
+    if wanted.is_empty() {
+        return;
+    }
+    let mut names = app.names.read().map(|n| n.clone()).unwrap_or_default();
+    let s = b.session.lock().await.clone();
+    if names.resolve(&b.http, &s, wanted).await.is_ok() {
+        if let Ok(mut n) = app.names.write() {
+            *n = names;
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct Older {
+    rows: Vec<crate::MessageRow>,
+    /// false at the chat's first message
+    more: bool,
+}
+
+/// The messages before `before`, oldest first: from the disk while the
+/// cache's chain says it has no holes there, then Teams' own older pages
+/// (which the cache keeps, the chain growing down with them).
+#[tauri::command]
+pub async fn older(h: AppHandle, conv: String, before: u64, limit: u32) -> Result<Older, String> {
+    let app = h.state::<App>();
+    let limit = limit.clamp(1, 200);
+    let rows = |raw: &[ttuyrmsh_core::chatsvc::Message]| raw.iter().filter_map(|m| crate::row(&app, m)).collect::<Vec<_>>();
+    let disk = || -> Result<Older, String> {
+        let raw = app.cache.messages_before(&conv, Some(before), limit).map_err(err)?;
+        Ok(Older { more: raw.len() as u32 >= limit, rows: rows(&raw) })
+    };
+    let (Some(chain), Ok(b)) = (app.cache.chain(&conv).map_err(err)?, live(&app)) else { return disk() };
+    if before > chain.floor {
+        let raw: Vec<_> = app
+            .cache
+            .messages_before(&conv, Some(before), limit)
+            .map_err(err)?
+            .into_iter()
+            .filter(|m| m.sort_key().0 >= chain.floor)
+            .collect();
+        if !raw.is_empty() {
+            return Ok(Older { rows: rows(&raw), more: true });
+        }
+    }
+    let Some(link) = chain.link else { return Ok(Older { rows: Vec::new(), more: false }) };
+    let client = b.client(&app).await.map_err(err)?;
+    let page = client.older_page_tracked(&conv, &link).await.map_err(err)?;
+    let raw: Vec<_> = page.messages.into_iter().filter(|m| m.sort_key().0 < before).collect();
+    resolve(&app, &b, raw.iter().filter_map(|m| m.sender_mri().map(str::to_string)).collect()).await;
+    let more = page.older.is_some();
+    Ok(Older { rows: rows(&raw), more })
+}
+
 async fn deliver(h: &AppHandle, app: &App, b: &Backend, events: Vec<Event>) {
     let wanted: Vec<String> = events
         .iter()
@@ -402,17 +460,8 @@ async fn deliver(h: &AppHandle, app: &App, b: &Backend, events: Vec<Event>) {
             [c.other_member(&app.me), sender]
         })
         .flatten()
-        .filter(|m| app.names.read().is_ok_and(|n| n.get(m).is_none()))
         .collect();
-    if !wanted.is_empty() {
-        let mut names = app.names.read().map(|n| n.clone()).unwrap_or_default();
-        let s = b.session.lock().await.clone();
-        if names.resolve(&b.http, &s, wanted).await.is_ok() {
-            if let Ok(mut n) = app.names.write() {
-                *n = names;
-            }
-        }
-    }
+    resolve(app, b, wanted).await;
     let messages = events
         .into_iter()
         .filter_map(|e| {
@@ -558,12 +607,23 @@ pub struct ChatInfo {
     /// (MRI, name)
     members: Vec<(String, String)>,
     meeting: bool,
+    /// how far each member has read: (MRI, ms), for "Seen" (chats of up to
+    /// 20, as Teams)
+    horizons: Vec<(String, u64)>,
 }
+
+/// "Seen" only in chats this small, as Teams.
+const SEEN_MAX_MEMBERS: usize = 20;
 
 #[tauri::command]
 pub async fn chat_info(h: AppHandle, conv: String) -> Result<ChatInfo, String> {
     let (b, c) = client_of(&h).await?;
     let info = c.thread_info(&conv).await.map_err(err)?;
+    let horizons = if info.members.len() <= SEEN_MAX_MEMBERS && !conv.starts_with("48:") {
+        c.read_horizons(&conv).await.unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let app = h.state::<App>();
     let missing: Vec<String> = info.members.iter().filter(|m| app.names.read().is_ok_and(|n| n.get(m).is_none())).cloned().collect();
     if !missing.is_empty() {
@@ -580,7 +640,39 @@ pub async fn chat_info(h: AppHandle, conv: String) -> Result<ChatInfo, String> {
         pinned: info.pinned,
         members: info.members.iter().map(|m| (m.clone(), names.get(m).unwrap_or("").to_string())).collect(),
         meeting: info.meeting.is_some_and(|m| m.join_url.is_some()),
+        horizons,
     })
+}
+
+/// The chat's files and links (its Shared tab), newest first, from the cache.
+#[tauri::command]
+pub async fn shared(h: AppHandle, conv: String) -> Result<Vec<ttuyrmsh_core::shared::SharedItem>, String> {
+    let cache = h.state::<App>().cache.clone();
+    tokio::task::spawn_blocking(move || ttuyrmsh_core::shared::read_shared(&cache, &conv)).await.map_err(|e| e.to_string())
+}
+
+/// Messages around `id` (it included), oldest first: where a jump lands.
+/// Older pages come from Teams until it shows, as far as `pages`.
+#[tauri::command]
+pub async fn around(h: AppHandle, conv: String, id: u64, pages: u32) -> Result<Vec<crate::MessageRow>, String> {
+    let app = h.state::<App>();
+    let mut fetched = 0;
+    loop {
+        let before = app.cache.messages_before(&conv, Some(id + 1), 30).map_err(err)?;
+        if before.last().is_some_and(|m| m.sort_key().0 == id) {
+            let after = app.cache.messages_after(&conv, id, 30).map_err(err)?;
+            return Ok(before.iter().chain(after.iter()).filter_map(|m| crate::row(&app, m)).collect());
+        }
+        // not on the disk: Teams' older pages, down the chain
+        let chain = app.cache.chain(&conv).map_err(err)?;
+        let Some(link) = chain.filter(|c| c.floor > id).and_then(|c| c.link) else { return Ok(Vec::new()) };
+        if fetched >= pages {
+            return Ok(Vec::new());
+        }
+        fetched += 1;
+        let b = live(&app)?;
+        b.client(&app).await.map_err(err)?.older_page_tracked(&conv, &link).await.map_err(err)?;
+    }
 }
 
 /// The original of an image (`data-full`, base64url), in the system's viewer.

@@ -62,6 +62,8 @@ pub(crate) struct ChatRow {
     real: String,
     /// Teams' Hide: listed only when looked for
     hidden: bool,
+    /// your read marker (ms): the "new messages" line goes after it
+    read_ms: u64,
     link: String,
 }
 
@@ -93,6 +95,8 @@ pub(crate) struct ReactionRow {
     n: usize,
     /// yours among them
     mine: bool,
+    /// who reacted, by name
+    who: Vec<String>,
 }
 
 #[derive(Serialize, Clone)]
@@ -164,6 +168,7 @@ fn chat_rows(app: &App) -> anyhow::Result<Vec<ChatRow>> {
                 tags,
                 real: c.real_title(&app.me, &names),
                 hidden: c.is_hidden(),
+                read_ms: c.read_horizon_ms(),
                 link: c.link(),
                 id: c.id.clone(),
                 title: c.title(&app.me, &names),
@@ -232,6 +237,11 @@ pub(crate) fn row(app: &App, m: &Message) -> Option<MessageRow> {
             .into_iter()
             .filter(|r| !r.users.is_empty())
             .map(|r| ReactionRow {
+                who: r
+                    .users
+                    .iter()
+                    .map(|u| if *u == app.me { "You".to_string() } else { names.get(u).unwrap_or("Someone").to_string() })
+                    .collect(),
                 emoji: reactions::emoji_for(&r.key),
                 n: r.users.len(),
                 mine: r.users.iter().any(|u| *u == app.me),
@@ -248,7 +258,7 @@ pub(crate) fn row(app: &App, m: &Message) -> Option<MessageRow> {
 /// text; other images (they need the Teams token) a placeholder; mentions
 /// get a class. Everything else passes ammonia's whitelist.
 pub(crate) fn sanitize(src: &str) -> String {
-    let pre = images(src).replace(
+    let pre = quotes(&images(src)).replace(
         r#"itemtype="http://schema.skype.com/Mention""#,
         r#"class="mention""#,
     );
@@ -261,8 +271,13 @@ pub(crate) fn sanitize(src: &str) -> String {
     ammonia::Builder::default()
         .tags(tags)
         .add_tag_attributes("img", ["src", "width", "height", "alt", "loading", "data-full"])
+        .add_tag_attributes("blockquote", ["data-mid"])
         .allowed_classes(
-            [("span", ["mention", "imgph"].into_iter().collect()), ("img", ["pic"].into_iter().collect())]
+            [
+                ("span", ["mention", "imgph"].into_iter().collect()),
+                ("img", ["pic"].into_iter().collect()),
+                ("blockquote", ["quote"].into_iter().collect()),
+            ]
                 .into_iter()
                 .collect(),
         )
@@ -270,6 +285,25 @@ pub(crate) fn sanitize(src: &str) -> String {
         .link_rel(Some("noopener noreferrer"))
         .clean(&pre)
         .to_string()
+}
+
+/// A reply's quote keeps the id of the message it quotes (a click goes there).
+fn quotes(src: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    let mut rest = src;
+    while let Some(i) = rest.find("<blockquote") {
+        out.push_str(&rest[..i]);
+        let tag_end = rest[i..].find('>').map_or(rest.len(), |e| i + e + 1);
+        let tag = &rest[i..tag_end];
+        let id = attr(tag, "itemid").filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()));
+        match id {
+            Some(id) if tag.contains("schema.skype.com/Reply") => out.push_str(&format!(r#"<blockquote class="quote" data-mid="{id}">"#)),
+            _ => out.push_str(tag),
+        }
+        rest = &rest[tag_end..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// `media://localhost/<base64url>`: the app's own scheme for images, served
@@ -411,6 +445,9 @@ fn main() {
             live::chat_info,
             live::open_image,
             live::open_file,
+            live::older,
+            live::shared,
+            live::around,
             list::sections,
             list::move_chat,
             list::mute,
@@ -478,5 +515,16 @@ mod tests {
             r#"<span itemscope="" itemtype="http://schema.skype.com/Mention" itemid="0">Ana</span> <img itemtype="http://schema.skype.com/Emoji" alt="😀" src="https://x/e.png">"#,
         );
         assert_eq!(html, r#"<span class="mention">Ana</span> 😀"#);
+    }
+}
+
+#[cfg(test)]
+mod quote_tests {
+    #[test]
+    fn a_reply_quote_keeps_the_quoted_id() {
+        let html = r#"<blockquote itemscope="" itemtype="http://schema.skype.com/Reply" itemid="1765000000000"><strong>Bia</strong><p>oi</p></blockquote><blockquote itemid="x" onclick="y()">z</blockquote>"#;
+        let out = super::sanitize(html);
+        assert!(out.contains(r#"<blockquote class="quote" data-mid="1765000000000">"#), "{out}");
+        assert!(out.contains("<blockquote>z</blockquote>"), "{out}");
     }
 }

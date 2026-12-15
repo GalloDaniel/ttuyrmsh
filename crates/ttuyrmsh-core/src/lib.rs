@@ -18,6 +18,7 @@ pub mod scheduled;
 pub mod search;
 pub mod session;
 pub mod share;
+pub mod shared;
 pub mod sync;
 pub mod tomd;
 pub mod trouter;

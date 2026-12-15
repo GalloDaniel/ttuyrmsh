@@ -670,9 +670,12 @@ there when the other needs it. Checked items are done in the GUI.
       Chats / Meetings chips, a filter by name or #tag (hidden chats only
       when filtering), the chat menu (read, unread, move to and remove from
       a section, mute, hide, nickname, tags, copy link)
-- [ ] Conversation: "↓ N new" when scrolled up, the "new messages" line,
-      a click on a quote goes to it, "Seen", who reacted, the Shared tab
-- [ ] Older history from the service when the cache runs out
+- [x] Conversation: "↓ N new" when scrolled up, the "new messages" line
+      (opening there), a click on a quote goes to it (older pages load
+      until it shows), "Seen" (every 30 s while focused), who reacted (the
+      chip's tooltip), the Shared tab (`shared.rs`, now in the core)
+- [x] Older history from the service when the cache runs out (the disk
+      down to the chain's floor, then Teams' pages, which the cache keeps)
 - [ ] Search: local cache and Teams' server search
 - [ ] Activity (mentions, replies, reactions to you)
 - [ ] Calendar: agenda, join, answer

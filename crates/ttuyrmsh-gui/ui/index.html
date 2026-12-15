@@ -37,7 +37,7 @@
   <div class="conv-head">
     <div class="avatar" id="conv-avatar"></div>
     <h2 id="conv-title"></h2>
-    <nav class="tabs"><a class="tab on">Chat</a><a class="tab">Shared</a></nav>
+    <nav class="tabs"><a class="tab on" id="tab-chat">Chat</a><a class="tab" id="tab-shared">Shared</a></nav>
     <div class="spacer"></div>
     <button class="btn primary join" id="join" hidden title="Join the meeting in the browser"><svg class="ico"><use href="icons.svg#video-camera"/></svg>Join</button>
     <button class="icon-btn" title="Video call"><svg class="ico"><use href="icons.svg#video-camera"/></svg></button>
@@ -45,7 +45,13 @@
     <button class="icon-btn" title="People"><svg class="ico"><use href="icons.svg#users-three"/></svg></button>
     <button class="icon-btn" title="More"><svg class="ico"><use href="icons.svg#dots-three"/></svg></button>
   </div>
-  <div class="messages" id="messages"><div id="msgs"></div></div>
+  <div class="messages" id="messages">
+      <div class="older" id="older" hidden>Loading older messages…</div><div id="msgs"></div></div>
+  <section class="shared" id="shared" hidden>
+    <div class="chips"><button id="sh-files" class="on">Files</button><button id="sh-links">Links</button></div>
+    <ul id="sh-list"></ul>
+  </section>
+  <button class="jump" id="jump" hidden></button>
   <div class="typing" id="typing" aria-live="polite"></div>
   <div class="composer">
     <div class="context" id="context" hidden><span id="context-text"></span><button class="icon-btn" id="context-x" title="Cancel (Esc)">×</button></div>

@@ -27,14 +27,15 @@ def fixtures(now):
         dict(id="19:caio_me@unq.gbl.spaces", title="Caio Lima", preview="Valeu!", ms=now - 3 * DAY, unread=False, muted=False, kind="one"),
     ]
     for c in chats:
-        c.update(key=c["id"], tags=[], real=c["title"], hidden=False, link="https://teams.microsoft.com/l/chat/" + c["id"])
+        c.update(key=c["id"], tags=[], real=c["title"], hidden=False, read_ms=0, link="https://teams.microsoft.com/l/chat/" + c["id"])
     chats[1]["tags"] = ["design"]
+    chats[0]["read_ms"] = now - 2_000_000
     chats[4]["muted"] = True
     def msg(i, ms, sender, html, mine=False, **kw):
         return dict(dict(id=ms, cmid=f"c{i}", sender=sender, sender_mri=f"8:orgid:{i}", mine=mine, ms=ms, html=html, edited=False,
                          deleted=False, reactions=[], files=[], event=None, event_url=None), **kw)
     def react(emoji, n, mine=False):
-        return dict(key=emoji, emoji=emoji, n=n, mine=mine)
+        return dict(key=emoji, emoji=emoji, n=n, mine=mine, who=(["You"] if mine else []) + ["Ana Souza", "Caio Lima"][:n - mine])
     pic = ('<img class="pic" src="data:image/svg+xml;base64,' + base64.b64encode(
         b'<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#c7d0f0"/>'
         b'<circle cx="250" cy="50" r="22" fill="#fff4ce"/><path d="M0 180 L90 90 L160 150 L220 110 L320 180Z" fill="#5b5fc7"/></svg>').decode()
@@ -48,7 +49,7 @@ def fixtures(now):
         msg(32, t + 700_000, "", "", event="Caio Lima added Bia Rocha"),
         msg(4, now - 3_000_000, "", "<p>Vou testar no meu notebook à tarde.</p>", mine=True),
         msg(5, now - 2_900_000, "", "<p>Alguém lembra qual era o <b>limite de memória</b> que combinamos?</p>", mine=True, edited=True),
-        msg(6, now - 120_000, "Bia Rocha", '<blockquote>Alguém lembra qual era o limite de memória que combinamos?</blockquote><p><span class="mention">Você</span>, 250 MB com tudo ligado.</p>'),
+        msg(6, now - 120_000, "Bia Rocha", '<blockquote class="quote" data-mid="' + str(now - 2_900_000) + '">Alguém lembra qual era o limite de memória que combinamos?</blockquote><p><span class="mention">Você</span>, 250 MB com tudo ligado.</p>'),
         msg(7, now - 60_000, "Bia Rocha", "<p>Ficou ótimo, só ajustaria o espaçamento entre as bolhas.</p>"),
     ]
     return chats, {"19:design@thread.v2": design}
@@ -73,8 +74,13 @@ MOCK = """
       case "draft": return { html: a.html, cmid: "echo" + Date.now() };
       case "emoji": return [["like", "👍"], ["heart", "❤️"], ["laugh", "😆"], ["surprised", "😮"], ["sad", "😢"], ["angry", "😠"], ["fire", "🔥"], ["party", "🎉"], ["clap", "👏"], ["rocket", "🚀"]];
       case "send": return new Promise(() => {});  // stays "Sending…" in the picture
-      case "chat_info": return { pinned: [], members: [["8:orgid:1", "Ana Souza"], ["8:orgid:2", "Bia Rocha"], ["8:orgid:3", "Caio Lima"]], meeting: a.conv.startsWith("19:meeting") };
+      case "chat_info": return { pinned: [], members: [["8:orgid:1", "Ana Souza"], ["8:orgid:2", "Bia Rocha"], ["8:orgid:3", "Caio Lima"]], meeting: a.conv.startsWith("19:meeting"), horizons: [["8:orgid:me", 9e12], ["8:orgid:1", 9e12], ["8:orgid:2", 1]] };
       case "saved_ids": return [];
+      case "shared": return [
+        { file: true, name: "layout-v2.fig", url: "https://example.com/f", who: "Caio Lima", time: new Date(Date.now() - 3600e3).toISOString(), msg: "31" },
+        { file: false, name: "https://example.com/tema-escuro", url: "https://example.com/tema-escuro", who: "Ana Souza", time: new Date(Date.now() - 86400e3).toISOString(), msg: "30" },
+      ];
+      case "around": return [];
       case "sections": return [
         { id: "fav", name: "Favorites", kind: "favorites", sort: "custom", items: ["19:ana_me@unq.gbl.spaces"] },
         { id: "proj", name: "Projeto Lume", kind: "user", sort: "recent", items: ["19:design@thread.v2", "19:meeting_x@thread.v2"] },
@@ -95,6 +101,14 @@ SCENES = {
   const li = document.querySelector('[data-id="19:caio_me@unq.gbl.spaces"]');
   const r = li.getBoundingClientRect();
   li.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.left + 120, clientY: r.top + 20 }));
+  await new Promise((r) => setTimeout(r, 100));
+  return true;
+})()
+""",
+    "shared": """
+(async () => {
+  closeMention();
+  document.getElementById("tab-shared").click();
   await new Promise((r) => setTimeout(r, 100));
   return true;
 })()
