@@ -126,3 +126,62 @@
                                 saiu sim, ontem à noite: notas
                                ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
                                                          👁 Seen
+── selected: Some("#")
+ ────────────────────── Monday, # March ───────────────────────
+
+ Ana  ##:##
+ ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄
+  bom dia! o deploy saiu?
+ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+  👍 #   ❤️ #
+ ▀▀▀▀▀▀ ▀▀▀▀▀▀
+ ##:## 🔖
+ ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄
+  e o relatório também
+
+  ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄ ▄▄▄
+   📎 relatorio.pdf   ⤓
+  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ ▀▀▀
+ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+  📌
+ ▀▀▀▀
+
+                                           ##:## (edited) 🔖 ⏰
+                               ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄
+                                ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄
+                                ▎ Ana  ##/##/#### ##:##
+                                ▎ bom dia! o deploy saiu?
+                                ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+
+                                saiu sim, ontem à noite: notas
+                               ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+
+ Bia  ##:## ⏰
+ ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄
+  olha isso
+
+  ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄
+  ▎ ↪ Caio
+  ▎ texto encaminhado da Caio
+  ▎ linha dois
+  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+ ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄
+  @Ana vê se é isso
+
+   cargo build --profile fast
+ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+
+▌ ✦ you → Claude · ##:##
+▌ a Ana quer saber se o deploy é seguro: é?
+
+▌ ✦ Claude · only you see this · ##:##
+▌ O build passou e não há migração pendente.
+
+▌ ✦ reply Claude proposes · Enter use it · Delete discard
+▌ Sim, pode subir hoje à tarde!
+
+ Bia
+ ▄▄▄▄▄▄▄
+  · ˙ ·
+ ▀▀▀▀▀▀▀

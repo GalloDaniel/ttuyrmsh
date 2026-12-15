@@ -101,6 +101,31 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS events_start ON events (start);";
 
+/// What only you see, by chat: your talkback lines to Claude ("me"),
+/// Claude's ("claude") and replies drafted for you ("draft"), from the TUI
+/// or from an agent through `ttuyrmsh mcp`. Never sent. Made when missing.
+const PRIVATE_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS private (
+    id   INTEGER PRIMARY KEY,
+    conv TEXT NOT NULL,
+    ts   INTEGER NOT NULL,
+    role TEXT NOT NULL,
+    text TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS private_conv ON private (conv, ts);";
+
+/// A line only you see (see `PRIVATE_SCHEMA`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Private {
+    pub id: i64,
+    pub conv: String,
+    /// ms: where it sits among the chat's messages
+    pub ts: i64,
+    pub role: String,
+    /// Markdown
+    pub text: String,
+}
+
 /// Bumped when the tables or `DICT` change. Version 2 is converted (it
 /// can hold hours of backfill); anything older is dropped and filled again.
 const SCHEMA_VERSION: i32 = 3;
@@ -248,6 +273,7 @@ impl Cache {
         }
         conn.execute_batch(SEARCH_SCHEMA)?;
         conn.execute_batch(EVENTS_SCHEMA)?;
+        conn.execute_batch(PRIVATE_SCHEMA)?;
         Ok(Self { conn: Mutex::new(conn), nums: Mutex::new(HashMap::new()) })
     }
 
@@ -326,6 +352,39 @@ impl Cache {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// Keeps a private line for chat `conv`, now (a millisecond after the
+    /// chat's last one, so two never share a time).
+    pub fn add_private(&self, conv: &str, role: &str, text: &str) -> Result<Private> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let now = chrono::Utc::now().timestamp_millis();
+        let last: Option<i64> = conn.query_row("SELECT MAX(ts) FROM private WHERE conv = ?1", params![conv], |r| r.get(0))?;
+        let ts = last.map_or(now, |l| now.max(l + 1));
+        conn.execute("INSERT INTO private (conv, ts, role, text) VALUES (?1, ?2, ?3, ?4)", params![conv, ts, role, text])?;
+        Ok(Private { id: conn.last_insert_rowid(), conv: conv.to_string(), ts, role: role.to_string(), text: text.to_string() })
+    }
+
+    /// Chat `conv`'s private lines, oldest first.
+    pub fn privates(&self, conv: &str) -> Result<Vec<Private>> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = conn.prepare("SELECT id, conv, ts, role, text FROM private WHERE conv = ?1 ORDER BY ts")?;
+        let rows = st.query_map(params![conv], |r| Ok(Private { id: r.get(0)?, conv: r.get(1)?, ts: r.get(2)?, role: r.get(3)?, text: r.get(4)? }))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    pub fn remove_private(&self, id: i64) -> Result<()> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        conn.execute("DELETE FROM private WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    /// Chats with private lines: (has a talkback, has a draft) each.
+    pub fn private_marks(&self) -> Result<HashMap<String, (bool, bool)>> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = conn.prepare("SELECT conv, MAX(role != 'draft'), MAX(role = 'draft') FROM private GROUP BY conv")?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, (r.get::<_, i64>(1)? != 0, r.get::<_, i64>(2)? != 0))))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
     /// The stored events that overlap `[from, to)` (ms), by start.
@@ -651,6 +710,20 @@ pub fn packed_len(v: &Value) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_lines_by_chat() {
+        let c = Cache::in_memory().unwrap();
+        let a = c.add_private("19:a", "me", "is the deploy safe?").unwrap();
+        let b = c.add_private("19:a", "claude", "yes").unwrap();
+        c.add_private("19:b", "draft", "ok!").unwrap();
+        assert!(b.ts > a.ts);
+        assert_eq!(c.privates("19:a").unwrap().iter().map(|p| p.role.as_str()).collect::<Vec<_>>(), ["me", "claude"]);
+        let marks = c.private_marks().unwrap();
+        assert_eq!((marks["19:a"], marks["19:b"]), ((true, false), (false, true)));
+        c.remove_private(a.id).unwrap();
+        assert_eq!(c.privates("19:a").unwrap().len(), 1);
+    }
     use serde_json::json;
 
     fn raw(conv: &str, id: u64, version: u64, text: &str) -> Value {

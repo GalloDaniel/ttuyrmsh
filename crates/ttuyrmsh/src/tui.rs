@@ -27,6 +27,7 @@ mod msgbox;
 mod reminders;
 mod calls;
 mod agenda;
+mod talkback;
 use msgbox::{Popup, Tool};
 use ttuyrmsh_core::profiles::Names;
 use ttuyrmsh_core::reqwest::Client;
@@ -137,6 +138,10 @@ enum Msg {
     Calls(Result<Vec<ttuyrmsh_core::calls::CallLog>>),
     /// the calendar's days `[from, to)` as Graph has them
     Agenda(chrono::NaiveDate, chrono::NaiveDate, Result<Vec<ttuyrmsh_core::calendar::Event>>),
+    /// Claude answered (or summarized) about a chat: its private lines changed
+    Private(String, Result<String>),
+    /// the message box rewritten by Claude
+    Rewritten(Result<String>),
     /// read those days again (after an answer or a new meeting)
     AgendaReload(chrono::NaiveDate, chrono::NaiveDate),
     /// (words, chat, first result asked) and what Teams' search found
@@ -451,6 +456,8 @@ struct App {
     calls: calls::CallsPanel,
     /// 📅 your calendar
     agenda: agenda::Agenda,
+    /// ✦ talking to Claude about the open chat, and what only you see
+    talkback: talkback::Talkback,
     /// a call that started in a chat (chat id, when): Alt+J joins it
     ringing: Option<(String, std::time::Instant)>,
     reminders_loading: bool,
@@ -816,6 +823,7 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         calls: Default::default(),
         ringing: None,
         agenda: Default::default(),
+        talkback: Default::default(),
         reminders_loading: false,
         reminders_filter: None,
         reminders_sel: 0,
@@ -1824,8 +1832,11 @@ impl App {
         }
         if self.open.as_deref() != Some(id.as_str()) {
             self.swap_draft(&id);
+            // the box talks to the chat again in another chat
+            self.talkback.on = false;
         }
         self.open = Some(id.clone());
+        self.load_privates(&id);
         self.scroll = 0;
         self.pin_idx = 0;
         self.new_below = 0;
@@ -2200,6 +2211,8 @@ impl App {
             Msg::ServerSearch(q, scope, from, res) => self.server_found(q, scope, from, res),
             Msg::Agenda(from, to, res) => self.agenda_loaded(from, to, res),
             Msg::AgendaReload(from, to) => self.load_agenda(from, to),
+            Msg::Private(conv, res) => self.private_done(conv, res),
+            Msg::Rewritten(res) => self.rewritten(res),
             Msg::ReloadReminders => self.load_reminders(),
             Msg::Saved(res) => {
                 self.saved_loading = false;
@@ -2227,6 +2240,7 @@ impl App {
                 // open conversation needs no reloads
                 // by time, not ticks: with push, ticks come when things happen
                 self.agenda_tick();
+                self.talkback_tick();
                 if self.last_presence.elapsed() >= Duration::from_secs(60) {
                     self.last_presence = std::time::Instant::now();
                     self.load_presences(true);
@@ -2368,7 +2382,7 @@ impl App {
         let here = self
             .open
             .clone()
-            .filter(|c| !is_panel(c) && !self.fresh.contains_key(c) && self.editing.is_none());
+            .filter(|c| !is_panel(c) && !self.fresh.contains_key(c) && self.editing.is_none() && !self.talkback.on);
         let draft = self.compose.text().iter().find(|c| !c.is_whitespace()).is_some_and(|&c| c != '/');
         let changed = before.is_some_and(|b| b != self.compose.text());
         if let Some((conv, at)) = self.my_typing.clone() {
@@ -2460,6 +2474,12 @@ impl App {
             } else {
                 self.focus_agenda();
             }
+            return;
+        }
+        // F4: the private lines (talkback, summaries, drafts) shown or not
+        if k.code == KeyCode::F(4) {
+            self.talkback.hidden = !self.talkback.hidden;
+            self.status = if self.talkback.hidden { "private lines hidden (F4 shows them)".into() } else { "private lines shown".into() };
             return;
         }
         // Alt+O: the open chat's files and links
@@ -3385,7 +3405,7 @@ impl App {
         self.open
             .as_ref()
             .and_then(|id| self.history.get(id))
-            .map(|h| h.iter().filter(|m| bubbles::shown(m, &self.me)).map(bubbles::key).collect())
+            .map(|h| self.with_privates(self.open.as_deref().unwrap_or(""), h).iter().filter(|m| bubbles::shown(m, &self.me)).map(bubbles::key).collect())
             .unwrap_or_default()
     }
 
@@ -3480,6 +3500,10 @@ impl App {
     }
 
     fn key_messages(&mut self, k: KeyEvent) {
+        // a private line: nothing reaches Teams from it
+        if let Some(m) = self.selected_private() {
+            return self.key_private(k, m);
+        }
         if self.open.as_deref() == Some(SAVED_ID) {
             return self.key_saved(k);
         }
@@ -4241,9 +4265,15 @@ impl App {
                     // @: you were mentioned there since you last opened it
                     if self.mentioned.contains(&c.id) {
                         Span::styled("@ ", Style::new().fg(Color::Rgb(250, 180, 80)).add_modifier(Modifier::BOLD))
+                    } else if !unread && self.talkback.marks.get(&c.id).is_some_and(|m| m.1) {
+                        // a reply Claude (or an agent) drafted for you
+                        Span::styled("✦ ", Style::new().fg(Color::Rgb(190, 150, 230)).add_modifier(Modifier::BOLD))
                     } else if !unread && self.drafts.contains_key(&c.id) {
                         // something unsent waits there
                         Span::styled("✎ ", Style::new().fg(Color::Rgb(150, 150, 150)))
+                    } else if !unread && self.talkback.marks.get(&c.id).is_some_and(|m| m.0) {
+                        // a talkback with Claude about it
+                        Span::styled("✦ ", Style::new().fg(Color::Rgb(120, 100, 150)))
                     } else {
                         Span::styled(if unread { "● " } else { "  " }, Style::new().fg(Color::Cyan))
                     },
@@ -4416,7 +4446,7 @@ impl App {
             seen: seen.as_deref(),
         };
         let rendered = match self.history.get(&id) {
-            Some(h) => bubbles::render(h, &opts),
+            Some(h) => bubbles::render(&self.with_privates(&id, h), &opts),
             None => bubbles::Rendered {
                 lines: if self.loading.contains(&id) {
                     // in the middle of the pane: lines sit at the bottom, so
@@ -5009,10 +5039,11 @@ impl App {
                 Focus::Input if !self.mention_matches().is_empty() => "@ mention · Tab/↑↓ pick · Enter insert · Esc close · 🪪 not in this chat: sends their contact card",
                 Focus::Input if self.editing.is_some() && self.formatting => "Alt+Enter save the edit · Enter new line · Alt+X close the toolbar · Esc cancel the edit",
                 Focus::Input if self.editing.is_some() => "Enter save the edit · Alt+Enter new line · Alt+X format · Esc cancel the edit",
+                Focus::Input if self.talkback.on => "✦ TALKBACK: Enter asks Claude (never sent to the chat) · /summary [50 | 6h | 3d] · /dir <folder> the project · /new a new conversation · F4 hide private lines · Ctrl+T back to the chat",
                 Focus::Input if self.reply_to.is_some() => "Enter send reply · Alt+Enter newline · Esc cancel reply",
                 Focus::Input if self.compose.selection().is_some() => "selected: Ctrl+B bold · Alt+I/U/S italic/underline/strike · Ctrl+E code · Alt+C/H color/highlight · Alt+L/N/Q list/numbered/quote · Alt+K link · Ctrl+C copy · Ctrl+X cut · typing replaces · Esc unselect",
                 Focus::Input if self.formatting => "Enter new line · Alt+Enter send · Ctrl+B bold · Alt+I/U/S italic/underline/strike · Ctrl+E code · Alt+L/N/Q list/numbered/quote · Tab indent · Alt+K link · Alt+C/H color/highlight · Alt+T table · Alt+M more · Alt+X close · Ctrl+Z/Y undo",
-                Focus::Input => "Enter send · Alt+Enter new line · Alt+X format · Alt+E emoji · Alt+A attach · Alt+V paste image · Ctrl+B bold · Shift+arrows select · Ctrl+Z/Y undo · ↑ messages · Esc chats",
+                Focus::Input => "Enter send · Alt+Enter new line · Alt+X format · Alt+E emoji · Alt+A attach · Alt+V paste image · Alt+R ✦ rewrite · Ctrl+T ✦ talk to Claude · Ctrl+B bold · Shift+arrows select · Ctrl+Z/Y undo · ↑ messages · Esc chats",
                 Focus::Messages if self.open.as_deref() == Some(REMINDERS_ID) => {
                     "↑↓ pick · Enter go to the message · x done · d remove · m or ⋯ menu · 1-5 move · f filter · Esc chats"
                 }
@@ -5021,6 +5052,7 @@ impl App {
                 Focus::Messages if self.open.as_deref() == Some(SAVED_ID) => {
                     "↑↓ pick · Enter go to the message · s un-save · y copy · r refresh · Esc chats"
                 }
+                Focus::Messages if self.selected_private().is_some() => "✦ private line, never sent: Enter put a proposed reply in the box · Delete remove · y copy · F4 hide them all · Esc back",
                 Focus::Messages if self.picker.is_some() => "type to search · ←↑↓→ pick · Enter react · Backspace · Esc close",
                 Focus::Messages if self.picking.is_some() => "FORWARD SEVERAL · ↑↓ move · Space pick · Enter choose the chat · Esc cancel",
                 Focus::Messages => "↑↓ select · Enter/r reply · e edit · m or ⋯ more · f forward (F several) · c copy link · y copy text · s save · u unread · d delete · 1-4 or + react · w who reacted (or right-click a reaction) · p pin · Alt+P all pinned · Alt+O files and links · a author's card (or click the name) · h history · Esc back",

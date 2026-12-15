@@ -16,6 +16,7 @@ use ttuyrmsh_core::profiles::Names;
 use ttuyrmsh_core::sync::{ChatSync, Event};
 use ttuyrmsh_core::{auth, browser, html};
 
+mod ai;
 mod bubbles;
 mod composer;
 mod diff;

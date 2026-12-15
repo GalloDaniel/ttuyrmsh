@@ -103,6 +103,16 @@ impl Composer {
         self.last_edit = kind;
     }
 
+    /// The whole draft replaced (as one step Ctrl+Z undoes), the cursor at
+    /// its end.
+    pub fn replace(&mut self, d: Draft) {
+        self.checkpoint(Edit::None);
+        self.d = d;
+        self.cursor = self.d.len();
+        self.anchor = None;
+        self.pending = None;
+    }
+
     pub fn undo_redo(&mut self, undo: bool) {
         let (from, to) = if undo { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
         if let Some((d, cursor)) = from.pop() {

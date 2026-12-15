@@ -1283,6 +1283,9 @@ pub fn is_own(m: &Message, me: &str) -> bool {
 /// A chat message drawn as a bubble: deleted ones stay as "message
 /// deleted" for others' messages only (yours just go, as clutter).
 pub fn shown(m: &Message, me: &str) -> bool {
+    if is_private(m) {
+        return true;
+    }
     if m.is_removed() {
         return m.sender_mri() != Some(me);
     }
@@ -1301,10 +1304,15 @@ pub fn render(history: &[Message], o: &Opts) -> Rendered {
     // split into runs: same sender, less than 5 minutes apart; a thread or
     // call event ends a run and stands alone as a quiet line
     let mut runs: Vec<Vec<&Message>> = Vec::new();
-    let mut events: Vec<(usize, &Message, Activity)> = Vec::new();
+    // events: a thread or call event, or (None) a private talkback line
+    let mut events: Vec<(usize, &Message, Option<Activity>)> = Vec::new();
     for m in history {
+        if is_private(m) {
+            events.push((runs.len(), m, None));
+            continue;
+        }
         if let Some(a) = m.activity() {
-            events.push((runs.len(), m, a));
+            events.push((runs.len(), m, Some(a)));
             continue;
         }
         if !shown(m, o.me) {
@@ -1332,7 +1340,10 @@ pub fn render(history: &[Message], o: &Opts) -> Rendered {
     for (r, run) in runs.into_iter().enumerate() {
         while let Some((_, m, a)) = events.next_if(|e| e.0 <= r) {
             day_line(&mut out, &mut last_day, m, today, o);
-            activity_line(&mut out, m, &a, o);
+            match a {
+                Some(a) => activity_line(&mut out, m, &a, o),
+                None => private_block(&mut out, m, o),
+            }
         }
         let first = run[0];
         day_line(&mut out, &mut last_day, first, today, o);
@@ -1407,7 +1418,11 @@ pub fn render(history: &[Message], o: &Opts) -> Rendered {
         out.lines.push(Line::from(vec![Span::raw(" ".repeat(pad)), Span::styled(t, Style::new().fg(DIM))]));
     }
     for (_, m, a) in events {
-        activity_line(&mut out, m, &a, o);
+        day_line(&mut out, &mut last_day, m, today, o);
+        match a {
+            Some(a) => activity_line(&mut out, m, &a, o),
+            None => private_block(&mut out, m, o),
+        }
         last_sender = None;
     }
     for who in o.typing {
@@ -1512,6 +1527,58 @@ fn new_line(out: &mut Rendered, o: &Opts) {
 
 /// A thread or call event: one dim, centered line, clickable when it has
 /// a link (recordings).
+/// The message type of a talkback line: yours to Claude, Claude's, or a
+/// reply Claude proposes (`properties.role`: "me", "claude", "draft").
+/// Kept only on this computer, never sent.
+pub const PRIVATE_TYPE: &str = "ttuyrmsh/Talkback";
+const PRIVATE_BG: Color = Color::Rgb(38, 30, 48);
+const PRIVATE_FG: Color = Color::Rgb(190, 150, 230);
+
+pub fn is_private(m: &Message) -> bool {
+    m.messagetype.as_deref() == Some(PRIVATE_TYPE)
+}
+
+/// A talkback line across the pane: a marked gutter, dimmed, in neither
+/// lane; a proposed reply says how to use it.
+fn private_block(out: &mut Rendered, m: &Message, o: &Opts) {
+    let role = m.properties.get("role").and_then(|r| r.as_str()).unwrap_or("claude");
+    let k = key(m);
+    let selected = o.selected == Some(k.as_str());
+    let label = match role {
+        "me" => format!("✦ you → Claude · {}", clock_time(m.time())),
+        "draft" if selected => "✦ reply Claude proposes · Enter use it · Delete discard".to_string(),
+        "draft" => "✦ reply Claude proposes (select it to use it)".to_string(),
+        _ => format!("✦ Claude · only you see this · {}", clock_time(m.time())),
+    };
+    let width = o.width.saturating_sub(3).max(10);
+    let bg = if selected { Color::Rgb(56, 44, 72) } else { PRIVATE_BG };
+    let text = Style::new().fg(if role == "me" { Color::Rgb(170, 170, 185) } else { Color::Rgb(215, 205, 230) });
+    let rows = rich_rows(m.content.as_deref().unwrap_or(""), &[], width.saturating_sub(2), text, Style::new().fg(DIM), PRIVATE_FG, bg);
+    if !out.lines.is_empty() {
+        out.lines.push(Line::from(""));
+    }
+    let start = out.lines.len();
+    let gutter = Span::styled("▌", Style::new().fg(PRIVATE_FG));
+    out.lines.push(Line::from(vec![gutter.clone(), Span::styled(format!(" {}", crate::util::fit(&label, width).trim_end()), Style::new().fg(PRIVATE_FG).add_modifier(Modifier::ITALIC))]));
+    for row in rows {
+        let line = out.lines.len();
+        for (x0, x1, t) in row.hits {
+            out.hits.push(Hit { line, x0: x0 + 2, x1: x1 + 2, target: t });
+        }
+        let pad = width.saturating_sub(row.width);
+        let mut spans = vec![gutter.clone(), Span::styled(" ", Style::new().bg(bg))];
+        spans.extend(row.spans);
+        spans.push(Span::styled(" ".repeat(pad), Style::new().bg(bg)));
+        out.lines.push(Line::from(spans));
+    }
+    for line in start..out.lines.len() {
+        out.hits.push(Hit { line, x0: 0, x1: o.width, target: Target::Message(k.clone()) });
+    }
+    if selected {
+        out.selected = Some((start, out.lines.len()));
+    }
+}
+
 fn activity_line(out: &mut Rendered, m: &Message, a: &Activity, o: &Opts) {
     let (text, url) = activity_text(a, o);
     if text.is_empty() {
@@ -1634,6 +1701,16 @@ mod tests {
                 "mentions": "[{\"itemid\":\"0\",\"mri\":\"8:orgid:ana\"}]",
             })),
         ];
+        // the talkback: a line to Claude, its answer and a reply it proposes
+        let private = |id: &str, role: &str, content: &str| -> Message {
+            let mut m = mk(id, me, "Eu", content, serde_json::json!({ "role": role }));
+            m.messagetype = Some(PRIVATE_TYPE.into());
+            m
+        };
+        let mut msgs = msgs;
+        msgs.push(private("6", "me", "<p>a Ana quer saber se o deploy é seguro: é?</p>"));
+        msgs.push(private("7", "claude", "<p>O build passou e não há migração pendente.</p>"));
+        msgs.push(private("8", "draft", "<p>Sim, pode subir hoje à tarde!</p>"));
         let mut names = Names::default();
         for (mri, n) in [(ana, "Ana"), (bia, "Bia"), ("8:orgid:caio", "Caio")] {
             names.insert(mri.into(), n.into());
@@ -1645,7 +1722,7 @@ mod tests {
         let mut out = String::new();
         // as it is, and with Ana's first message selected (the bar); then
         // up to my reply, which Ana and Bia have seen
-        for (selected, upto, seen) in [(None, 5, None), (Some("1"), 5, None), (None, 3, Some("Seen"))] {
+        for (selected, upto, seen) in [(None, 5, None), (Some("1"), 5, None), (None, 3, Some("Seen")), (Some("8"), 8, None)] {
             let msgs = &msgs[..upto];
             let typing: &[String] = if seen.is_some() { &[] } else { &typing };
             let o = Opts {

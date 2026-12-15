@@ -61,6 +61,8 @@ enum ChatAct {
     NoteEdit,
     NoteClear,
     NoteSave,
+    /// ✦ a summary of the chat, by Claude
+    Summarize,
 }
 
 struct Entry {
@@ -136,6 +138,9 @@ impl App {
             v.push(if c.is_muted() { entry("Unmute", "N", ChatAct::Mute(false)) } else { entry("Mute", "N", ChatAct::Mute(true)) });
         }
         v.push(entry("Copy link", "C", ChatAct::CopyLink));
+        if !c.id.starts_with("48:") || c.id == ttuyrmsh_core::chatsvc::NOTES_ID {
+            v.push(entry("✦ Summarize with Claude", "S", ChatAct::Summarize));
+        }
         v.push(if c.is_hidden() { entry("Show in the list", "H", ChatAct::Unhide) } else { entry("Hide", "H", ChatAct::Hide) });
         v
     }
@@ -381,6 +386,16 @@ impl App {
             ChatAct::SetStatus(a) => self.set_my_status(a),
             ChatAct::NoteSave => self.set_my_note(note),
             ChatAct::NoteClear => self.set_my_note(String::new()),
+            ChatAct::Summarize => {
+                // its messages are needed: open it first
+                if self.open.as_deref() != Some(conv) {
+                    self.select_id(Some(conv));
+                    self.open_conv(conv);
+                    self.status = "opened: ⋯ › Summarize again once its messages are here".into();
+                } else {
+                    self.summarize(conv, crate::ai::Span::Messages(crate::ai::SUMMARY_MESSAGES));
+                }
+            }
             ChatAct::Sections | ChatAct::SeeAll | ChatAct::NoteEdit => {}
         }
         self.select_id(keep.as_deref());

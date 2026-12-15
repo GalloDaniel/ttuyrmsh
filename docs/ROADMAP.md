@@ -551,6 +551,33 @@ to be confirmed with `inventory`):
       chat, also when they come from an agent session through the MCP.
     - Agents notifying the user through Teams (`ttuyrmsh send me`), e.g.
       a Claude Code hook when a long task ends.
+    - Done (`ai.rs`, `tui/talkback.rs`; `TTUYRMSH_CLAUDE` names another
+      command). Summaries: ⋯ › "✦ Summarize with Claude" (the last 80),
+      `/summary 50`, `/summary 6h` or `/summary 3d` in the talkback (the
+      cache's messages and what came since, 400 at most), and
+      `summarize_chat` in the MCP (`messages` or `hours`, one page of
+      200); `claude -p --tools "" --no-session-persistence`, the answer a
+      private line. Message box: a ✦ button on the toolbar, also under ⋯
+      and on Alt+R: clearer, shorter, more formal, more casual, to English,
+      to Portuguese; the draft is replaced as one step Ctrl+Z undoes.
+      Talkback: Ctrl+T in the box, a purple bold border and "✦ → Claude ·
+      only you see this"; Enter there never sends, and no "typing…" goes
+      out while in it; another chat turns it off. Lines live in a
+      `private` table in the cache, drawn across the pane with a marked
+      gutter (yours, Claude's, a proposed reply); F4 hides them all; the
+      list marks a chat with a talkback (dim ✦) or a waiting reply (bold
+      ✦). A reply is what Claude writes between `<reply>` tags: selected,
+      Enter puts it in the Teams box, Delete drops it, y copies. One Claude
+      Code session per chat (`--session-id`, then `--resume`), in the
+      folder `/dir <folder>` links to the chat (else where ttuyrmsh
+      started), `/new` starts over; it reads through `ttuyrmsh mcp`
+      (`--mcp-config`, `--strict-mcp-config`) with the read-only tools and
+      Read/Grep/Glob pre-allowed and `send_message`, `react`, `save_draft`
+      refused. Drafts: `save_draft` in the MCP puts an agent's reply in the
+      same lane. `ttuyrmsh send me` was already there. Left out: approving
+      a tool from the talkback lane (`--permission-prompt-tool`); what a
+      project allows in its own settings is what Claude can do beyond
+      reading.
 12. **Our own layer** on top of Teams, local only (SQLite, not synced to
     other devices, invisible to others):
     - **Nicknames** for people and groups, shown in the list and bubbles,

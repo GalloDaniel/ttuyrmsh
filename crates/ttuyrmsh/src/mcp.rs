@@ -140,6 +140,22 @@ impl Server {
                 self.client().await?.react(&chat, id, &key, !remove).await?;
                 Ok(json!({ "chat": chat, "message_id": id, "reaction": key, "added": !remove }))
             }
+            "summarize_chat" => {
+                let chat = self.resolve(s("chat").ok_or_else(|| anyhow!("chat is required"))?).await?;
+                let span = match (args["hours"].as_u64(), args["messages"].as_u64()) {
+                    (Some(h), _) => crate::ai::Span::Hours(h.clamp(1, 24 * 90) as u32),
+                    (None, Some(n)) => crate::ai::Span::Messages((n as usize).clamp(1, crate::ai::SUMMARY_MAX)),
+                    (None, None) => crate::ai::Span::Messages(crate::ai::SUMMARY_MESSAGES),
+                };
+                self.summarize(&chat, span).await
+            }
+            "save_draft" => {
+                let chat = self.resolve(s("chat").ok_or_else(|| anyhow!("chat is required"))?).await?;
+                let text = s("text").ok_or_else(|| anyhow!("text is required"))?;
+                let cache = self.cache.as_ref().ok_or_else(|| anyhow!("drafts need the cache (~/.local/share/ttuyrmsh)"))?;
+                let p = cache.add_private(&chat, "draft", text)?;
+                Ok(json!({ "chat": chat, "draft": p.id, "sent": false, "note": "only the user sees it, in ttuyrmsh, and decides whether to send it" }))
+            }
             "download_file" => {
                 let chat = self.resolve(s("chat").ok_or_else(|| anyhow!("chat is required"))?).await?;
                 let id = s("message_id").ok_or_else(|| anyhow!("message_id is required"))?;
@@ -185,6 +201,11 @@ impl Server {
             let _ = self.names.resolve(&self.http, &self.session, wanted.into_iter()).await;
         }
         Ok(convs)
+    }
+
+    async fn title_of(&mut self, chat: &str) -> Result<String> {
+        let convs = self.conversations().await?;
+        Ok(convs.iter().find(|c| c.id == chat).map(|c| self.title(c)).unwrap_or_default())
     }
 
     fn title(&self, c: &Conversation) -> String {
@@ -241,6 +262,26 @@ impl Server {
         msgs.retain(|m| m.is_chat());
         msgs.sort_by_key(|m| m.sort_key().0);
         Ok(json!({ "chat": chat, "messages": msgs.iter().map(|m| self.message_json(m)).collect::<Vec<_>>() }))
+    }
+
+    /// A chat's messages summarized by Claude Code (`claude -p`).
+    async fn summarize(&mut self, chat: &str, span: crate::ai::Span) -> Result<Value> {
+        // one page: the service gives at most 200
+        let mut msgs = self.client().await?.messages(chat, 200).await?;
+        msgs.retain(|m| m.is_chat());
+        msgs.sort_by_key(|m| m.sort_key().0);
+        let msgs = span.pick(&msgs, |m| m.time(), chrono::Utc::now());
+        if msgs.is_empty() {
+            return Ok(json!({ "chat": chat, "summary": "", "messages": 0 }));
+        }
+        let lines = msgs.iter().map(|m| {
+            let j = self.message_json(m);
+            (j["time"].as_str().unwrap_or("").to_string(), j["from"].as_str().unwrap_or("").to_string(), j["text"].as_str().unwrap_or("").to_string())
+        });
+        let transcript = crate::ai::transcript(lines);
+        let title = self.title_of(chat).await.unwrap_or_default();
+        let answer = crate::ai::ask(&crate::ai::summary_prompt(&title, &transcript), &crate::ai::Ask::default()).await?;
+        Ok(json!({ "chat": chat, "summary": answer.text, "messages": msgs.len(), "covers": span.label(msgs.len()) }))
     }
 
     async fn search(&mut self, query: &str, chat: Option<&str>, limit: u32, server: bool) -> Result<Value> {
@@ -342,6 +383,10 @@ fn tools() -> Value {
           "inputSchema": { "type": "object", "properties": { "chat": chat, "text": { "type": "string" }, "reply_to": { "type": "string", "description": "the id of the message to reply to" } }, "required": ["chat", "text"] } },
         { "name": "react", "description": "React to a message (like, heart, laugh, surprised, sad, angry, or any emoji); remove: true takes it back.",
           "inputSchema": { "type": "object", "properties": { "chat": chat, "message_id": { "type": "string" }, "reaction": { "type": "string", "default": "like" }, "remove": { "type": "boolean", "default": false } }, "required": ["chat", "message_id"] } },
+        { "name": "summarize_chat", "description": "A summary of a chat by Claude: what was discussed and decided, what is open, what was asked of you. The last N messages (default 80) or the last N hours.",
+          "inputSchema": { "type": "object", "properties": { "chat": chat, "messages": { "type": "integer" }, "hours": { "type": "integer" } }, "required": ["chat"] } },
+        { "name": "save_draft", "description": "Propose a reply (Markdown) in a chat without sending it: the user sees it in ttuyrmsh, only on this computer, and sends it, changes it or drops it.",
+          "inputSchema": { "type": "object", "properties": { "chat": chat, "text": { "type": "string" } }, "required": ["chat", "text"] } },
         { "name": "download_file", "description": "Download a file attached to a message into the Downloads folder; answers its path, to read it from disk.",
           "inputSchema": { "type": "object", "properties": { "chat": chat, "message_id": { "type": "string" }, "name": { "type": "string", "description": "which file, when the message has several" } }, "required": ["chat", "message_id"] } },
         { "name": "agenda", "description": "Your calendar from now on: meetings with their join links and chat ids.",
@@ -358,7 +403,7 @@ mod tests {
     fn tools_have_schemas_and_names_fold() {
         let t = tools();
         let names: Vec<&str> = t.as_array().unwrap().iter().map(|x| x["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["list_chats", "read_chat", "search_messages", "send_message", "react", "download_file", "agenda", "whoami"]);
+        assert_eq!(names, ["list_chats", "read_chat", "search_messages", "send_message", "react", "summarize_chat", "save_draft", "download_file", "agenda", "whoami"]);
         assert!(t.as_array().unwrap().iter().all(|x| x["inputSchema"]["type"] == "object"));
         assert_eq!(fold("Reunião Ação"), "reuniao acao");
         assert_eq!(wrap(json!([1])), json!({ "result": [1] }));

@@ -22,6 +22,8 @@ pub(super) enum Tool {
     Link,
     CodeBlock,
     More,
+    /// ✦ Claude's rewrites
+    Claude,
     Discard,
     // the action buttons
     Format,
@@ -31,7 +33,7 @@ pub(super) enum Tool {
 }
 
 /// The formatting toolbar, left to right; `None` is a separator.
-const TOOLBAR: [Option<(Tool, &str)>; 15] = [
+const TOOLBAR: [Option<(Tool, &str)>; 16] = [
     Some((Tool::Bold, "B")),
     Some((Tool::Italic, "I")),
     Some((Tool::Underline, "U")),
@@ -47,6 +49,7 @@ const TOOLBAR: [Option<(Tool, &str)>; 15] = [
     Some((Tool::Link, "⛓")),
     Some((Tool::CodeBlock, "{}")),
     Some((Tool::More, "⋯")),
+    Some((Tool::Claude, "✦")),
 ];
 
 const ACTIONS: [Option<(Tool, &str)>; 5] = [Some((Tool::Format, "Aa")), Some((Tool::Emoji, "☺")), Some((Tool::Attach, "📎")), None, Some((Tool::Send, "➤"))];
@@ -81,13 +84,15 @@ pub(super) enum Menu {
     /// a reminder's ⋯ in the Reminders panel, and its times
     Reminder,
     ReminderMove,
+    /// ✦ Claude's rewrites of the draft (Alt+R)
+    Claude,
 }
 
 impl Menu {
     /// The menu a submenu goes back to.
     fn parent(self) -> Option<Menu> {
         match self {
-            Menu::Paragraph | Menu::TableInsert | Menu::TableDelete => Some(Menu::More),
+            Menu::Paragraph | Menu::TableInsert | Menu::TableDelete | Menu::Claude => Some(Menu::More),
             Menu::Forward | Menu::Remind => Some(Menu::Message),
             Menu::ReminderMove => Some(Menu::Reminder),
             _ => None,
@@ -145,6 +150,8 @@ enum Act {
     Rem(super::reminders::RemAct),
     /// the selected reminder's message, in its chat
     RemOpen,
+    /// ✦ the draft rewritten by Claude
+    Rewrite(crate::ai::Rewrite),
 }
 
 /// A menu line: label, key, what it does, usable now, color swatch.
@@ -212,7 +219,14 @@ impl App {
                 sep(),
                 item("Undo", "Ctrl+Z", Act::Undo, c.can_undo()),
                 item("Redo", "Ctrl+Y", Act::Redo, c.can_redo()),
+                sep(),
+                item("✦ Claude: rewrite, tone, translate", "Alt+R", Act::Sub(Menu::Claude), !c.is_empty()),
             ],
+            Menu::Claude => crate::ai::Rewrite::ALL
+                .iter()
+                .zip(["1", "2", "3", "4", "5", "6"])
+                .map(|(r, k)| item(r.label(), k, Act::Rewrite(*r), !c.is_empty()))
+                .collect(),
             Menu::Paragraph => vec![
                 item("Paragraph", "", Act::Para(Kind::Para), true),
                 item("Heading 1", "", Act::Para(Kind::H1), true),
@@ -333,6 +347,7 @@ impl App {
             Tool::Highlight => self.popup = Some(Popup::Menu { kind: Menu::Highlights, sel: 0, x }),
             Tool::Color => self.popup = Some(Popup::Menu { kind: Menu::Colors, sel: 0, x }),
             Tool::More => self.popup = Some(Popup::Menu { kind: Menu::More, sel: 0, x }),
+            Tool::Claude => self.popup = Some(Popup::Menu { kind: Menu::Claude, sel: 0, x }),
             Tool::Attach => self.popup = Some(Popup::Menu { kind: Menu::Attach, sel: 0, x }),
             Tool::Emoji => self.popup = Some(Popup::Emoji { query: String::new(), sel: 0 }),
             Tool::Link => {
@@ -395,6 +410,10 @@ impl App {
             Act::Redo => c.undo_redo(false),
             Act::Color(n) => c.set_color(n),
             Act::Highlight(n) => c.set_highlight(n),
+            Act::Rewrite(r) => {
+                self.popup = None;
+                return self.rewrite(r);
+            }
             Act::ChooseFiles => {
                 self.popup = None;
                 return self.choose_files();
@@ -538,7 +557,11 @@ impl App {
             }
             KeyCode::Esc => self.focus = Focus::List,
             KeyCode::Up if self.compose.is_empty() => self.select_last_message(),
+            // talkback: to Claude, never to the chat
+            KeyCode::Enter if send_key && self.talkback.on => self.send_talkback(),
             KeyCode::Enter if send_key => self.send(),
+            KeyCode::Char('t') if ctrl => self.toggle_talkback(),
+            KeyCode::Char('r') if alt => self.tool(Tool::Claude),
             KeyCode::Enter => self.compose.newline(),
             KeyCode::Char('o') if ctrl => self.open_in_browser(),
             KeyCode::Char('v') if alt => self.attach_clipboard(),
@@ -872,6 +895,8 @@ impl App {
         self.box_hits.clear();
         let input_width = area.width.saturating_sub(2) as usize;
         let title = match &self.reply_to {
+            _ if self.talkback.on && self.talkback.busy.contains(conv_id) => " ✦ → Claude · only you see this · Claude is answering… ".to_string(),
+            _ if self.talkback.on => " ✦ → Claude · only you see this · Enter asks · /summary · /dir <folder> · /new · Ctrl+T back ".to_string(),
             _ if self.editing.is_some() => {
                 let save = if self.formatting { "Alt+Enter" } else { "Enter" };
                 format!(" ✎ editing your message · {save} saves · Esc cancels ")
@@ -889,7 +914,8 @@ impl App {
             },
             None => " message ".into(),
         };
-        let mut block = Block::bordered().title(title).border_style(self.border(focused));
+        let border = if self.talkback.on { Style::new().fg(Color::Rgb(190, 150, 230)).add_modifier(Modifier::BOLD) } else { self.border(focused) };
+        let mut block = Block::bordered().title(title).border_style(border);
         if !self.attachments.is_empty() {
             let names: Vec<String> = self
                 .attachments
