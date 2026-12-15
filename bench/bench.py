@@ -69,15 +69,19 @@ def tree(root):
     return out
 
 
-def cpu_ticks(pids):
-    total = 0
+def ticks_by_pid(pids):
+    out = {}
     for p in pids:
         try:
             f = open(f"/proc/{p}/stat").read().rsplit(")", 1)[1].split()
-            total += int(f[11]) + int(f[12])  # utime + stime
+            out[p] = int(f[11]) + int(f[12])  # utime + stime
         except OSError:
             pass
-    return total
+    return out
+
+
+def cpu_ticks(pids):
+    return sum(ticks_by_pid(pids).values())
 
 
 def memory_kb(pids):
@@ -102,7 +106,7 @@ class Meter:
 
     def start(self):
         self.pids = tree(self.root)
-        self.t0, self.c0 = time.time(), cpu_ticks(self.pids)
+        self.t0, self.c0 = time.time(), ticks_by_pid(self.pids)
         self.peak = (0, 0)
         self.sample()
 
@@ -115,7 +119,10 @@ class Meter:
     def stop(self):
         self.sample()
         wall = time.time() - self.t0
-        cpu = (cpu_ticks(self.pids) - self.c0) / TICK
+        # per process: one that exits meanwhile takes its ticks with it,
+        # and must not count as negative time
+        now = ticks_by_pid(self.pids)
+        cpu = sum(t - self.c0.get(p, 0) for p, t in now.items()) / TICK
         return {
             "cpu_pct": round(100 * cpu / wall, 2),
             "cpu_s": round(cpu, 2),
@@ -462,4 +469,5 @@ def main():
         json.dump(out, open(args.json, "w"), indent=1)
 
 
-main()
+if __name__ == "__main__":
+    main()

@@ -2,3 +2,4 @@
 /crates/ttuyrmsh/tests/preview.got.txt
 /bench/image_preview/target
 /bench/image_preview/Cargo.lock
+__pycache__/
