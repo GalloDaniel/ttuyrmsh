@@ -646,7 +646,38 @@ to be confirmed with `inventory`):
       attachments, replies in a channel thread (`;messageid=`), a new
       chat's first message.
 
-## Experiments
+## GUI parity
+
+The GUI (`crates/ttuyrmsh-gui`) does what the TUI does; the goal set on
+2026-12-15. Logic lives in the core; what only one front-end had moves
+there when the other needs it. Checked items are done in the GUI.
+
+- [x] Chat list from the cache, live sync and push, typing (in and out)
+- [x] Conversation window from the cache, paging both ways
+- [x] Send (echo, retry), mark read on open and while focused
+- [x] Images in messages: Teams' thumbnail through the app's `media://`
+      scheme (the token stays in Rust), lazy; the original opens on a click
+- [x] Files: cards, download and open
+- [x] Thread and call events as quiet lines (wording now in the core);
+      meeting Join
+- [x] Reactions: chips toggle, quick reactions on hover
+- [ ] Reactions: the picker of every emoji
+- [x] Message menu: reply, edit (also ↑ in an empty box), delete, forward,
+      copy text and link, save, pin, remind, mark unread, edit history
+- [ ] Composer: formatting, mentions, attachments (files, pasted images),
+      scheduled send, drafts kept per chat
+- [ ] Chat list: sections (Teams folders), filters, chat menu (read,
+      unread, pin, mute, hide, nickname, tags, note, copy link)
+- [ ] Older history from the service when the cache runs out
+- [ ] Search: local cache and Teams' server search
+- [ ] Activity (mentions, replies, reactions to you)
+- [ ] Calendar: agenda, join, answer
+- [ ] Calls: call log
+- [ ] Saved messages, reminders, scheduled messages
+- [ ] People: new chat or group, profile card, presence, your status
+- [ ] Desktop notifications
+- [ ] AI: summarize, rewrite
+
 
 - **Benchmark against Teams web**, same machine, same chats: start-up
   time to a usable chat list, time to open a chat and to scroll its

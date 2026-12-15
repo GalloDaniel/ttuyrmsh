@@ -27,12 +27,21 @@ def fixtures(now):
         dict(id="19:caio_me@unq.gbl.spaces", title="Caio Lima", preview="Valeu!", ms=now - 3 * DAY, unread=False, muted=False, kind="one"),
     ]
     def msg(i, ms, sender, html, mine=False, **kw):
-        return dict(dict(id=ms, cmid=f"c{i}", sender=sender, mine=mine, ms=ms, html=html, edited=False, deleted=False, reactions=[]), **kw)
+        return dict(dict(id=ms, cmid=f"c{i}", sender=sender, sender_mri=f"8:orgid:{i}", mine=mine, ms=ms, html=html, edited=False,
+                         deleted=False, reactions=[], files=[], event=None, event_url=None), **kw)
+    def react(emoji, n, mine=False):
+        return dict(key=emoji, emoji=emoji, n=n, mine=mine)
+    pic = ('<img class="pic" src="data:image/svg+xml;base64,' + base64.b64encode(
+        b'<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#c7d0f0"/>'
+        b'<circle cx="250" cy="50" r="22" fill="#fff4ce"/><path d="M0 180 L90 90 L160 150 L220 110 L320 180Z" fill="#5b5fc7"/></svg>').decode()
+        + '" width="320" height="180" alt="image">')
     t = now - DAY - 3_600_000
     design = [
         msg(1, t, "Ana Souza", "<p>Pessoal, subi a nova versão da tela de chats.</p>"),
         msg(2, t + 60_000, "Ana Souza", '<p>O link está no <a href="https://example.com">board</a>.</p>'),
-        msg(3, t + 600_000, "Caio Lima", "<p>Olhei agora: a lista ficou bem mais leve 👏</p>", reactions=[["👍", 2]]),
+        msg(3, t + 600_000, "Caio Lima", "<p>Olhei agora: a lista ficou bem mais leve 👏</p>" + pic, reactions=[react("👍", 2, True), react("❤️", 1)]),
+        msg(31, t + 660_000, "Caio Lima", "", files=[dict(name="layout-v2.fig", kind="fig", url="https://example.com/f")]),
+        msg(32, t + 700_000, "", "", event="Caio Lima added Bia Rocha"),
         msg(4, now - 3_000_000, "", "<p>Vou testar no meu notebook à tarde.</p>", mine=True),
         msg(5, now - 2_900_000, "", "<p>Alguém lembra qual era o <b>limite de memória</b> que combinamos?</p>", mine=True, edited=True),
         msg(6, now - 120_000, "Bia Rocha", '<blockquote>Alguém lembra qual era o limite de memória que combinamos?</blockquote><p><span class="mention">Você</span>, 250 MB com tudo ligado.</p>'),
@@ -59,6 +68,8 @@ MOCK = """
       }
       case "draft": return { html: "<p>" + a.text.replace(/[&<>]/g, (c) => "&#" + c.charCodeAt(0) + ";") + "</p>", cmid: "echo" + Date.now() };
       case "send": return new Promise(() => {});  // stays "Sending…" in the picture
+      case "chat_info": return { pinned: [], members: [], meeting: a.conv.startsWith("19:meeting") };
+      case "saved_ids": return [];
       default: return null;
     }
   };
@@ -76,6 +87,9 @@ SCENE = """
   c.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
   await new Promise((r) => setTimeout(r, 200));
   window.__emit("typing", { conv: "19:design@thread.v2", name: "Ana Souza", still: true });
+  const bia = [...document.querySelectorAll(".msg")].filter((r) => r.textContent.includes("espaçamento")).pop();
+  bia.querySelector(".more").click();
+  setContext("reply", bia.msg);
   c.value = "E sobre o tema escuro…";
   c.dispatchEvent(new Event("input"));
   return true;

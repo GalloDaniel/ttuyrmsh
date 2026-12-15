@@ -16,7 +16,9 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{mpsc, Mutex, Notify};
 use ttuyrmsh_core::chatsvc::{self, ChatClient};
-use ttuyrmsh_core::html;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
+use base64::Engine;
+use ttuyrmsh_core::{html, media, share};
 use ttuyrmsh_core::session::Session;
 use ttuyrmsh_core::sync::{ChatSync, Event};
 use ttuyrmsh_core::trouter::{self, Push};
@@ -169,8 +171,17 @@ pub fn draft(text: String) -> Draft {
     Draft { html: crate::sanitize(&html::from_markdown(&text)), cmid: chatsvc::new_client_message_id() }
 }
 
+/// The message a reply quotes.
+#[derive(serde::Deserialize)]
+pub struct Quote {
+    id: String,
+    mri: String,
+    name: String,
+    html: String,
+}
+
 #[tauri::command]
-pub async fn send(h: AppHandle, conv: String, text: String, cmid: String) -> Result<Option<String>, String> {
+pub async fn send(h: AppHandle, conv: String, text: String, cmid: String, reply: Option<Quote>) -> Result<Option<String>, String> {
     let app = h.state::<App>();
     let b = live(&app)?;
     if text.trim().is_empty() {
@@ -178,8 +189,12 @@ pub async fn send(h: AppHandle, conv: String, text: String, cmid: String) -> Res
     }
     let client = b.client(&app).await.map_err(err)?;
     let name = b.session.lock().await.display_name.clone();
+    let body = match &reply {
+        Some(q) => html::reply_html(&q.id, &q.mri, &q.name, &q.html, &text),
+        None => html::from_markdown(&text),
+    };
     let props = serde_json::json!({ "importance": "", "subject": "" });
-    let sent = client.send_with_properties(&conv, &html::from_markdown(&text), &name, &cmid, props).await.map_err(err)?;
+    let sent = client.send_with_properties(&conv, &body, &name, &cmid, props).await.map_err(err)?;
     b.wake.notify_one();
     Ok(sent)
 }
@@ -307,4 +322,216 @@ async fn deliver(h: &AppHandle, app: &App, b: &Backend, events: Vec<Event>) {
         .collect();
     let chats = chat_rows(app).unwrap_or_default();
     let _ = h.emit("synced", Synced { chats, messages });
+}
+
+// ---- what a message's menu does -------------------------------------------
+
+async fn client_of(h: &AppHandle) -> Result<(Arc<Backend>, ChatClient), String> {
+    let app = h.state::<App>();
+    let b = live(&app)?;
+    let c = b.client(&app).await.map_err(err)?;
+    Ok((b, c))
+}
+
+/// Hands a file or link to the system (its viewer, its browser).
+pub(crate) fn open_with_system(target: &str) -> Result<(), String> {
+    std::process::Command::new("xdg-open").arg(target).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn react(h: AppHandle, conv: String, id: String, key: String, add: bool) -> Result<(), String> {
+    let (b, c) = client_of(&h).await?;
+    c.react(&conv, &id, &key, add).await.map_err(err)?;
+    b.wake.notify_one();
+    Ok(())
+}
+
+/// Replaces the text of one of your messages; returns the new body as the
+/// page shows it.
+#[tauri::command]
+pub async fn edit(h: AppHandle, conv: String, id: String, text: String) -> Result<String, String> {
+    let (b, c) = client_of(&h).await?;
+    let name = b.session.lock().await.display_name.clone();
+    let body = html::from_markdown(&text);
+    c.edit(&conv, &id, &body, &name, "").await.map_err(err)?;
+    b.wake.notify_one();
+    Ok(crate::sanitize(&body))
+}
+
+#[tauri::command]
+pub async fn delete(h: AppHandle, conv: String, id: String) -> Result<(), String> {
+    let (b, c) = client_of(&h).await?;
+    c.delete(&conv, &id).await.map_err(err)?;
+    b.wake.notify_one();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn save(h: AppHandle, conv: String, id: String, save: bool) -> Result<(), String> {
+    let (_, c) = client_of(&h).await?;
+    c.set_saved(&conv, &id, save).await.map_err(err)
+}
+
+/// Ids of your saved messages.
+#[tauri::command]
+pub async fn saved_ids(h: AppHandle) -> Result<Vec<String>, String> {
+    let (_, c) = client_of(&h).await?;
+    Ok(c.saved().await.map_err(err)?.into_iter().map(|s| s.message_id).collect())
+}
+
+#[tauri::command]
+pub async fn pin(h: AppHandle, conv: String, id: String, pin: bool) -> Result<(), String> {
+    let (_, c) = client_of(&h).await?;
+    c.set_pinned(&conv, &id, pin).await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn remind(h: AppHandle, conv: String, id: String, at_ms: i64) -> Result<(), String> {
+    let (_, c) = client_of(&h).await?;
+    c.remind(&conv, &id, at_ms).await.map_err(err)
+}
+
+fn cached_message(app: &App, conv: &str, id: u64) -> Result<ttuyrmsh_core::chatsvc::Message, String> {
+    app.cache
+        .messages_before(conv, Some(id + 1), 1)
+        .map_err(err)?
+        .into_iter()
+        .find(|m| m.sort_key().0 == id)
+        .ok_or_else(|| "not in the cache".to_string())
+}
+
+/// Unread from this message on (Teams' "Mark as unread").
+#[tauri::command]
+pub async fn mark_unread(h: AppHandle, conv: String, id: u64) -> Result<(), String> {
+    let (b, c) = client_of(&h).await?;
+    let app = h.state::<App>();
+    let m = cached_message(&app, &conv, id)?;
+    c.mark_unread(&conv, &m).await.map_err(err)?;
+    if let Ok(mut r) = app.read_here.lock() {
+        r.remove(&conv);
+    }
+    b.wake.notify_one();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn forward(h: AppHandle, conv: String, id: String, targets: Vec<String>) -> Result<(), String> {
+    let (b, c) = client_of(&h).await?;
+    c.forward_many(&conv, &[id], &targets).await.map_err(err)?;
+    b.wake.notify_one();
+    Ok(())
+}
+
+/// Earlier versions of a message, oldest first (edits, the deleted text).
+#[tauri::command]
+pub fn versions(h: AppHandle, conv: String, id: u64) -> Result<Vec<MessageRow>, String> {
+    let app = h.state::<App>();
+    let all = app.cache.versions(&conv, id).map_err(err)?;
+    Ok(all
+        .iter()
+        .filter_map(|m| {
+            // a deleted message's earlier versions still show their text
+            let mut m = m.clone();
+            if m.is_deleted() {
+                m.properties["deletetime"] = serde_json::Value::Null;
+            }
+            row(&app, &m)
+        })
+        .collect())
+}
+
+/// A meeting chat's meeting, in the browser.
+#[tauri::command]
+pub async fn join(h: AppHandle, conv: String) -> Result<(), String> {
+    let (_, c) = client_of(&h).await?;
+    let url = c.meeting_join_url(&conv).await.map_err(err)?.ok_or("this chat has no meeting")?;
+    open_with_system(&url)
+}
+
+#[derive(Serialize)]
+pub struct ChatInfo {
+    pinned: Vec<String>,
+    /// (MRI, name)
+    members: Vec<(String, String)>,
+    meeting: bool,
+}
+
+#[tauri::command]
+pub async fn chat_info(h: AppHandle, conv: String) -> Result<ChatInfo, String> {
+    let (b, c) = client_of(&h).await?;
+    let info = c.thread_info(&conv).await.map_err(err)?;
+    let app = h.state::<App>();
+    let missing: Vec<String> = info.members.iter().filter(|m| app.names.read().is_ok_and(|n| n.get(m).is_none())).cloned().collect();
+    if !missing.is_empty() {
+        let mut names = app.names.read().map(|n| n.clone()).unwrap_or_default();
+        let s = b.session.lock().await.clone();
+        if names.resolve(&b.http, &s, missing).await.is_ok() {
+            if let Ok(mut n) = app.names.write() {
+                *n = names;
+            }
+        }
+    }
+    let names = app.names.read().map_err(|_| "names".to_string())?;
+    Ok(ChatInfo {
+        pinned: info.pinned,
+        members: info.members.iter().map(|m| (m.clone(), names.get(m).unwrap_or("").to_string())).collect(),
+        meeting: info.meeting.is_some_and(|m| m.join_url.is_some()),
+    })
+}
+
+/// The original of an image (`data-full`, base64url), in the system's viewer.
+#[tauri::command]
+pub async fn open_image(h: AppHandle, full: String) -> Result<(), String> {
+    let url = String::from_utf8(B64.decode(full).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let app = h.state::<App>();
+    let b = live(&app)?;
+    let s = fresh_session(&b).await?;
+    let path = media::fetch_image(&b.http, &s, &url).await.map_err(err)?;
+    open_with_system(&path.to_string_lossy())
+}
+
+/// A shared file: downloaded to the downloads folder, then opened.
+#[tauri::command]
+pub async fn open_file(h: AppHandle, url: String, name: String) -> Result<String, String> {
+    let app = h.state::<App>();
+    let b = live(&app)?;
+    let token = b.session.lock().await.token_for(&b.http, share::GRAPH_RESOURCE).await.map_err(err)?;
+    let dir = share::downloads_dir().map_err(err)?;
+    let path = share::download(&b.http, &token, &url, &name, &dir).await.map_err(err)?;
+    open_with_system(&path.to_string_lossy())?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+async fn fresh_session(b: &Backend) -> Result<Session, String> {
+    let mut s = b.session.lock().await;
+    s.ensure_fresh(&b.http).await.map_err(err)?;
+    Ok(s.clone())
+}
+
+/// Serves `media://localhost/<base64url>`: an image of a message, fetched
+/// once (with the token only for Teams' own media) and kept in the private
+/// image folder. The page asks only for images on screen.
+pub async fn media_response(h: &AppHandle, path: &str) -> tauri::http::Response<Vec<u8>> {
+    let fail = |code: u16| tauri::http::Response::builder().status(code).body(Vec::new()).unwrap();
+    let Some(url) = B64.decode(path.trim_start_matches('/')).ok().and_then(|v| String::from_utf8(v).ok()) else {
+        return fail(400);
+    };
+    let app = h.state::<App>();
+    let Ok(b) = live(&app) else { return fail(503) };
+    let Ok(s) = fresh_session(&b).await else { return fail(503) };
+    let Ok(file) = media::fetch_image(&b.http, &s, &url).await else { return fail(502) };
+    let Ok(bytes) = std::fs::read(&file) else { return fail(500) };
+    let ty = match file.extension().and_then(|e| e.to_str()).unwrap_or("") {
+        "png" => "image/png",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "svg" => "image/svg+xml",
+        _ => "image/jpeg",
+    };
+    tauri::http::Response::builder()
+        .header("Content-Type", ty)
+        .header("Cache-Control", "max-age=86400")
+        .body(bytes)
+        .unwrap()
 }

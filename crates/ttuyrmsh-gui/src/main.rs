@@ -20,7 +20,9 @@ use tauri::{WebviewUrl, WebviewWindowBuilder};
 use ttuyrmsh_core::cache::Cache;
 use ttuyrmsh_core::chatsvc::{ConversationKind, Message};
 use ttuyrmsh_core::profiles::Names;
-use ttuyrmsh_core::{html, reactions, session::Session};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
+use base64::Engine;
+use ttuyrmsh_core::{html, media, reactions, session::Session};
 
 /// Chats in the list: as many as the TUI keeps in its own.
 const CHATS: u32 = 300;
@@ -59,14 +61,35 @@ pub(crate) struct MessageRow {
     /// the sender's own id for it: how a sent message finds its echo
     cmid: Option<String>,
     sender: String,
+    sender_mri: String,
     mine: bool,
     ms: u64,
     /// sanitized
     html: String,
     edited: bool,
     deleted: bool,
-    /// (emoji, count)
-    reactions: Vec<(String, usize)>,
+    reactions: Vec<ReactionRow>,
+    files: Vec<FileRow>,
+    /// a thread or call event: the line to show instead of a bubble
+    event: Option<String>,
+    /// its link (a recording)
+    event_url: Option<String>,
+}
+
+#[derive(Serialize, Clone)]
+pub(crate) struct ReactionRow {
+    key: String,
+    emoji: String,
+    n: usize,
+    /// yours among them
+    mine: bool,
+}
+
+#[derive(Serialize, Clone)]
+pub(crate) struct FileRow {
+    name: String,
+    kind: String,
+    url: Option<String>,
 }
 
 /// Prints when `what` happened, in seconds since the process started (for
@@ -147,34 +170,50 @@ fn messages(
     Ok(raw.iter().filter_map(|m| row(&app, m)).collect())
 }
 
-fn row(app: &App, m: &Message) -> Option<MessageRow> {
+pub(crate) fn row(app: &App, m: &Message) -> Option<MessageRow> {
     let deleted = m.is_deleted();
-    if !deleted && !m.is_chat() {
+    let activity = if deleted { None } else { m.activity() };
+    if !deleted && activity.is_none() && !m.is_chat() {
         return None;
     }
+    let names = app.names.read().ok()?;
+    let (event, event_url) = match &activity {
+        Some(a) => {
+            let (text, url) = a.describe(&app.me, &names);
+            if text.is_empty() {
+                return None;
+            }
+            (Some(text), url)
+        }
+        None => (None, None),
+    };
     let mri = m.sender_mri().unwrap_or("");
-    let sender = app
-        .names
-        .read()
-        .ok()
-        .and_then(|n| n.get(mri).map(str::to_string))
-        .or_else(|| m.imdisplayname.clone())
-        .unwrap_or_default();
+    let sender = names.get(mri).map(str::to_string).or_else(|| m.imdisplayname.clone()).unwrap_or_default();
+    let body = m.card_html().or_else(|| m.content.clone()).unwrap_or_default();
     Some(MessageRow {
         id: m.sort_key().0,
         cmid: m.clientmessageid.clone(),
         sender,
+        sender_mri: mri.to_string(),
         mine: mri == app.me,
         ms: m.sort_key().0,
-        html: if deleted { String::new() } else { sanitize(m.content.as_deref().unwrap_or("")) },
+        html: if deleted || event.is_some() { String::new() } else { sanitize(&body) },
         edited: m.is_edited(),
         deleted,
         reactions: m
             .reactions()
             .into_iter()
             .filter(|r| !r.users.is_empty())
-            .map(|r| (reactions::emoji_for(&r.key), r.users.len()))
+            .map(|r| ReactionRow {
+                emoji: reactions::emoji_for(&r.key),
+                n: r.users.len(),
+                mine: r.users.iter().any(|u| *u == app.me),
+                key: r.key,
+            })
             .collect(),
+        files: if deleted { Vec::new() } else { m.files().into_iter().map(|f| FileRow { name: f.name, kind: f.kind, url: f.url }).collect() },
+        event,
+        event_url,
     })
 }
 
@@ -182,36 +221,62 @@ fn row(app: &App, m: &Message) -> Option<MessageRow> {
 /// text; other images (they need the Teams token) a placeholder; mentions
 /// get a class. Everything else passes ammonia's whitelist.
 pub(crate) fn sanitize(src: &str) -> String {
-    let pre = images_to_text(src).replace(
+    let pre = images(src).replace(
         r#"itemtype="http://schema.skype.com/Mention""#,
         r#"class="mention""#,
     );
     let tags: HashSet<&str> = [
         "a", "b", "strong", "i", "em", "u", "s", "strike", "del", "p", "br", "div", "span", "ul", "ol", "li",
-        "blockquote", "pre", "code", "h1", "h2", "h3", "table", "thead", "tbody", "tr", "td", "th", "hr",
+        "blockquote", "pre", "code", "h1", "h2", "h3", "table", "thead", "tbody", "tr", "td", "th", "hr", "img",
     ]
     .into_iter()
     .collect();
     ammonia::Builder::default()
         .tags(tags)
-        .allowed_classes([("span", ["mention", "imgph"].into_iter().collect())].into_iter().collect())
-        .url_schemes(["http", "https", "mailto"].into_iter().collect())
+        .add_tag_attributes("img", ["src", "width", "height", "alt", "loading", "data-full"])
+        .allowed_classes(
+            [("span", ["mention", "imgph"].into_iter().collect()), ("img", ["pic"].into_iter().collect())]
+                .into_iter()
+                .collect(),
+        )
+        .url_schemes(["http", "https", "mailto", "media"].into_iter().collect())
         .link_rel(Some("noopener noreferrer"))
         .clean(&pre)
         .to_string()
 }
 
-fn images_to_text(src: &str) -> String {
+/// `media://localhost/<base64url>`: the app's own scheme for images, served
+/// by `media` below.
+pub(crate) fn media_url(url: &str) -> String {
+    format!("media://localhost/{}", B64.encode(url))
+}
+
+/// Emoji images become their text. Teams' images point at their thumbnail
+/// through the app's scheme (fetched with the token, only once on screen);
+/// the original opens on a click. Web images go the same way, without the
+/// token; anything else becomes a placeholder.
+fn images(src: &str) -> String {
     let mut out = String::with_capacity(src.len());
     let mut rest = src;
     while let Some(i) = rest.find("<img") {
         out.push_str(&rest[..i]);
         let tag_end = rest[i..].find('>').map_or(rest.len(), |e| i + e + 1);
         let tag = &rest[i..tag_end];
+        let url = attr(tag, "src").map(|u| u.replace("&amp;", "&"));
         if tag.contains("schema.skype.com/Emoji") {
             if let Some(alt) = attr(tag, "alt") {
                 out.push_str(alt); // still HTML-escaped as in the source; ammonia re-checks it
             }
+        } else if let Some(url) = url.filter(|u| u.starts_with("https://")) {
+            let shown = if media::is_teams_media(&url) { media::thumbnail_url(&url).unwrap_or_else(|| url.clone()) } else { url.clone() };
+            let dim = |k| attr(tag, k).and_then(|v| v.parse::<u32>().ok()).map(|v| format!(r#" {k}="{v}""#)).unwrap_or_default();
+            out.push_str(&format!(
+                r#"<img class="pic" loading="lazy" src="{}" data-full="{}"{}{} alt="image">"#,
+                media_url(&shown),
+                B64.encode(&url),
+                dim("width"),
+                dim("height"),
+            ));
         } else {
             out.push_str(r#"<span class="imgph">Image</span>"#);
         }
@@ -241,7 +306,7 @@ fn open_url(url: String) -> Result<(), String> {
     if !(url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:")) {
         return Err("refused".into());
     }
-    std::process::Command::new("xdg-open").arg(&url).spawn().map(|_| ()).map_err(|e| e.to_string())
+    live::open_with_system(&url)
 }
 
 /// WebKit settings measured to save memory (bench/gui.py, 2026-12-15),
@@ -303,7 +368,28 @@ fn main() {
             live::draft,
             live::send,
             live::typing,
+            live::react,
+            live::edit,
+            live::delete,
+            live::save,
+            live::saved_ids,
+            live::pin,
+            live::remind,
+            live::mark_unread,
+            live::forward,
+            live::versions,
+            live::join,
+            live::chat_info,
+            live::open_image,
+            live::open_file,
         ])
+        .register_asynchronous_uri_scheme_protocol("media", |ctx, req, responder| {
+            let h = ctx.app_handle().clone();
+            let path = req.uri().path().to_string();
+            tauri::async_runtime::spawn(async move {
+                responder.respond(live::media_response(&h, &path).await);
+            });
+        })
         .setup(move |a| {
             let url = if open.is_empty() {
                 "index.html".to_string()
@@ -324,4 +410,33 @@ fn main() {
         })
         .run(tauri::generate_context!())
         .expect("ttuyrmsh-gui");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn teams_images_go_through_the_app_scheme() {
+        let html = sanitize(
+            r#"<p>olha<img src="https://x.asyncgw.teams.microsoft.com/v1/objects/0-a/views/imgo" itemtype="http://schema.skype.com/AMSImage" width="608" height="92" alt="imagem"></p>"#,
+        );
+        let thumb = media_url("https://x.asyncgw.teams.microsoft.com/v1/objects/0-a/views/imgpsh_thumbnail_sx");
+        assert!(html.contains(&format!(r#"src="{thumb}""#)), "{html}");
+        assert!(html.contains(r#"width="608""#) && html.contains(r#"class="pic""#), "{html}");
+    }
+
+    #[test]
+    fn scripts_and_handlers_do_not_survive() {
+        let html = sanitize(r#"<p onclick="x()">a<script>alert(1)</script><img src="javascript:alert(1)"><a href="javascript:x">l</a></p>"#);
+        assert!(!html.contains("script") && !html.contains("onclick") && !html.contains("javascript"), "{html}");
+    }
+
+    #[test]
+    fn emoji_become_text_and_mentions_a_class() {
+        let html = sanitize(
+            r#"<span itemscope="" itemtype="http://schema.skype.com/Mention" itemid="0">Ana</span> <img itemtype="http://schema.skype.com/Emoji" alt="😀" src="https://x/e.png">"#,
+        );
+        assert_eq!(html, r#"<span class="mention">Ana</span> 😀"#);
+    }
 }

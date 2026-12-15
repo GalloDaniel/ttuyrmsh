@@ -38,6 +38,7 @@
     <h2 id="conv-title"></h2>
     <nav class="tabs"><a class="tab on">Chat</a><a class="tab">Shared</a></nav>
     <div class="spacer"></div>
+    <button class="btn primary join" id="join" hidden title="Join the meeting in the browser"><svg class="ico"><use href="icons.svg#video-camera"/></svg>Join</button>
     <button class="icon-btn" title="Video call"><svg class="ico"><use href="icons.svg#video-camera"/></svg></button>
     <button class="icon-btn" title="Audio call"><svg class="ico"><use href="icons.svg#phone"/></svg></button>
     <button class="icon-btn" title="People"><svg class="ico"><use href="icons.svg#users-three"/></svg></button>
@@ -46,6 +47,7 @@
   <div class="messages" id="messages"><div id="msgs"></div></div>
   <div class="typing" id="typing" aria-live="polite"></div>
   <div class="composer">
+    <div class="context" id="context" hidden><span id="context-text"></span><button class="icon-btn" id="context-x" title="Cancel (Esc)">×</button></div>
     <div class="box">
       <textarea id="compose" rows="1" placeholder="Offline: showing the cache" disabled></textarea>
       <div class="tools">
