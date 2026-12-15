@@ -816,6 +816,17 @@ function laterItems() {
 }
 
 $("row-saved").addEventListener("click", () => showPanel("saved"));
+// "Quick views", as Teams: Saved and Reminders, folded or not
+const quickShut = () => {
+  const shut = localStorage.getItem("quickShut") === "1";
+  $("quick-head").classList.toggle("shut", shut);
+  for (const id of ["row-saved", "row-reminders"]) $(id).hidden = shut;
+};
+$("quick-head").addEventListener("click", () => {
+  localStorage.setItem("quickShut", localStorage.getItem("quickShut") === "1" ? "0" : "1");
+  quickShut();
+});
+quickShut();
 $("row-reminders").addEventListener("click", () => showPanel("reminders"));
 $("app-chat").addEventListener("click", closePanel);
 
@@ -1578,7 +1589,7 @@ function drawMessage(m, first) {
 // what shows over a bubble on hover: quick reactions and the ⋯ menu
 function actions(m) {
   const bar = el("div", "actions");
-  for (const [key, emoji] of QUICK) {
+  for (const [key, emoji] of QUICK.slice(0, 4)) {
     const btn = el("button", "qr", emoji);
     btn.title = key;
     btn.addEventListener("click", () => toggleReaction(m, key));
@@ -1589,6 +1600,12 @@ function actions(m) {
   all.appendChild(icon("smiley"));
   all.addEventListener("click", (e) => emojiPicker(e.currentTarget, (key) => toggleReaction(m, key)));
   bar.appendChild(all);
+  bar.appendChild(el("span", "sep"));
+  const quote = el("button", "qr");
+  quote.title = t("Reply with quote");
+  quote.appendChild(icon("quotes"));
+  quote.addEventListener("click", () => setContext("reply", m));
+  bar.appendChild(quote);
   const more = el("button", "qr more");
   more.title = t("More options");
   more.appendChild(icon("dots-three"));

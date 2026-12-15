@@ -14,6 +14,7 @@ const PREF = {
 
 function applyLook() {
   document.body.classList.toggle("compact", PREF.get("density", "comfy") === "compact");
+  document.body.classList.toggle("previews", PREF.get("previews", "0") === "1");
   document.documentElement.style.zoom = PREF.get("zoom", "1");
 }
 
@@ -162,6 +163,11 @@ const SECTION_BODY = {
       choices("lang", Object.entries(LANGS).map(([k, n]) => [k, n]), LANG, (v) => {
         PREF.set("lang", v);
         location.reload();
+      })),
+    group(t("Chat list"), null,
+      toggle(t("Show message previews"), t("The last message under each chat's name"), PREF.get("previews", "0") === "1", (on) => {
+        PREF.set("previews", on ? "1" : "0");
+        applyLook();
       })),
     group(t("Calendar"), null,
       toggle(t("Show the calendar on the right"), t("Your agenda from Outlook, next to the chat"), agenda.open, (on) => setAgenda(on))),

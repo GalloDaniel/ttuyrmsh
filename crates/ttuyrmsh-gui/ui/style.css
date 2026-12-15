@@ -3,9 +3,9 @@
 :root {
   --brand: #5b5fc7;
   --brand-bg: #e8ebfa;
-  --bg: #f5f5f5;
+  --bg: #ffffff;
   --rail: #ebebeb;
-  --pane: #fafafa;
+  --pane: #f5f5f5;
   --card: #ffffff;
   --fg: #242424;
   --fg2: #616161;
@@ -26,6 +26,9 @@
   --toast-bg: #333333;
   --toast-fg: #ffffff;
   --mine: #e8ebfa;
+  --bubble: #f5f5f5;
+  --quote-bg: #fafafa;
+  --list-hover: #fafafa;
   --shadow: 1;
   color-scheme: light;
   font-family: "Segoe UI", system-ui, sans-serif; /* a missing font costs WebKit ~0.3 s of fontconfig fallback at the first layout: keep the list short */
@@ -59,6 +62,9 @@
   --toast-bg: #e0e0e0;
   --toast-fg: #1f1f1f;
   --mine: #2f2f4a;
+  --bubble: #292929;
+  --quote-bg: #333333;
+  --list-hover: #242424;
   --shadow: 3;
   color-scheme: dark;
 }
@@ -89,8 +95,9 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 .search .ico { width: 16px; height: 16px; }
 
 .rail { grid-area: rail; display: flex; flex-direction: column; align-items: center; padding-top: 4px; }
+.app span { display: none; }
 .app {
-  position: relative; width: 68px; height: 56px; display: flex; flex-direction: column;
+  position: relative; width: 68px; height: 48px; display: flex; flex-direction: column;
   align-items: center; justify-content: center; gap: 2px; font-size: 10px; color: var(--fg2);
 }
 .app:hover { color: var(--brand); }
@@ -117,15 +124,23 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 
 #chats { list-style: none; margin: 0; padding: 0 8px 8px; overflow-y: auto; flex: 1; }
 .chat {
-  display: grid; grid-template-columns: 32px 1fr auto; grid-template-rows: auto auto;
-  column-gap: 10px; align-items: center; padding: 8px 10px; border-radius: 4px; cursor: pointer;
-  content-visibility: auto; contain-intrinsic-size: auto 52px;
+  display: grid; grid-template-columns: 20px 1fr auto; column-gap: 10px; align-items: center;
+  height: 32px; padding: 0 12px 0 16px; border-radius: 4px; cursor: pointer; color: var(--fg2);
+  content-visibility: auto; contain-intrinsic-size: auto 32px;
 }
-.chat:hover { background: var(--hover); }
-.chat.on { background: var(--card); box-shadow: 0 1px 2px rgba(0,0,0,calc(.12 * var(--shadow))); }
-.chat .avatar { grid-row: 1 / 3; }
+.chat .avatar { width: 20px; height: 20px; font-size: 8px; }
+.chat .avatar .ico { width: 12px; height: 12px; }
+.chat .badge { width: 8px; height: 8px; right: -2px; bottom: -2px; }
+.chat .prev { display: none; }
+.chat:hover { background: var(--list-hover); }
+.chat.on { background: var(--card); color: var(--fg); }
+/* with message previews (Settings): two lines and a bigger avatar */
+body.previews .chat { grid-template-columns: 32px 1fr auto; grid-template-rows: auto auto; height: auto; padding: 8px 12px 8px 16px; contain-intrinsic-size: auto 52px; }
+body.previews .chat .avatar { width: 32px; height: 32px; font-size: 12px; grid-row: 1 / 3; }
+body.previews .chat .badge { width: 12px; height: 12px; }
+body.previews .chat .prev { display: block; }
 .chat .name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.chat .when { font-size: 12px; color: var(--fg3); }
+.chat .when { font-size: 12px; color: var(--fg2); }
 .chat .prev {
   grid-column: 2 / 4; font-size: 12px; color: var(--fg2);
   overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
@@ -155,11 +170,7 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 .messages { flex: 1; overflow-y: auto; padding: 16px 0 8px; overflow-anchor: none; }
 #msgs > .item { display: block; }
 #msgs { max-width: 1100px; margin: 0 auto; padding: 0 24px; }
-.day {
-  display: flex; align-items: center; gap: 12px; margin: 18px 0 8px;
-  font-size: 12px; color: var(--fg2);
-}
-.day::before, .day::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.day { margin: 20px 0 8px; text-align: center; font-size: 12px; color: var(--fg2); }
 .msg { display: flex; gap: 8px; margin-top: 2px; }
 .msg.first { margin-top: 14px; }
 .msg .avatar { visibility: hidden; margin-top: 2px; }
@@ -167,12 +178,13 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 .msg.mine { justify-content: flex-end; }
 .msg.mine .avatar { display: none; }
 .bubble {
-  max-width: 100%; padding: 8px 14px 10px; border-radius: 6px;
-  background: var(--card); box-shadow: 0 1px 2px rgba(0,0,0,calc(.08 * var(--shadow))); overflow-wrap: anywhere;
+  max-width: 100%; padding: 6px 15px 8px; border-radius: 0 6px 6px 6px;
+  background: var(--bubble); overflow-wrap: anywhere;
 }
-.msg.mine .bubble { background: var(--brand-bg); }
+.msg.mine .bubble { background: var(--mine); border-radius: 6px 0 6px 6px; }
+.msg:not(.first) .bubble { border-radius: 6px; }
 .meta { display: flex; gap: 8px; align-items: baseline; font-size: 12px; color: var(--fg2); margin-bottom: 2px; }
-.meta .who { font-weight: 600; color: var(--fg); }
+.meta .who { font-weight: 400; color: var(--fg2); }
 .msg:not(.first) .meta .who { display: none; }
 .msg .col { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; max-width: min(80%, 760px); }
 .msg.mine .col { align-items: flex-end; }
@@ -185,14 +197,16 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 .body p + p { margin-top: 6px; }
 .body a { color: var(--brand); }
 .body blockquote {
-  margin: 2px 0 6px; padding: 6px 10px; border-left: 3px solid var(--fg3);
-  background: rgba(0,0,0,calc(.04 * var(--shadow))); border-radius: 2px; color: var(--fg2);
+  margin: 6px 0 8px; padding: 6px 12px 8px; border: 1px solid var(--line); border-left: 3px solid var(--fg3);
+  background: var(--quote-bg); border-radius: 4px; color: var(--fg);
 }
+/* a reply's quote: the name and time small and grey, as Teams' */
+.body blockquote.quote > b:first-child, .body blockquote.quote > strong:first-child { display: inline-block; margin-bottom: 2px; font-size: 12px; font-weight: 400; color: var(--fg2); }
 .body pre, .body code { font-family: monospace; font-size: 13px; }
 .body pre { background: var(--code-bg); padding: 8px; border-radius: 4px; overflow-x: auto; white-space: pre-wrap; }
 .body table { border-collapse: collapse; margin: 4px 0; }
 .body td, .body th { border: 1px solid var(--line); padding: 4px 8px; }
-.body .mention { color: var(--brand); font-weight: 600; }
+.body .mention { color: var(--brand); }
 .body .imgph {
   display: inline-block; padding: 18px 28px; margin: 4px 0; border-radius: 4px;
   background: var(--chip-bg); color: var(--fg2); font-size: 12px;
@@ -213,19 +227,19 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 .composer { padding: 2px 24px 20px; }
 .composer .box {
   max-width: 1052px; margin: 0 auto; display: flex; flex-direction: column; gap: 4px;
-  background: var(--card); border-radius: 6px; padding: 6px 8px 6px 14px;
-  box-shadow: 0 1px 2px rgba(0,0,0,calc(.1 * var(--shadow)));
+  background: var(--card); border-radius: 4px; padding: 6px 8px 6px 14px;
+  border: 1px solid var(--line); box-shadow: inset 0 -1px 0 var(--line);
 }
 .composer textarea {
   flex: 1; border: 0; outline: 0; font: inherit; line-height: 20px; background: none; resize: none;
   padding: 6px 0; max-height: 188px; overflow-y: auto; color: var(--fg);
 }
-.composer .box:focus-within { box-shadow: 0 1px 2px rgba(0,0,0,calc(.1 * var(--shadow))), inset 0 -2px 0 var(--brand); }
+.composer .box:focus-within { box-shadow: inset 0 -2px 0 var(--brand); }
 .composer .tools { display: flex; gap: 2px; }
 .composer .send { color: var(--brand); }
 
 /* ---- message extras ---- */
-.event { text-align: center; margin: 12px 0; font-size: 12px; font-style: italic; color: var(--fg2); }
+.event { margin: 12px 0; padding-left: 40px; font-size: 12px; color: var(--fg2); }
 .event a { color: var(--brand); }
 .bubble { position: relative; }
 .body img.pic {
@@ -242,13 +256,14 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 button.react { cursor: pointer; }
 .react.mine { border-color: var(--brand); background: var(--brand-bg); }
 .actions {
-  display: none; position: absolute; top: -18px; right: 8px; padding: 2px; gap: 0;
-  background: var(--card); border-radius: 6px; box-shadow: 0 2px 6px rgba(0,0,0,calc(.18 * var(--shadow))); z-index: 2;
+  display: none; position: absolute; top: -20px; right: 8px; padding: 2px 4px; gap: 0; align-items: center;
+  background: var(--card); border-radius: 4px; box-shadow: 0 2px 6px rgba(0,0,0,calc(.18 * var(--shadow))); z-index: 2;
 }
 .msg:hover .actions { display: flex; }
 .qr { width: 30px; height: 28px; border-radius: 4px; font-size: 15px; display: inline-flex; align-items: center; justify-content: center; }
 .qr:hover { background: var(--hover); }
 .qr .ico { width: 18px; height: 18px; }
+.actions .sep { width: 1px; height: 20px; background: var(--line); margin: 0 4px; }
 
 .menu {
   position: fixed; z-index: 20; min-width: 200px; padding: 4px 0; background: var(--card);
@@ -286,7 +301,7 @@ button.react { cursor: pointer; }
 .offscreen { position: fixed; left: -9999px; top: 0; }
 .context {
   max-width: 1052px; margin: 0 auto 4px; display: flex; align-items: center; gap: 8px;
-  padding: 4px 4px 4px 12px; border-left: 3px solid var(--brand); background: var(--card);
+  padding: 4px 4px 4px 12px; border-left: 3px solid var(--brand); background: var(--bubble);
   border-radius: 4px; font-size: 12px; color: var(--fg2);
 }
 .context span { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -332,7 +347,7 @@ button.react { cursor: pointer; }
 .chips button:hover { border-color: var(--brand); color: var(--brand); }
 .chips button.on { background: var(--brand-bg); border-color: var(--brand); color: var(--brand); font-weight: 600; }
 .sec {
-  display: flex; align-items: center; gap: 6px; padding: 10px 14px 4px; font-size: 12px; font-weight: 600; color: var(--fg2);
+  display: flex; align-items: center; gap: 6px; padding: 12px 14px 4px; font-size: 14px; color: var(--fg2);
   cursor: pointer; user-select: none;
 }
 .sec .ico { width: 12px; height: 12px; transition: transform .1s; }
@@ -361,11 +376,12 @@ button.react { cursor: pointer; }
   display: flex; align-items: center; gap: 10px; margin: 12px 0; color: var(--red); font-size: 12px; font-weight: 600;
 }
 .newline::before, .newline::after { content: ""; flex: 1; height: 1px; background: var(--red); }
+.seen span { display: none; }
 .seen {
-  max-width: 1100px; margin: 2px auto 0; padding: 0 24px; display: flex; justify-content: flex-end; align-items: center;
+  max-width: 1100px; margin: -18px auto 0; padding: 0 24px; display: flex; justify-content: flex-end; align-items: center;
   gap: 4px; font-size: 11px; color: var(--fg3);
 }
-.seen .ico { width: 13px; height: 13px; }
+.seen .ico { width: 14px; height: 14px; color: var(--brand); position: relative; right: -18px; }
 blockquote.quote[data-mid] { cursor: pointer; }
 blockquote.quote[data-mid]:hover { border-left-color: var(--brand); }
 @keyframes flash { from { background: var(--brand-bg); } to { background: transparent; } }
@@ -406,10 +422,12 @@ blockquote.quote[data-mid]:hover { border-left-color: var(--brand); }
 /* ---- panels ---- */
 .pinned-rows { list-style: none; margin: 0; padding: 0 8px 4px; }
 .prow {
-  display: flex; align-items: center; gap: 10px; padding: 6px 12px; border-radius: 6px; cursor: pointer; font-size: 14px;
+  display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 12px 0 16px; border-radius: 4px; cursor: pointer; font-size: 14px; color: var(--fg2);
 }
-.prow:hover { background: var(--hover); }
-.prow.on { background: var(--card); box-shadow: 0 1px 2px rgba(0,0,0,calc(.12 * var(--shadow))); }
+.prow:hover { background: var(--list-hover); }
+.prow.on { background: var(--card); color: var(--fg); }
+.quick-head { list-style: none; }
+.pinned-rows { border-bottom: 1px solid var(--line); margin: 0 16px 4px !important; padding: 0 0 8px !important; }
 .prow .ico { width: 18px; height: 18px; color: var(--fg2); }
 .prow .n { margin-left: auto; font-size: 12px; color: var(--fg2); font-weight: 600; }
 .hit-body { grid-column: 2; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
