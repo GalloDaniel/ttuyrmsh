@@ -93,6 +93,11 @@ with made-up chats (Ana, Bia, Caio) instead: no window, no real data.
 | live: CPU while messages arrive    | 0.2%     | 4.3%                       | 19.8%        |
 | live: memory (PSS)                 | 43 MB    | 245 MB                     | 1027 MB      |
 
+Later the same day, with the GUI doing what the TUI does (sections,
+search, panels, people, notifications, Claude): 224 MB at rest (0.07%
+CPU), start-up 1.0 s (median 1.1), 243 MB after 30 pages up a chat,
+sends confirmed after 0.36–0.56 s. The features cost about 10 MB at rest.
+
 Where the 213 MB go: WebKit's web process ~115 MB (its own code ~55 MB,
 Mesa's LLVM 21 MB, heap and JS ~35 MB), the app's process ~75 MB (GTK,
 WebKit's UI side, Mesa's LLVM again), the network process 16 MB. WebKit
