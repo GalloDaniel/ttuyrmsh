@@ -48,6 +48,12 @@ screen lives in memory.
 
 ## Open questions
 
+- **Scheduled send (step 12), not mapped yet.** In Teams web, with text in
+  Notes' box, a right-click on Send opened no menu, and the box has no
+  "schedule" button. Next: the send button's long press or its ⌄ beside
+  it, still in Notes, reading the request before anything is sent. Needs:
+  another session (or the user pointing at where Teams offers it).
+
 - **Answering an invitation and joining a meeting (the user).** The
   agenda's `a`/`t`/`d` (and `A`/`T`/`D` with a message) call Graph's
   documented `accept`/`tentativelyAccept`/`decline` with `sendResponse`,
