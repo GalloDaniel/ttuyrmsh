@@ -20,6 +20,8 @@ let LANG = localStorage.getItem("lang") || (navigator.language || "en").slice(0,
 if (!(LANG in LANGS)) LANG = "en";
 const LOCALE = LOCALES[LANG];
 document.documentElement.lang = LOCALE;
+// "9:05 AM" in English, "09:05" in Portuguese and Spanish, as Teams
+const HOUR = LANG === "en" ? "numeric" : "2-digit";
 
 const DICT = {}; // filled by i18n-*.js: DICT.pt = { "Saved": "Salvos", … }
 

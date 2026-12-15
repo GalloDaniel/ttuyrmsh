@@ -76,7 +76,7 @@ const sameDay = (a, b) => a.toDateString() === b.toDateString();
 function listTime(ms) {
   if (!ms) return "";
   const d = new Date(ms), now = new Date();
-  if (sameDay(d, now)) return d.toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit" });
+  if (sameDay(d, now)) return d.toLocaleTimeString(LOCALE, { hour: HOUR, minute: "2-digit" });
   if (now - d < 6 * 864e5) return d.toLocaleDateString(LOCALE, { weekday: "short" });
   return d.toLocaleDateString(LOCALE, { day: "2-digit", month: "2-digit" });
 }
@@ -131,7 +131,9 @@ function chatRow(c) {
   const more = el("button", "icon-btn more");
   more.title = t("More options");
   more.appendChild(icon("dots-three"));
-  li.append(avatar(c.title, c.kind), name, el("span", "when", listTime(c.ms)), prev, more);
+  const av = avatar(c.title, c.kind);
+  if (c.kind === "one" && presences.has(c.key)) av.appendChild(badge(presences.get(c.key)));
+  li.append(av, name, el("span", "when", listTime(c.ms)), prev, more);
   return li;
 }
 
@@ -140,6 +142,10 @@ function sectionOf(id) {
 }
 
 function drawChats() {
+  // the Chat app's count, as Teams': unread chats that are not muted
+  const n = chats.filter((c) => c.unread && !c.muted && !c.hidden).length;
+  $("chat-badge").textContent = n > 99 ? "99+" : String(n);
+  $("chat-badge").hidden = !n;
   const f = fold($("filter").value.trim());
   const ul = $("chats");
   const frag = document.createDocumentFragment();
@@ -378,6 +384,7 @@ function loadInfo(c) {
     const had = info.pinned;
     info = { pinned: new Set(i.pinned), members: i.members, meeting: i.meeting, horizons: i.horizons };
     $("join").hidden = !i.meeting;
+    $("people-n").textContent = c.kind === "group" || c.kind === "meeting" ? String(i.members.length || "") : "";
     msgs.forEach((m, k) => (info.pinned.has(String(m.id)) !== had.has(String(m.id))) && redraw(k));
     drawSeen();
   }, () => {});
@@ -693,7 +700,7 @@ function itemButton(label, title, run) {
   return b;
 }
 
-const dateLabel = (ms) => new Date(ms).toLocaleString(LOCALE, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+const dateLabel = (ms) => new Date(ms).toLocaleString(LOCALE, { weekday: "short", day: "numeric", month: "short", hour: HOUR, minute: "2-digit" });
 
 // -- saved
 async function loadSaved() {
@@ -992,6 +999,25 @@ const AVAIL = {
 };
 const availOf = (p) => AVAIL[p && (p.activity in AVAIL ? p.activity : p.availability)] || [p ? p.availability : t("Unknown"), "#8a8886"];
 
+// presence of the 1:1 chats in the list, every 2 minutes, as Teams shows it
+const presences = new Map();
+async function loadPresences() {
+  if (!LIVE) return;
+  const mris = [...new Set(chats.filter((c) => c.kind === "one" && c.key.startsWith("8:") && !c.hidden).map((c) => c.key))].slice(0, 150);
+  for (let i = 0; i < mris.length; i += 50) {
+    const got = await invoke("presence", { mris: mris.slice(i, i + 50) }).catch(() => ({}));
+    for (const [m, p] of Object.entries(got)) presences.set(m, p);
+  }
+  drawChats();
+}
+
+// the small circle on an avatar's corner
+function badge(p) {
+  const b = el("span", "badge " + ((p && p.availability) || "PresenceUnknown").replace(/Idle$/, ""));
+  b.title = availOf(p)[0];
+  return b;
+}
+
 function dot(p) {
   const d = el("span", "pdot");
   d.style.background = availOf(p)[1];
@@ -1007,6 +1033,9 @@ async function drawSub(c) {
   if (c.kind === "one" && c.key.startsWith("8:")) {
     const p = (await invoke("presence", { mris: [c.key] }).catch(() => ({})))[c.key];
     if (current !== c || !p) return;
+    presences.set(c.key, p);
+    $("conv-avatar").querySelector(".badge")?.remove();
+    $("conv-avatar").appendChild(badge(p));
     sub.append(dot(p), el("span", null, availOf(p)[0] + (p.out_of_office ? t(" · Out of office") : "") + (p.note ? ` · ${p.note.replace(/<[^>]*>/g, "")}` : "")));
   }
 }
@@ -1471,7 +1500,7 @@ async function loadNewer() {
 }
 
 const QUICK = [["like", "👍"], ["heart", "❤️"], ["laugh", "😆"], ["surprised", "😮"], ["sad", "😢"], ["angry", "😠"]];
-const clock = (ms) => new Date(ms).toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit" });
+const clock = (ms) => new Date(ms).toLocaleTimeString(LOCALE, { hour: HOUR, minute: "2-digit" });
 
 // a thread or call event: a quiet line
 function drawEvent(m) {
@@ -1516,7 +1545,7 @@ function drawMessage(m, first) {
   // message of the same run shows them only when something is to say
   const col = el("div", "col");
   if (first || meta.querySelector(".ed, .fail")) col.appendChild(meta);
-  b.title = new Date(m.ms).toLocaleString(LOCALE, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  b.title = new Date(m.ms).toLocaleString(LOCALE, { weekday: "short", day: "numeric", month: "short", hour: HOUR, minute: "2-digit" });
   const body = el("div", "body");
   if (m.deleted) body.appendChild(el("span", "deleted", t("This message has been deleted.")));
   else body.innerHTML = m.html; // sanitized in Rust (ammonia); CSP forbids inline script
@@ -1636,7 +1665,7 @@ function messageMenu(m, anchor) {
 }
 
 function remindItems(m) {
-  const at = (ms) => () => act(t("I'll remind you {0}", { 0: new Date(ms).toLocaleString(LOCALE, { weekday: "short", hour: "2-digit", minute: "2-digit" }) }), "remind", { conv: current.id, id: String(m.id), atMs: ms });
+  const at = (ms) => () => act(t("I'll remind you {0}", { 0: new Date(ms).toLocaleString(LOCALE, { weekday: "short", hour: HOUR, minute: "2-digit" }) }), "remind", { conv: current.id, id: String(m.id), atMs: ms });
   const now = Date.now();
   const tomorrow = new Date();
   tomorrow.setDate(tomorrow.getDate() + 1);
@@ -1982,11 +2011,15 @@ function clearTyping(conv, name) {
 
 function drawTyping() {
   const names = current ? [...(typing.get(current.id) || new Map()).keys()] : [];
-  $("typing").textContent =
+  const text =
     names.length === 0 ? "" :
     names.length === 1 ? t("{0} is typing…", { 0: names[0] }) :
     names.length === 2 ? t("{0} and {1} are typing…", { 0: names[0], 1: names[1] }) :
     t("Several people are typing…");
+  // Teams' three bouncing dots before it
+  const dots = el("span", "dots");
+  dots.append(el("i"), el("i"), el("i"));
+  $("typing").replaceChildren(...(names.length ? [dots, el("span", null, text)] : []));
 }
 
 // ---- composer --------------------------------------------------------------
@@ -2346,7 +2379,7 @@ $("schedule").addEventListener("click", (e) => {
   const monday = new Date();
   monday.setDate(monday.getDate() + ((8 - monday.getDay()) % 7 || 7));
   monday.setHours(9, 0, 0, 0);
-  const label = (d) => d.toLocaleString(LOCALE, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  const label = (d) => d.toLocaleString(LOCALE, { weekday: "short", day: "numeric", month: "short", hour: HOUR, minute: "2-digit" });
   const today17 = day(0, 17);
   showMenu([
     today17 > Date.now() + 5 * 60e3 && { label: t("Later today · {0}", { 0: label(today17) }), act: at(today17) },
@@ -2408,7 +2441,7 @@ async function sendNow(atMs) {
   if (atMs) {
     try {
       await invoke("send", { conv: chat.id, html: raw, people, cmid, reply, attachments: files, atMs });
-      toast(t("Scheduled for {0}", { 0: new Date(atMs).toLocaleString(LOCALE, { weekday: "short", hour: "2-digit", minute: "2-digit" }) }));
+      toast(t("Scheduled for {0}", { 0: new Date(atMs).toLocaleString(LOCALE, { weekday: "short", hour: HOUR, minute: "2-digit" }) }));
       loadScheduled();
     } catch (e) {
       toast(t("Couldn't schedule: {0}", { 0: e }));
@@ -2487,6 +2520,8 @@ $("join").addEventListener("click", () => {
   loadScheduled();
   setInterval(loadScheduled, 60e3);
   loadMe();
+  loadPresences();
+  setInterval(loadPresences, 2 * 60e3);
   setInterval(loadMe, 5 * 60e3);
   // benchmark: read every panel once, as a check against the real account
   if (Number(new URLSearchParams(location.search).get("panels"))) {

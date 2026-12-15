@@ -27,7 +27,7 @@ def fixtures(now):
         dict(id="19:caio_me@unq.gbl.spaces", title="Caio Lima", preview="Valeu!", ms=now - 3 * DAY, unread=False, muted=False, kind="one"),
     ]
     for c in chats:
-        c.update(key=c["id"], tags=[], real=c["title"], hidden=False, read_ms=0, link="https://teams.microsoft.com/l/chat/" + c["id"])
+        c.update(key="8:orgid:" + c["title"].split()[0].lower() if c["kind"] == "one" else c["id"], tags=[], real=c["title"], hidden=False, read_ms=0, link="https://teams.microsoft.com/l/chat/" + c["id"])
     chats[1]["tags"] = ["design"]
     chats[0]["read_ms"] = now - 2_000_000
     chats[4]["muted"] = True
