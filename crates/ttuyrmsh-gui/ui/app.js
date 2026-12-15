@@ -7,6 +7,8 @@ const $ = (id) => document.getElementById(id);
 const PAGE = 40;
 // started by the benchmark (it opens a chat): report when things show
 const BENCH = location.hash !== "";
+// a session and the network (not the benchmark's offline mode)
+const LIVE = !!window.__TTUYRMSH_LIVE__;
 
 let chats = [];
 let current = null;   // chat row
@@ -144,6 +146,29 @@ async function openChat(id) {
   const box = $("messages");
   box.scrollTop = box.scrollHeight;
   report("chat open");
+  if (LIVE) {
+    if (c.unread) {
+      c.unread = false;
+      drawChats();
+    }
+    invoke("open_chat", { conv: id }).catch((e) => console.warn("open_chat", e));
+  }
+}
+
+// the newest page again, from the cache (after the network brought more)
+async function reloadNewest() {
+  const chat = current;
+  const page = await invoke("messages", { conv: chat.id, before: null, after: null, limit: PAGE });
+  if (chat !== current || !atNewest) return;
+  const box = $("messages");
+  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+  const echoes = msgs.filter((m) => (m.pending || m.failed) && !page.some((r) => r.cmid === m.cmid));
+  msgs = page.concat(echoes);
+  atOldest = page.length < PAGE;
+  const frag = document.createDocumentFragment();
+  msgs.forEach((m, i) => frag.appendChild(item(i)));
+  $("msgs").replaceChildren(frag);
+  if (atBottom) box.scrollTop = box.scrollHeight;
 }
 
 // one message, with the day line above it when the day changes
@@ -231,13 +256,21 @@ async function loadNewer() {
 }
 
 function drawMessage(m, first) {
-  const row = el("div", "msg" + (m.mine ? " mine" : "") + (first ? " first" : ""));
+  const row = el("div", "msg" + (m.mine ? " mine" : "") + (first ? " first" : "") + (m.pending ? " pending" : "") + (m.failed ? " failed" : ""));
   row.appendChild(avatar(m.sender || "?", "one"));
   const b = el("div", "bubble");
   const meta = el("div", "meta");
   if (!m.mine) meta.appendChild(el("span", "who", m.sender));
   meta.appendChild(el("span", "at", new Date(m.ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })));
   if (m.edited) meta.appendChild(el("span", "ed", "Edited"));
+  if (m.pending) meta.appendChild(el("span", "ed", "Sending…"));
+  if (m.failed) {
+    const f = el("span", "fail", "Failed to send");
+    f.title = m.failed;
+    const r = el("span", "retry", "Retry");
+    r.addEventListener("click", () => retry(m));
+    meta.append(f, r);
+  }
   b.appendChild(meta);
   const body = el("div", "body");
   if (m.deleted) body.appendChild(el("span", "deleted", "This message has been deleted."));
@@ -281,6 +314,13 @@ listen("synced", ({ payload }) => {
   const box = $("messages");
   const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
   for (const { row } of here) {
+    const echo = row.cmid ? msgs.findIndex((m) => (m.pending || m.failed) && m.cmid === row.cmid) : -1;
+    if (echo >= 0) {
+      msgs[echo] = row; // the server's copy of what we sent
+      redraw(echo);
+      if (BENCH) invoke("ready", { what: `confirmed ${row.id}`, at: Date.now() });
+      continue;
+    }
     const i = msgs.findIndex((m) => m.id === row.id);
     if (i >= 0) {
       msgs[i] = row; // edited, deleted, reacted to
@@ -289,9 +329,17 @@ listen("synced", ({ payload }) => {
     }
     // only after what is shown; anything else is read from the cache when
     // scrolled to
-    if (!atNewest || (msgs.length && row.id < msgs[msgs.length - 1].id)) continue;
-    msgs.push(row);
-    $("msgs").appendChild(item(msgs.length - 1));
+    const shown = msgs.filter((m) => !m.pending && !m.failed);
+    if (!atNewest || (shown.length && row.id < shown[shown.length - 1].id)) continue;
+    // before our own echoes, which stay at the bottom until confirmed
+    let at = msgs.length;
+    while (at > 0 && (msgs[at - 1].pending || msgs[at - 1].failed)) at--;
+    msgs.splice(at, 0, row);
+    if (at === msgs.length - 1) $("msgs").appendChild(item(at));
+    else {
+      $("msgs").children[at].before(item(at));
+      redraw(at + 1);
+    }
     if (BENCH) requestAnimationFrame(() => invoke("ready", { what: `live ${row.id}`, at: Date.now() }));
     clearTyping(current.id, row.sender);
   }
@@ -305,6 +353,24 @@ listen("synced", ({ payload }) => {
     });
   }
   if (atBottom) box.scrollTop = box.scrollHeight;
+  if (LIVE && document.hasFocus() && here.some((m) => m.new && !m.row.mine)) {
+    invoke("mark_read", { conv: current.id }).catch(() => {});
+  }
+});
+
+listen("history", ({ payload: conv }) => {
+  if (current && current.id === conv && atNewest) reloadNewest();
+});
+
+// back to the window: what came meanwhile in the open chat is read now
+window.addEventListener("focus", () => {
+  if (!LIVE || !current) return;
+  const c = chats.find((x) => x.id === current.id);
+  if (c && c.unread) {
+    c.unread = false;
+    drawChats();
+    invoke("mark_read", { conv: current.id }).catch(() => {});
+  }
 });
 
 listen("push", ({ payload: up }) => {
@@ -342,6 +408,81 @@ function drawTyping() {
     "Several people are typing…";
 }
 
+// ---- composer --------------------------------------------------------------
+
+const compose = $("compose");
+let typingSent = 0;
+
+if (LIVE) {
+  compose.disabled = false;
+  $("send").disabled = false;
+  compose.placeholder = "Type a message";
+}
+
+function grow() {
+  compose.style.height = "auto";
+  compose.style.height = compose.scrollHeight + "px";
+}
+
+compose.addEventListener("input", () => {
+  grow();
+  // Teams repeats "typing" while it goes on; every 3 s is enough
+  if (current && compose.value.trim() && Date.now() - typingSent > 3000) {
+    typingSent = Date.now();
+    invoke("typing", { conv: current.id }).catch(() => {});
+  }
+});
+
+compose.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    sendNow();
+  }
+});
+$("send").addEventListener("click", sendNow);
+
+async function sendNow() {
+  const text = compose.value;
+  if (!LIVE || !current || !text.trim()) return;
+  const chat = current;
+  compose.value = "";
+  grow();
+  typingSent = 0;
+  if (!atNewest) await openChat(chat.id); // what you send goes at the bottom
+  const { html, cmid } = await invoke("draft", { text });
+  if (chat !== current) return;
+  const now = Date.now();
+  const echo = { id: now, cmid, sender: "", mine: true, ms: now, html, edited: false, deleted: false, reactions: [], pending: true, text };
+  msgs.push(echo);
+  $("msgs").appendChild(item(msgs.length - 1));
+  const box = $("messages");
+  box.scrollTop = box.scrollHeight;
+  deliver(chat, echo);
+}
+
+async function deliver(chat, echo) {
+  try {
+    await invoke("send", { conv: chat.id, text: echo.text, cmid: echo.cmid });
+  } catch (e) {
+    echo.pending = false;
+    echo.failed = String(e);
+    redrawEcho(chat, echo);
+  }
+}
+
+function retry(echo) {
+  echo.failed = undefined;
+  echo.pending = true;
+  redrawEcho(current, echo);
+  deliver(current, echo);
+}
+
+function redrawEcho(chat, echo) {
+  if (chat !== current) return;
+  const i = msgs.indexOf(echo);
+  if (i >= 0) redraw(i);
+}
+
 // ---- start -----------------------------------------------------------------
 
 (async () => {
@@ -363,4 +504,12 @@ function drawTyping() {
     await new Promise((r) => setTimeout(r, 500)); // a reader's pace
   }
   if (pages) report(`scrolled ${loadedTotal} messages, ${$("msgs").children.length} in the page`);
+  // benchmark: type and send this many messages here
+  const sends = Number(new URLSearchParams(location.search).get("send") || 0);
+  for (let i = 0; i < sends; i++) {
+    await new Promise((r) => setTimeout(r, 4000));
+    compose.value = `ttuyrmsh gui send ${i + 1}`;
+    invoke("ready", { what: `sending ${i + 1}`, at: Date.now() });
+    await sendNow();
+  }
 })();

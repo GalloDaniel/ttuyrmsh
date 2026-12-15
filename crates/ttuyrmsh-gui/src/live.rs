@@ -16,6 +16,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{mpsc, Mutex, Notify};
 use ttuyrmsh_core::chatsvc::{self, ChatClient};
+use ttuyrmsh_core::html;
 use ttuyrmsh_core::session::Session;
 use ttuyrmsh_core::sync::{ChatSync, Event};
 use ttuyrmsh_core::trouter::{self, Push};
@@ -54,7 +55,7 @@ struct Typing {
     still: bool,
 }
 
-struct Backend {
+pub(crate) struct Backend {
     http: ttuyrmsh_core::reqwest::Client,
     session: Mutex<Session>,
     wake: Notify,
@@ -69,19 +70,129 @@ impl Backend {
     }
 }
 
-pub fn start(h: AppHandle) {
+/// The network side, when there is a session.
+pub fn backend() -> Option<Arc<Backend>> {
     let Ok(session) = Session::load() else {
         eprintln!("ttuyrmsh-gui: no session (run `ttuyrmsh login`): showing the cache only");
-        return;
+        return None;
     };
-    let b = Arc::new(Backend {
+    Some(Arc::new(Backend {
         http: chatsvc::http_client(),
         session: Mutex::new(session),
         wake: Notify::new(),
         pushed: AtomicBool::new(false),
-    });
+    }))
+}
+
+/// Push and sync, when the app has a network side.
+pub fn start(h: AppHandle) {
+    let Some(b) = h.state::<App>().live.get().cloned() else { return };
     tauri::async_runtime::spawn(push(h.clone(), b.clone()));
     tauri::async_runtime::spawn(sync(h, b));
+}
+
+fn err(e: anyhow::Error) -> String {
+    format!("{e:#}")
+}
+
+fn live(app: &App) -> Result<Arc<Backend>, String> {
+    app.live.get().cloned().ok_or_else(|| "offline".to_string())
+}
+
+/// Opening a chat: its latest page from the service (the cache may have
+/// missed some: it was closed, or the sync started later), then read.
+/// The page hears "history" when the cache got messages it did not show.
+#[tauri::command]
+pub async fn open_chat(h: AppHandle, conv: String) -> Result<(), String> {
+    let app = h.state::<App>();
+    let b = live(&app)?;
+    let client = b.client(&app).await.map_err(err)?;
+    let before = app.cache.newest_id(&conv).ok().flatten();
+    let (page, restarted) = client.latest_page_tracked(&conv, 50).await.map_err(err)?;
+    let newest = page.messages.iter().filter(|m| m.is_chat()).max_by_key(|m| m.sort_key().0);
+    if restarted.is_some() || newest.map(|m| m.sort_key().0) > before {
+        let _ = h.emit("history", &conv);
+    }
+    if let Some(m) = newest {
+        read(&app, &b, &client, &conv, m).await;
+    }
+    Ok(())
+}
+
+/// New messages came while the chat is open and the window has focus.
+#[tauri::command]
+pub async fn mark_read(h: AppHandle, conv: String) -> Result<(), String> {
+    let app = h.state::<App>();
+    let b = live(&app)?;
+    let Some(c) = app.cache.conversations(crate::CHATS).map_err(err)?.into_iter().find(|c| c.id == conv) else {
+        return Ok(());
+    };
+    let Some(m) = c.last_message.clone() else { return Ok(()) };
+    let client = b.client(&app).await.map_err(err)?;
+    read(&app, &b, &client, &conv, &m).await;
+    Ok(())
+}
+
+/// Moves the read marker to `m` when the chat is unread (others see read
+/// receipts, so only then), and clears a "Mark as unread".
+async fn read(app: &App, b: &Backend, client: &ChatClient, conv: &str, m: &ttuyrmsh_core::chatsvc::Message) {
+    let c = app.cache.conversations(crate::CHATS).ok().and_then(|cs| cs.into_iter().find(|c| c.id == conv));
+    let ms = m.sort_key().0;
+    let behind = c.as_ref().is_none_or(|c| c.read_horizon_ms() < ms && m.sender_mri() != Some(app.me.as_str()));
+    let already = app.read_here.lock().ok().and_then(|r| r.get(conv).copied()).is_some_and(|r| r >= ms);
+    if behind && !already {
+        if let Err(e) = client.mark_read(conv, m).await {
+            eprintln!("ttuyrmsh-gui: mark read: {e:#}");
+            return;
+        }
+    }
+    if c.as_ref().is_some_and(|c| c.marked_unread()) {
+        let _ = client.clear_unread_mark(conv).await;
+    }
+    if let Ok(mut r) = app.read_here.lock() {
+        r.insert(conv.to_string(), ms);
+    }
+    // the sync brings the new marker (and the list says read meanwhile)
+    b.wake.notify_one();
+}
+
+#[derive(Serialize)]
+pub struct Draft {
+    html: String,
+    cmid: String,
+}
+
+/// What the composer's text becomes: the page shows it at once (the echo),
+/// sends it with `send`, and finds the server's copy by `cmid`.
+#[tauri::command]
+pub fn draft(text: String) -> Draft {
+    Draft { html: crate::sanitize(&html::from_markdown(&text)), cmid: chatsvc::new_client_message_id() }
+}
+
+#[tauri::command]
+pub async fn send(h: AppHandle, conv: String, text: String, cmid: String) -> Result<Option<String>, String> {
+    let app = h.state::<App>();
+    let b = live(&app)?;
+    if text.trim().is_empty() {
+        return Err("empty".into());
+    }
+    let client = b.client(&app).await.map_err(err)?;
+    let name = b.session.lock().await.display_name.clone();
+    let props = serde_json::json!({ "importance": "", "subject": "" });
+    let sent = client.send_with_properties(&conv, &html::from_markdown(&text), &name, &cmid, props).await.map_err(err)?;
+    b.wake.notify_one();
+    Ok(sent)
+}
+
+/// The composer is being typed in (the page sends this every few seconds
+/// at most): Teams shows "typing…" to the others.
+#[tauri::command]
+pub async fn typing(h: AppHandle, conv: String) -> Result<(), String> {
+    let app = h.state::<App>();
+    let b = live(&app)?;
+    let client = b.client(&app).await.map_err(err)?;
+    let name = b.session.lock().await.display_name.clone();
+    client.typing(&conv, &name, true).await.map_err(err)
 }
 
 async fn push(h: AppHandle, b: Arc<Backend>) {

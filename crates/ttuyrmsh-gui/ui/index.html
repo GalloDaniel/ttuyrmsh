@@ -47,13 +47,13 @@
   <div class="typing" id="typing" aria-live="polite"></div>
   <div class="composer">
     <div class="box">
-      <input id="compose" placeholder="Type a message (read-only spike)" disabled>
+      <textarea id="compose" rows="1" placeholder="Offline: showing the cache" disabled></textarea>
       <div class="tools">
         <button class="icon-btn" title="Format" disabled><svg class="ico"><use href="icons.svg#text-aa"/></svg></button>
         <button class="icon-btn" title="Emoji" disabled><svg class="ico"><use href="icons.svg#smiley"/></svg></button>
         <button class="icon-btn" title="Attach" disabled><svg class="ico"><use href="icons.svg#paperclip"/></svg></button>
         <button class="icon-btn" title="More" disabled><svg class="ico"><use href="icons.svg#plus"/></svg></button>
-        <button class="icon-btn send" title="Send" disabled><svg class="ico"><use href="icons.svg#paper-plane-right"/></svg></button>
+        <button class="icon-btn send" id="send" title="Send (Enter)" disabled><svg class="ico"><use href="icons.svg#paper-plane-right"/></svg></button>
       </div>
     </div>
   </div>

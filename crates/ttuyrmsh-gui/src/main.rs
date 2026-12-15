@@ -1,8 +1,9 @@
 //! A Teams-like window over ttuyrmsh-core, in a system webview (Tauri:
 //! WebKitGTK on Linux). The page draws; Rust keeps the data: chats and
 //! messages come from the disk cache, which the live sync (live.rs) keeps
-//! up to date. Reading only so far: nothing here is seen by anyone else.
-//! `TTUYRMSH_GUI_OFFLINE=1` leaves the network out (bench/gui.py).
+//! up to date. It sends, marks chats read as you open them, and tells a
+//! chat you are typing, as Teams does. `TTUYRMSH_GUI_OFFLINE=1` leaves the
+//! network out (bench/gui.py): the cache only, nothing sent.
 //!
 //! Message HTML is written by other people: it is sanitized here (ammonia,
 //! a whitelist) before the page sees it, the page's CSP forbids inline
@@ -10,8 +11,8 @@
 
 mod live;
 
-use std::collections::HashSet;
-use std::sync::{Arc, OnceLock, RwLock};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Instant;
 
 use serde::Serialize;
@@ -32,6 +33,11 @@ struct App {
     /// written by the live sync when new people show up
     names: RwLock<Names>,
     me: String,
+    /// the network side; unset offline or without a session
+    live: OnceLock<Arc<live::Backend>>,
+    /// chats read here, up to (ms): read before the sync brings the
+    /// conversation's new read marker back
+    read_here: Mutex<HashMap<String, u64>>,
 }
 
 #[derive(Serialize, Clone)]
@@ -50,6 +56,8 @@ pub(crate) struct ChatRow {
 #[derive(Serialize, Clone)]
 pub(crate) struct MessageRow {
     id: u64,
+    /// the sender's own id for it: how a sent message finds its echo
+    cmid: Option<String>,
     sender: String,
     mine: bool,
     ms: u64,
@@ -81,6 +89,7 @@ fn chats(app: tauri::State<'_, App>) -> Result<Vec<ChatRow>, String> {
 fn chat_rows(app: &App) -> anyhow::Result<Vec<ChatRow>> {
     let convs = app.cache.conversations(CHATS)?;
     let names = app.names.read().map_err(|_| anyhow::anyhow!("names lock"))?;
+    let read_here = app.read_here.lock().map(|r| r.clone()).unwrap_or_default();
     let rows: Vec<ChatRow> = convs
         .iter()
         .filter(|c| c.is_chat() && !c.is_hidden())
@@ -110,7 +119,7 @@ fn chat_rows(app: &App) -> anyhow::Result<Vec<ChatRow>> {
                 title: c.title(&app.me, &names),
                 preview,
                 ms: c.last_message_ms(),
-                unread: c.is_unread(&app.me),
+                unread: c.is_unread(&app.me) && read_here.get(&c.id).is_none_or(|&ms| ms < c.last_message_ms()),
                 muted: c.is_muted(),
                 kind,
             })
@@ -153,6 +162,7 @@ fn row(app: &App, m: &Message) -> Option<MessageRow> {
         .unwrap_or_default();
     Some(MessageRow {
         id: m.sort_key().0,
+        cmid: m.clientmessageid.clone(),
         sender,
         mine: mri == app.me,
         ms: m.sort_key().0,
@@ -171,7 +181,7 @@ fn row(app: &App, m: &Message) -> Option<MessageRow> {
 /// Teams' HTML -> HTML safe to put in the page. Emoji images become their
 /// text; other images (they need the Teams token) a placeholder; mentions
 /// get a class. Everything else passes ammonia's whitelist.
-fn sanitize(src: &str) -> String {
+pub(crate) fn sanitize(src: &str) -> String {
     let pre = images_to_text(src).replace(
         r#"itemtype="http://schema.skype.com/Mention""#,
         r#"class="mention""#,
@@ -255,26 +265,50 @@ fn main() {
     lean_webkit();
     let cache = Cache::open_default().expect("the ttuyrmsh cache: run ttuyrmsh once first");
     let me = Session::load().map(|s| s.me).unwrap_or_default();
-    let app = App { cache: Arc::new(cache), names: RwLock::new(Names::load()), me };
+    let app = App {
+        cache: Arc::new(cache),
+        names: RwLock::new(Names::load()),
+        me,
+        live: OnceLock::new(),
+        read_here: Mutex::new(HashMap::new()),
+    };
     let offline = std::env::var_os("TTUYRMSH_GUI_OFFLINE").is_some();
+    if !offline {
+        if let Some(b) = live::backend() {
+            let _ = app.live.set(b);
+        }
+    }
     // JSON is a JS expression: the page finds its first screen ready
     let first = format!(
-        "window.__TTUYRMSH_CHATS__ = {};",
-        serde_json::to_string(&chat_rows(&app).unwrap_or_default()).unwrap_or_else(|_| "null".into())
+        "window.__TTUYRMSH_CHATS__ = {}; window.__TTUYRMSH_LIVE__ = {};",
+        serde_json::to_string(&chat_rows(&app).unwrap_or_default()).unwrap_or_else(|_| "null".into()),
+        app.live.get().is_some(),
     );
     // for the benchmark: open this chat straight away
     let open = std::env::var("TTUYRMSH_GUI_OPEN").unwrap_or_default();
     // ...and scroll this many pages up its history
     let scroll: u32 = std::env::var("TTUYRMSH_GUI_SCROLL").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+    // ...and send this many messages from the composer (bench/gui.py: Notes only)
+    let send: u32 = std::env::var("TTUYRMSH_GUI_SEND").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
 
     tauri::Builder::default()
         .manage(app)
-        .invoke_handler(tauri::generate_handler![chats, messages, ready, open_url])
+        .invoke_handler(tauri::generate_handler![
+            chats,
+            messages,
+            ready,
+            open_url,
+            live::open_chat,
+            live::mark_read,
+            live::draft,
+            live::send,
+            live::typing,
+        ])
         .setup(move |a| {
-            let url = match (open.is_empty(), scroll) {
-                (true, _) => "index.html".to_string(),
-                (false, 0) => format!("index.html#{open}"),
-                (false, n) => format!("index.html?scroll={n}#{open}"),
+            let url = if open.is_empty() {
+                "index.html".to_string()
+            } else {
+                format!("index.html?scroll={scroll}&send={send}#{open}")
             };
             WebviewWindowBuilder::new(a, "main", WebviewUrl::App(url.into()))
                 .title("ttuyrmsh")
@@ -285,9 +319,7 @@ fn main() {
                 .on_navigation(|u| matches!(u.scheme(), "tauri") || u.host_str() == Some("tauri.localhost"))
                 .build()?;
             mark("window built", None);
-            if !offline {
-                live::start(a.handle().clone());
-            }
+            live::start(a.handle().clone());
             Ok(())
         })
         .run(tauri::generate_context!())
