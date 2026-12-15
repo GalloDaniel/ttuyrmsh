@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = ["crates/ttuyrmsh-core", "crates/ttuyrmsh"]
+# its own project: the inline image previews experiment
+exclude = ["bench/image_preview"]
 
 [workspace.package]
 version = "0.1.0"

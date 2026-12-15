@@ -48,6 +48,13 @@ screen lives in memory.
 
 ## Open questions
 
+- **Inline image previews: build them?** The measurements (Experiments)
+  say a preview fits the budget only from Teams' reduced image; the
+  user decides whether it is wanted. Not measured: behaviour inside tmux
+  (not installed here; ratatui-image wraps its output for tmux, which
+  needs `set -g allow-passthrough on`), and how each real terminal draws
+  it (only the in-process cost was measured, off screen).
+
 - **Scheduled send (step 12), half mapped.** What the bundles and the
   service say: a scheduled message is a draft, `draftType:
   "ScheduledDraft"`, `draftDetails: {sendAt: "<ms>"}`, `innerThreadId:
@@ -715,6 +722,32 @@ to be confirmed with `inventory`):
     it (still RAM on the machine, but outside ttuyrmsh).
   Off by default until the numbers say otherwise; the 📷 box and the
   external viewer stay.
+  - Measured (`bench/image_preview`, its own project: synthetic JPEGs,
+    ratatui-image 12 with each protocol forced, drawn off screen, RSS
+    from /proc). One preview, KB of RSS over the program's 3.5 MB:
+
+    | image | protocol | peak (decode) | kept, 40×15 cells | kept, 80×30 |
+    |---|---|---|---|---|
+    | phone photo 4032×3024 (3.1 MB) | any | +51 900 | +1 700 to +3 400 | n/m |
+    | reduced 800×600 (125 KB) | halfblocks | +5 600 | +1 500 | +2 100 |
+    | reduced 800×600 | sixel | +5 700 | +3 400 | +7 700 |
+    | reduced 800×600 | kitty | +5 700 | +3 300 | +7 600 |
+    | reduced 800×600 | iTerm2 | +5 800 | +2 400 | +4 500 |
+
+    Encoding takes 2–20 ms. The binary grows by 0.9 MB at most (JPEG and
+    PNG decoders only; every codec of `image`: +6 MB). The pixels are
+    gone once the protocol is made, so the peak is the decode: 36 MB of
+    pixels for a phone photo, which alone breaks the 20 MB budget, 1.4
+    MB for the reduced one. The kitty protocol in ratatui-image sends the
+    pixels itself (shared memory when the terminal offers it); handing
+    the terminal a file path is not offered, so that idea would need our
+    own escape codes.
+  - Decision, from the numbers: worth building only with Teams' reduced
+    image (never the original), one decode at a time on a worker, only
+    the previews on screen kept (about 2–8 MB for a screenful), and
+    halfblocks or iTerm2 before sixel/kitty when the terminal offers
+    several. Still off by default. Not built: whether to is in Open
+    questions, with tmux, which this machine does not have.
 
 ## Housekeeping
 

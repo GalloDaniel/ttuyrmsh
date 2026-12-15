@@ -1,0 +1,18 @@
+# The inline image previews experiment (docs/ROADMAP.md, Experiments).
+# Its own project, so its dependencies stay out of ttuyrmsh's builds:
+#   cd bench/image_preview && cargo build --release
+[package]
+name = "image_preview"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+ratatui = "0.30"
+ratatui-image = { version = "12", default-features = false, features = ["crossterm"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
