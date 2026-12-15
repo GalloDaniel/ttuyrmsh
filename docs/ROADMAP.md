@@ -48,6 +48,11 @@ screen lives in memory.
 
 ## Open questions
 
+- **The ring of a 1:1 call (the user, with someone who calls).** Mapping
+  it needs a real incoming call: with netcap running on Teams web, have
+  someone call, then read which Trouter registration and push it used
+  (`/registrar/prod/V2/registrations` bodies, the pushed frame's path).
+  Today only calls posted in the chat (group calls, meetings) are noticed.
 - **A message blocked by policy (the user, when one shows up).** None of
   the 304,764 cached messages has a policy/DLP property, so its shape is
   unknown. If one comes, `ttuyrmsh inventory` lists its fields (no
@@ -344,6 +349,16 @@ to be confirmed with `inventory`):
    - Incoming call notification ("Ana is calling"), with a key that opens
      the call in the browser to answer. Starting a call opens a Teams call
      link the same way. The browser costs RAM only during the call.
+     Partly done: a call someone starts in a chat (its `Event/Call`
+     "started" line: group calls, meetings starting) gives a desktop
+     notification and "📞 Ana started a call · Alt+J join in the browser"
+     until its end comes (10 min at most); `Alt+J` opens the meeting or
+     the chat in Teams web. The ring of a 1:1 call is not a chat message:
+     Teams web registers its calling stack with Trouter on its own (not in
+     the startup bundles; `trouterAuthUrlSuffix` names `/NGCallManagerWin`
+     for the desktop app) and what it pushes when someone calls is only
+     seen with a real call (Open questions). Starting a call: not done
+     (calls are out for now).
 7. **Sending mentions** (with autocomplete in the message box), including
    people who are not in the chat: Teams allows it as a reference ("talk
    to @Ana"), shown with a badge and without adding them; autocomplete

@@ -431,6 +431,8 @@ struct App {
     reminders: Vec<ReminderRef>,
     /// 📞 Calls
     calls: calls::CallsPanel,
+    /// a call that started in a chat (chat id, when): Alt+J joins it
+    ringing: Option<(String, std::time::Instant)>,
     reminders_loading: bool,
     reminders_filter: Option<reminders::RemFilter>,
     reminders_sel: usize,
@@ -792,6 +794,7 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         saved_reload: false,
         reminders: Vec::new(),
         calls: Default::default(),
+        ringing: None,
         reminders_loading: false,
         reminders_filter: None,
         reminders_sel: 0,
@@ -1884,7 +1887,12 @@ impl App {
     /// open them in Teams web. Both in the ttuyrmsh browser profile.
     fn open_in_browser(&mut self) {
         let Some(id) = self.open.clone().or_else(|| self.selected_id()) else { return };
-        let Some(c) = self.conv(&id).cloned() else { return };
+        self.open_in_browser_id(&id);
+    }
+
+    /// A chat in Teams web, or its meeting's join page.
+    fn open_in_browser_id(&mut self, id: &str) {
+        let Some(c) = self.conv(id).cloned() else { return };
         self.status = "opening…".into();
         let (b, tx) = (self.backend.clone(), self.tx.clone());
         tokio::spawn(async move {
@@ -2266,6 +2274,7 @@ impl App {
                         merge(h, vec![message.clone()]);
                     }
                     mentioned.extend(people_in(std::slice::from_ref(&message)));
+                    self.on_call_event(&conversation, &message);
                     // thread and call events are lines, not news
                     if message.sender_mri() == Some(self.me.as_str()) || !message.is_chat() {
                         continue;
@@ -2410,6 +2419,10 @@ impl App {
             self.filter.clear();
             self.list_state.select(Some(0));
             return;
+        }
+        // Alt+J: join the call that just started
+        if alt && matches!(k.code, KeyCode::Char('j' | 'J')) {
+            return self.join_ringing();
         }
         // Alt+O: the open chat's files and links
         if alt && matches!(k.code, KeyCode::Char('o' | 'O')) {
@@ -4858,7 +4871,7 @@ impl App {
                 _ if self.forwarding.is_some() && self.focus != Focus::Input => {
                     "FORWARD · ↑↓ pick the chat · / filter · Enter send there · Esc cancel"
                 }
-                Focus::List => "↑↓/jk move · Enter open · / filter (Ctrl+Alt+G anywhere) · Alt+↑↓ previous/next chat · f unread/chats/meetings · m chat menu (or right-click) · s your status · n new chat · o meeting/web · r reload · z compact · q quit",
+                Focus::List => "↑↓/jk move · Enter open · / filter (Ctrl+Alt+G anywhere) · Alt+↑↓ previous/next chat · f unread/chats/meetings · m chat menu (or right-click) · s your status · Alt+J join a call that started · n new chat · o meeting/web · r reload · z compact · q quit",
                 Focus::Filter => "type to filter · Enter open · Esc clear",
                 Focus::Members => "↑↓ pick · Enter rename / add / chat with them / leave · Delete or x remove someone (twice) · Esc close",
                 Focus::Search => "type words · ↑↓ pick · Enter open the chat at that message · Ctrl+F (later) back to these results · Esc close",

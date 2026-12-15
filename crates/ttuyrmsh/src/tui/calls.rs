@@ -2,6 +2,8 @@
 //! app lists it. Enter opens the chat with whoever it was.
 
 use super::*;
+use std::time::Instant;
+use ttuyrmsh_core::activity::Activity;
 use ttuyrmsh_core::calls::CallLog;
 pub(super) use ttuyrmsh_core::calls::CALLLOGS_ID as CALLS_ID;
 
@@ -172,6 +174,54 @@ impl App {
     }
 }
 
+/// How long a started call is offered to join, unless its end comes first.
+const RING_FOR: Duration = Duration::from_secs(600);
+
+impl App {
+    /// A call started (or ended) in a chat: say who and offer Alt+J.
+    pub(super) fn on_call_event(&mut self, c: &Conversation, m: &Message) {
+        match call_news(m, &self.me, self.started_ms) {
+            Some(CallNews::Started(by)) => {
+                let title = self.title(c);
+                let who = self.names.get(&by).map(str::to_string).or_else(|| m.imdisplayname.clone()).unwrap_or_else(|| "someone".into());
+                self.ringing = Some((c.id.clone(), Instant::now()));
+                self.status = format!("📞 {who} started a call in {} · Alt+J join in the browser", fit(&title, 40).trim_end());
+                // a muted chat stays quiet, unless it is a 1:1
+                if self.notify && (!c.is_muted() || c.kind() == ConversationKind::OneOnOne) {
+                    desktop_notify(&format!("📞 {title}"), &who, "started a call · Alt+J to join");
+                }
+            }
+            Some(CallNews::Ended) if self.ringing.as_ref().is_some_and(|(id, _)| *id == c.id) => self.ringing = None,
+            _ => {}
+        }
+    }
+
+    /// Opens the call that just started in the browser.
+    pub(super) fn join_ringing(&mut self) {
+        match self.ringing.take().filter(|(_, at)| at.elapsed() < RING_FOR) {
+            Some((id, _)) => self.open_in_browser_id(&id),
+            None => self.status = "no call started in the last 10 minutes".into(),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum CallNews {
+    /// someone else started a call (their MRI)
+    Started(String),
+    Ended,
+}
+
+/// What a new message says about a call: one someone else started since
+/// `since_ms` (not catch-up), or an end.
+fn call_news(m: &Message, me: &str, since_ms: u64) -> Option<CallNews> {
+    match m.activity()? {
+        Activity::CallStarted { by } if by != me && m.sort_key().0 >= since_ms => Some(CallNews::Started(by)),
+        Activity::CallEnded { .. } => Some(CallNews::Ended),
+        _ => None,
+    }
+}
+
 /// "14:05" today, "Mon 14:05" this week, "03/12 14:05" before.
 fn call_time(start: Option<&str>) -> String {
     let Some(t) = start.and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok()) else { return String::new() };
@@ -181,5 +231,27 @@ fn call_time(start: Option<&str>) -> String {
         0 => t.format("%H:%M").to_string(),
         1..=6 => t.format("%a %H:%M").to_string(),
         _ => t.format("%d/%m %H:%M").to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call(content: &str, id: &str, from: &str) -> Message {
+        let from = format!("https://notifications.skype.net/v1/users/ME/contacts/{from}");
+        serde_json::from_value(serde_json::json!({ "id": id, "from": from, "messagetype": "Event/Call", "content": content, "properties": {} })).unwrap()
+    }
+
+    #[test]
+    fn a_call_someone_else_starts_rings() {
+        let started = r#"<partlist type="started" alt=""><part identity="8:orgid:ana"></part></partlist>"#;
+        assert_eq!(call_news(&call(started, "2000", "8:orgid:ana"), "8:orgid:me", 1000), Some(CallNews::Started("8:orgid:ana".into())));
+        // yours, or one from before the start (catch-up), does not
+        let mine = r#"<partlist type="started" alt=""><part identity="8:orgid:me"></part></partlist>"#;
+        assert_eq!(call_news(&call(mine, "2000", "8:orgid:me"), "8:orgid:me", 1000), None);
+        assert_eq!(call_news(&call(started, "500", "8:orgid:ana"), "8:orgid:me", 1000), None);
+        let ended = r#"<ended/><partlist type="ended" alt=""><part identity="8:orgid:ana"><duration>60</duration></part></partlist>"#;
+        assert_eq!(call_news(&call(ended, "3000", "8:orgid:ana"), "8:orgid:me", 1000), Some(CallNews::Ended));
     }
 }
