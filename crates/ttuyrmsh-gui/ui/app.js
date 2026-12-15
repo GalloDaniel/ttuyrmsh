@@ -102,7 +102,10 @@ function drawChats() {
     const li = el("li", "chat" + (c.unread ? " unread" : "") + (current && current.id === c.id ? " on" : ""));
     li.setAttribute("role", "option");
     li.dataset.id = c.id;
-    li.append(avatar(c.title, c.kind), el("span", "name", c.title), el("span", "when", listTime(c.ms)), el("span", "prev", c.preview));
+    const draft = drafts.get(c.id) && !(current && current.id === c.id);
+    const prev = el("span", "prev", c.preview);
+    if (draft) prev.replaceChildren(el("b", "draft", "Draft "), document.createTextNode(c.preview));
+    li.append(avatar(c.title, c.kind), el("span", "name", c.title), el("span", "when", listTime(c.ms)), prev);
     frag.appendChild(li);
   }
   ul.replaceChildren(frag);
@@ -126,11 +129,13 @@ let loadedTotal = 0;    // messages read so far (benchmark)
 async function openChat(id) {
   const c = chats.find((x) => x.id === id);
   if (!c) return;
+  if (current && current !== c) stashDraft(current);
   current = c;
   msgs = [];
   info = { pinned: new Set(), members: [], meeting: false };
   $("join").hidden = true;
   setContext(null);
+  restoreDraft(c);
   atOldest = false;
   atNewest = true;
   for (const li of $("chats").children) li.classList.toggle("on", li.dataset.id === id);
@@ -333,6 +338,11 @@ function actions(m) {
     btn.addEventListener("click", () => toggleReaction(m, key));
     bar.appendChild(btn);
   }
+  const all = el("button", "qr");
+  all.title = "More reactions";
+  all.appendChild(icon("smiley"));
+  all.addEventListener("click", (e) => emojiPicker(e.currentTarget, (key) => toggleReaction(m, key)));
+  bar.appendChild(all);
   const more = el("button", "qr more");
   more.title = "More options";
   more.appendChild(icon("dots-three"));
@@ -355,7 +365,7 @@ async function toggleReaction(m, key) {
     had.n += add ? 1 : -1;
     if (had.n <= 0) m.reactions = m.reactions.filter((r) => r !== had);
   } else {
-    const emoji = (QUICK.find(([k]) => k === key) || [key, key])[1];
+    const emoji = ([...QUICK, ...(emojiList || [])].find(([k]) => k === key) || [key, key])[1];
     m.reactions.push({ key, emoji, n: 1, mine: true });
   }
   redrawMsg(m);
@@ -619,8 +629,15 @@ $("msgs").addEventListener("load", (e) => {
   if (BENCH && e.target.tagName === "IMG") invoke("ready", { what: "image shown", at: Date.now() });
 }, true);
 
+// at the bottom, the chat stays there when the composer grows or shrinks
+let stuck = true;
+new ResizeObserver(() => {
+  if (stuck) $("messages").scrollTop = $("messages").scrollHeight;
+}).observe(document.querySelector(".composer"));
+
 $("messages").addEventListener("scroll", (e) => {
   const box = e.target;
+  stuck = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
   if (box.scrollTop < 600) loadOlder();
   else if (box.scrollHeight - box.scrollTop - box.clientHeight < 600) loadNewer();
 });
@@ -743,39 +760,78 @@ function drawTyping() {
 }
 
 // ---- composer --------------------------------------------------------------
+// A rich editor (contenteditable): Teams' formatting, @mentions as chips,
+// attachments listed under it (their bytes stay in Rust), scheduled send.
+// Each chat keeps its draft while the app runs, as in the TUI.
 
 const compose = $("compose");
 let typingSent = 0;
+let attachments = []; // { path, name, image }
+const drafts = new Map(); // chat id -> { html, attachments }
 
 if (LIVE) {
-  compose.disabled = false;
-  $("send").disabled = false;
-  compose.placeholder = "Type a message";
+  compose.contentEditable = "true";
+  compose.dataset.placeholder = "Type a message";
+  for (const b of document.querySelectorAll(".composer .tools button")) b.disabled = false;
 }
 
-function grow() {
-  compose.style.height = "auto";
-  compose.style.height = compose.scrollHeight + "px";
+// textContent, not innerText: that one depends on layout
+const isEmpty = () => !compose.textContent.trim() && !compose.querySelector(".mention");
+const placeholder = () => compose.classList.toggle("blank", isEmpty());
+placeholder();
+
+function setEditor(html) {
+  compose.innerHTML = html || "";
+  placeholder();
+}
+
+// the composer's HTML for sending: chips become "@Name" (the core makes
+// them Teams mentions), with the people they stand for
+function composed() {
+  const copy = compose.cloneNode(true);
+  const people = [];
+  for (const chip of copy.querySelectorAll(".mention")) {
+    const name = chip.dataset.name || chip.textContent.replace(/^@/, "");
+    if (chip.dataset.mri) people.push({ name, mri: chip.dataset.mri });
+    chip.replaceWith(document.createTextNode("@" + name));
+  }
+  return { html: copy.innerHTML, people };
+}
+
+// leaving a chat keeps what was being written; coming back restores it
+function stashDraft(chat) {
+  if (!chat) return;
+  if (isEmpty() && !attachments.length) drafts.delete(chat.id);
+  else drafts.set(chat.id, { html: compose.innerHTML, attachments });
+}
+function restoreDraft(chat) {
+  const d = drafts.get(chat.id);
+  setEditor(d ? d.html : "");
+  attachments = d ? d.attachments : [];
+  drawAttachments();
 }
 
 compose.addEventListener("input", () => {
-  grow();
+  placeholder();
+  mentionPopup();
   // Teams repeats "typing" while it goes on; every 3 s is enough
-  if (current && compose.value.trim() && Date.now() - typingSent > 3000) {
+  if (current && !isEmpty() && Date.now() - typingSent > 3000) {
     typingSent = Date.now();
     invoke("typing", { conv: current.id }).catch(() => {});
   }
 });
 
 compose.addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+  if (mention && mentionKey(e)) return;
+  const fmt = !$("fmt").hidden;
+  if (e.key === "Enter" && !e.isComposing && (e.ctrlKey || (!e.shiftKey && !fmt))) {
+    // with the formatting bar open Enter is a new line and Ctrl+Enter sends, as in Teams
     e.preventDefault();
     sendNow();
   } else if (e.key === "Escape" && context) {
-    if (context.kind === "edit") compose.value = "";
+    if (context.kind === "edit") setEditor("");
     setContext(null);
-    grow();
-  } else if (e.key === "ArrowUp" && !compose.value && LIVE) {
+  } else if (e.key === "ArrowUp" && isEmpty() && LIVE) {
     // as in Teams: up in an empty box edits your last message
     const last = [...msgs].reverse().find((m) => m.mine && !m.event && !m.deleted && !m.pending && !m.failed);
     if (last) {
@@ -785,10 +841,251 @@ compose.addEventListener("keydown", (e) => {
   }
 });
 
-const escapeHtml = (t) => t.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
-$("send").addEventListener("click", sendNow);
+// pasting: an image becomes an attachment, anything else plain text
+compose.addEventListener("paste", async (e) => {
+  const file = [...(e.clipboardData.files || [])].find((f) => f.type.startsWith("image/"));
+  e.preventDefault();
+  if (!file) {
+    document.execCommand("insertText", false, e.clipboardData.getData("text/plain"));
+    return;
+  }
+  const data = await new Promise((ok) => {
+    const r = new FileReader();
+    r.onload = () => ok(String(r.result).split(",")[1]);
+    r.readAsDataURL(file);
+  });
+  try {
+    attachments.push(await invoke("paste_image", { data }));
+    drawAttachments();
+  } catch (err) {
+    toast(`Couldn't paste the image: ${err}`);
+  }
+});
 
-// replying to or editing a message: a bar over the composer
+const escapeHtml = (t) => t.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+$("send").addEventListener("click", () => sendNow());
+
+// ---- formatting --------------------------------------------------------------
+
+const FORMAT = [
+  ["B", "Bold (Ctrl+B)", () => document.execCommand("bold")],
+  ["I", "Italic (Ctrl+I)", () => document.execCommand("italic")],
+  ["U", "Underline (Ctrl+U)", () => document.execCommand("underline")],
+  ["S", "Strikethrough", () => document.execCommand("strikeThrough")],
+  ["•", "Bulleted list", () => document.execCommand("insertUnorderedList")],
+  ["1.", "Numbered list", () => document.execCommand("insertOrderedList")],
+  ["❝", "Quote", () => document.execCommand("formatBlock", false, "blockquote")],
+  ["</>", "Code", () => document.execCommand("formatBlock", false, "pre")],
+  ["🔗", "Insert link", () => linkDialog()],
+  ["⌫", "Clear formatting", () => { document.execCommand("removeFormat"); document.execCommand("formatBlock", false, "div"); }],
+];
+for (const [label, title, run] of FORMAT) {
+  const b = el("button", "fbtn", label);
+  b.title = title;
+  b.addEventListener("mousedown", (e) => e.preventDefault()); // keep the selection
+  b.addEventListener("click", () => {
+    compose.focus();
+    run();
+    placeholder();
+  });
+  $("fmt").appendChild(b);
+}
+$("fmt-toggle").addEventListener("click", () => {
+  $("fmt").hidden = !$("fmt").hidden;
+  $("fmt-toggle").classList.toggle("on", !$("fmt").hidden);
+  compose.focus();
+});
+
+function linkDialog() {
+  const sel = window.getSelection();
+  const range = sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
+  modal("Insert link", (card, close) => {
+    const url = el("input", "field");
+    url.placeholder = "https://";
+    card.appendChild(url);
+    buttons(card, close, "Insert", () => {
+      const href = url.value.trim();
+      if (!/^(https?:|mailto:)/.test(href)) return toast("Only web and mail links");
+      compose.focus();
+      if (range) {
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      if (range && !range.collapsed) document.execCommand("createLink", false, href);
+      else document.execCommand("insertHTML", false, `<a href="${escapeHtml(href)}">${escapeHtml(href)}</a>`);
+    });
+    setTimeout(() => url.focus(), 0);
+  });
+}
+
+// ---- @mentions ---------------------------------------------------------------
+
+let mention = null; // { node, start, list, at }
+
+// "@word" right before the caret, in a text node
+function mentionQuery() {
+  const sel = window.getSelection();
+  if (!sel.rangeCount || !sel.isCollapsed) return null;
+  const node = sel.anchorNode;
+  if (!node || node.nodeType !== 3 || !compose.contains(node)) return null;
+  const before = node.textContent.slice(0, sel.anchorOffset);
+  const m = before.match(/(?:^|\s)@([^\s@]{0,30})$/);
+  return m ? { node, start: sel.anchorOffset - m[1].length - 1, q: m[1].toLowerCase(), end: sel.anchorOffset } : null;
+}
+
+function mentionPopup() {
+  closeMention();
+  const q = mentionQuery();
+  if (!q) return;
+  const list = info.members
+    .filter(([mri, name]) => name && mri !== window.__TTUYRMSH_ME__)
+    .filter(([, name]) => !q.q || name.toLowerCase().split(/\s+/).some((w) => w.startsWith(q.q)) || name.toLowerCase().includes(q.q))
+    .slice(0, 8);
+  if (!list.length) return;
+  const pop = el("div", "menu mention-pop");
+  pop.id = "mention-pop";
+  list.forEach(([mri, name], i) => {
+    const b = el("button", "mi" + (i === 0 ? " sel" : ""));
+    b.append(avatar(name, "one"), el("span", null, name));
+    b.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      pickMention(i);
+    });
+    pop.appendChild(b);
+  });
+  document.body.appendChild(pop);
+  const r = $("compose").getBoundingClientRect();
+  pop.style.left = r.left + "px";
+  pop.style.top = r.top - pop.offsetHeight - 6 + "px";
+  mention = { ...q, list, at: 0 };
+}
+
+function closeMention() {
+  const p = $("mention-pop");
+  if (p) p.remove();
+  mention = null;
+}
+
+function mentionKey(e) {
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    mention.at = (mention.at + (e.key === "ArrowDown" ? 1 : mention.list.length - 1)) % mention.list.length;
+    [...$("mention-pop").children].forEach((b, i) => b.classList.toggle("sel", i === mention.at));
+  } else if (e.key === "Enter" || e.key === "Tab") {
+    pickMention(mention.at);
+  } else if (e.key === "Escape") {
+    closeMention();
+  } else {
+    return false;
+  }
+  e.preventDefault();
+  return true;
+}
+
+function pickMention(i) {
+  const { node, start, end, list } = mention;
+  const [mri, name] = list[i];
+  closeMention();
+  const range = document.createRange();
+  range.setStart(node, start);
+  range.setEnd(node, end);
+  range.deleteContents();
+  const chip = el("span", "mention", name);
+  chip.contentEditable = "false";
+  chip.dataset.mri = mri;
+  chip.dataset.name = name;
+  const space = document.createTextNode("\u00a0");
+  range.insertNode(space);
+  range.insertNode(chip);
+  const sel = window.getSelection();
+  sel.removeAllRanges();
+  const after = document.createRange();
+  after.setStartAfter(space);
+  sel.addRange(after);
+  placeholder();
+}
+
+// ---- emoji -------------------------------------------------------------------
+
+let emojiList = null;
+
+async function emojiPicker(anchor, pick) {
+  if (!emojiList) emojiList = await invoke("emoji").catch(() => QUICK);
+  closeMenu();
+  const pop = el("div", "menu emoji-pop");
+  pop.id = "menu";
+  const q = el("input", "field");
+  q.placeholder = "Search emoji";
+  const grid = el("div", "emoji-grid");
+  const draw = () => {
+    const f = q.value.trim().toLowerCase();
+    grid.replaceChildren(...emojiList.filter(([name]) => !f || name.includes(f)).slice(0, 240).map(([name, emoji]) => {
+      const b = el("button", "qr", emoji);
+      b.title = name;
+      b.addEventListener("mousedown", (e) => e.preventDefault());
+      b.addEventListener("click", () => {
+        closeMenu();
+        pick(name, emoji);
+      });
+      return b;
+    }));
+  };
+  q.addEventListener("input", draw);
+  pop.append(q, grid);
+  draw();
+  document.body.appendChild(pop);
+  const r = anchor.getBoundingClientRect();
+  pop.style.left = Math.max(8, Math.min(r.right - pop.offsetWidth, innerWidth - pop.offsetWidth - 8)) + "px";
+  pop.style.top = (r.top - pop.offsetHeight - 6 > 8 ? r.top - pop.offsetHeight - 6 : r.bottom + 6) + "px";
+  q.focus();
+}
+
+let savedRange = null;
+compose.addEventListener("blur", () => {
+  const sel = window.getSelection();
+  if (sel.rangeCount && compose.contains(sel.anchorNode)) savedRange = sel.getRangeAt(0).cloneRange();
+});
+
+$("emoji-btn").addEventListener("click", (e) => emojiPicker(e.currentTarget, (_, emoji) => {
+  compose.focus();
+  if (savedRange) {
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(savedRange);
+  }
+  document.execCommand("insertText", false, emoji);
+  placeholder();
+}));
+
+// ---- attachments -------------------------------------------------------------
+
+$("attach").addEventListener("click", async () => {
+  try {
+    attachments.push(...(await invoke("pick_files")));
+    drawAttachments();
+  } catch (e) {
+    toast(`Couldn't attach: ${e}`);
+  }
+});
+
+function drawAttachments() {
+  const box = $("attachments");
+  box.hidden = !attachments.length;
+  box.replaceChildren(...attachments.map((a, i) => {
+    const chip = el("span", "chip");
+    chip.append(icon(a.image ? "smiley" : "paperclip"), el("span", null, a.name));
+    const x = el("button", "x", "×");
+    x.title = "Remove";
+    x.addEventListener("click", () => {
+      attachments.splice(i, 1);
+      drawAttachments();
+    });
+    chip.appendChild(x);
+    return chip;
+  }));
+}
+
+// ---- replying and editing ----------------------------------------------------
+
 let context = null; // { kind: "reply" | "edit", m }
 
 function setContext(kind, m) {
@@ -797,35 +1094,75 @@ function setContext(kind, m) {
   bar.hidden = !context;
   if (!context) return;
   $("context-text").textContent = kind === "edit" ? "Editing your message" : `Replying to ${m.sender || "yourself"}: ${textOf(m).slice(0, 120)}`;
-  if (kind === "edit") {
-    compose.value = textOf(m);
-    grow();
-  }
+  if (kind === "edit") setEditor(m.html); // sanitized in Rust
   compose.focus();
 }
 $("context-x").addEventListener("click", () => {
-  if (context && context.kind === "edit") compose.value = "";
+  if (context && context.kind === "edit") setEditor("");
   setContext(null);
-  grow();
 });
 
-async function sendNow() {
-  const text = compose.value;
-  if (!LIVE || !current || !text.trim()) return;
+// ---- sending -----------------------------------------------------------------
+
+$("schedule").addEventListener("click", (e) => {
+  if (isEmpty() && !attachments.length) return toast("Write the message first");
+  const at = (d) => () => sendNow(d.getTime());
+  const day = (plus, h) => {
+    const d = new Date();
+    d.setDate(d.getDate() + plus);
+    d.setHours(h, 0, 0, 0);
+    return d;
+  };
+  const monday = new Date();
+  monday.setDate(monday.getDate() + ((8 - monday.getDay()) % 7 || 7));
+  monday.setHours(9, 0, 0, 0);
+  const label = (d) => d.toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  const today17 = day(0, 17);
+  showMenu([
+    today17 > Date.now() + 5 * 60e3 && { label: `Later today · ${label(today17)}`, act: at(today17) },
+    { label: `Tomorrow · ${label(day(1, 9))}`, act: at(day(1, 9)) },
+    { label: `Next Monday · ${label(monday)}`, act: at(monday) },
+    { label: "Custom time…", act: () => scheduleDialog() },
+  ].filter(Boolean), e.currentTarget);
+});
+
+function scheduleDialog() {
+  modal("Schedule send", (card, close) => {
+    const when = el("input", "field");
+    when.type = "datetime-local";
+    const d = new Date(Date.now() + 60 * 60e3);
+    d.setMinutes(0, 0, 0);
+    when.value = new Date(d - d.getTimezoneOffset() * 60e3).toISOString().slice(0, 16);
+    card.appendChild(when);
+    buttons(card, close, "Schedule", () => {
+      const ms = new Date(when.value).getTime();
+      if (!(ms > Date.now())) return toast("That time has passed");
+      sendNow(ms);
+    });
+  });
+}
+
+async function sendNow(atMs) {
+  if (!LIVE || !current || (isEmpty() && !attachments.length)) return;
   const chat = current;
   const ctx = context;
-  compose.value = "";
-  grow();
+  const { html: raw, people } = composed();
+  const files = attachments;
+  setEditor("");
+  attachments = [];
+  drawAttachments();
+  drafts.delete(chat.id);
   typingSent = 0;
   setContext(null);
+  closeMention();
   if (ctx && ctx.kind === "edit") {
     const m = ctx.m;
     const before = m.html;
-    m.html = (await invoke("draft", { text })).html;
+    m.html = (await invoke("draft", { html: raw })).html;
     m.edited = true;
     redrawMsg(m);
     try {
-      m.html = await invoke("edit", { conv: chat.id, id: String(m.id), text });
+      m.html = await invoke("edit", { conv: chat.id, id: String(m.id), html: raw, people });
       redrawMsg(m);
     } catch (e) {
       m.html = before;
@@ -834,15 +1171,29 @@ async function sendNow() {
     }
     return;
   }
-  if (!atNewest) await openChat(chat.id); // what you send goes at the bottom
-  const { html, cmid } = await invoke("draft", { text });
-  if (chat !== current) return;
-  const now = Date.now();
+  const { html, cmid } = await invoke("draft", { html: raw });
   const reply = ctx && ctx.kind === "reply"
     ? { id: String(ctx.m.id), mri: ctx.m.sender_mri, name: ctx.m.sender, html: ctx.m.html }
     : null;
+  if (atMs) {
+    try {
+      await invoke("send", { conv: chat.id, html: raw, people, cmid, reply, attachments: files, atMs });
+      toast(`Scheduled for ${new Date(atMs).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })}`);
+    } catch (e) {
+      toast(`Couldn't schedule: ${e}`);
+      setEditor(raw);
+    }
+    return;
+  }
+  if (!atNewest) await openChat(chat.id); // what you send goes at the bottom
+  if (chat !== current) return;
+  const now = Date.now();
   const quote = reply ? `<blockquote><b>${escapeHtml(reply.name)}</b><br>${escapeHtml(textOf(ctx.m).slice(0, 120))}</blockquote>` : "";
-  const echo = { id: now, cmid, sender: "", mine: true, ms: now, html: quote + html, edited: false, deleted: false, reactions: [], files: [], pending: true, text, reply };
+  const echo = {
+    id: now, cmid, sender: "", mine: true, ms: now, html: quote + html, edited: false, deleted: false, reactions: [],
+    files: files.map((f) => ({ name: f.name, kind: f.image ? "image" : "", url: null })),
+    pending: true, raw, people, reply, attachments: files,
+  };
   msgs.push(echo);
   $("msgs").appendChild(item(msgs.length - 1));
   const box = $("messages");
@@ -852,8 +1203,9 @@ async function sendNow() {
 
 async function deliver(chat, echo) {
   try {
-    await invoke("send", { conv: chat.id, text: echo.text, cmid: echo.cmid, reply: echo.reply });
+    await invoke("send", { conv: chat.id, html: echo.raw, people: echo.people, cmid: echo.cmid, reply: echo.reply, attachments: echo.attachments, atMs: null });
   } catch (e) {
+    if (BENCH) invoke("ready", { what: `send failed: ${e}`, at: Date.now() });
     echo.pending = false;
     echo.failed = String(e);
     redrawEcho(chat, echo);
@@ -904,7 +1256,7 @@ $("join").addEventListener("click", () => {
   const sends = Number(new URLSearchParams(location.search).get("send") || 0);
   for (let i = 0; i < sends; i++) {
     await new Promise((r) => setTimeout(r, 4000));
-    compose.value = `ttuyrmsh gui send ${i + 1}`;
+    setEditor(`<b>ttuyrmsh</b> gui send <i>${i + 1}</i>`);
     invoke("ready", { what: `sending ${i + 1}`, at: Date.now() });
     await sendNow();
   }

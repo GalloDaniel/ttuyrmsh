@@ -164,11 +164,33 @@ pub struct Draft {
     cmid: String,
 }
 
-/// What the composer's text becomes: the page shows it at once (the echo),
-/// sends it with `send`, and finds the server's copy by `cmid`.
+/// What the composer's HTML looks like once sent, for the echo the page
+/// shows at once (it finds the server's copy by `cmid`).
 #[tauri::command]
-pub fn draft(text: String) -> Draft {
-    Draft { html: crate::sanitize(&html::from_markdown(&text)), cmid: chatsvc::new_client_message_id() }
+pub fn draft(html: String) -> Draft {
+    Draft { html: crate::sanitize(&outgoing(&html)), cmid: chatsvc::new_client_message_id() }
+}
+
+/// The composer's HTML, cut down to what Teams' own composer sends. The
+/// page's mention chips arrive as "@Name" text, which `with_mentions`
+/// turns into Teams mentions.
+pub(crate) fn outgoing(html: &str) -> String {
+    let tags: std::collections::HashSet<&str> = [
+        "p", "div", "br", "b", "strong", "i", "em", "u", "s", "strike", "del", "ul", "ol", "li", "blockquote", "pre",
+        "code", "a",
+    ]
+    .into_iter()
+    .collect();
+    let clean = ammonia::Builder::default()
+        .tags(tags)
+        .tag_attributes(std::collections::HashMap::from([("a", std::collections::HashSet::from(["href"]))]))
+        .url_schemes(["http", "https", "mailto"].into_iter().collect())
+        .link_rel(None)
+        .clean(html)
+        .to_string();
+    // WebKit's editor writes lines as <div>s and a blank one as <div><br></div>
+    let clean = clean.replace("<div><br></div>", "<p>&nbsp;</p>").replace("<div>", "<p>").replace("</div>", "</p>");
+    if clean.trim_start().starts_with('<') { clean } else { format!("<p>{clean}</p>") }
 }
 
 /// The message a reply quotes.
@@ -180,23 +202,105 @@ pub struct Quote {
     html: String,
 }
 
+/// Someone mentioned in the composer.
+#[derive(serde::Deserialize)]
+pub struct Person {
+    name: String,
+    mri: String,
+}
+
+/// A file picked or pasted, waiting in the composer.
+#[derive(Serialize, serde::Deserialize, Clone)]
+pub struct Attachment {
+    path: String,
+    name: String,
+    image: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
-pub async fn send(h: AppHandle, conv: String, text: String, cmid: String, reply: Option<Quote>) -> Result<Option<String>, String> {
+pub async fn send(
+    h: AppHandle,
+    conv: String,
+    html: String,
+    people: Vec<Person>,
+    cmid: String,
+    reply: Option<Quote>,
+    attachments: Vec<Attachment>,
+    at_ms: Option<i64>,
+) -> Result<Option<String>, String> {
     let app = h.state::<App>();
     let b = live(&app)?;
-    if text.trim().is_empty() {
-        return Err("empty".into());
+    let mut body = outgoing(&html);
+    if let Some(q) = &reply {
+        body = html::reply_with(&q.id, &q.mri, &q.name, &q.html, &body);
+    }
+    let people: Vec<html::Mention> = people.into_iter().map(|p| html::Mention { name: p.name, mri: p.mri, contact: false }).collect();
+    let (mut body, mentions) = html::with_mentions(&body, &people);
+    let s = fresh_session(&b).await?;
+    let mut files = Vec::new();
+    for a in &attachments {
+        let bytes = std::fs::read(&a.path).map_err(|e| format!("reading {}: {e}", a.name))?;
+        if a.image && ttuyrmsh_core::upload::image_kind(&bytes).is_some() {
+            body.push_str(&ttuyrmsh_core::upload::image(&b.http, &s, &conv, &a.name, bytes).await.map_err(err)?);
+        } else {
+            // the lock only for the token: the upload may take long
+            let token = b.session.lock().await.token_for(&b.http, share::GRAPH_RESOURCE).await.map_err(err)?;
+            files.push(share::file(&b.http, &token, &a.name, bytes).await.map_err(err)?);
+        }
     }
     let client = b.client(&app).await.map_err(err)?;
-    let name = b.session.lock().await.display_name.clone();
-    let body = match &reply {
-        Some(q) => html::reply_html(&q.id, &q.mri, &q.name, &q.html, &text),
-        None => html::from_markdown(&text),
-    };
-    let props = serde_json::json!({ "importance": "", "subject": "" });
-    let sent = client.send_with_properties(&conv, &body, &name, &cmid, props).await.map_err(err)?;
+    if let Some(at) = at_ms {
+        let at = chrono::DateTime::from_timestamp_millis(at).ok_or("a bad time")?;
+        let id = client.schedule(&conv, &app.me, &s.display_name, &body, &mentions, &cmid, at).await.map_err(err)?;
+        return Ok(Some(id));
+    }
+    let mut props = serde_json::json!({ "importance": "", "subject": "", "mentions": mentions });
+    if !files.is_empty() {
+        props["files"] = serde_json::json!(serde_json::Value::Array(files).to_string());
+    }
+    let sent = client.send_with_properties(&conv, &body, &s.display_name, &cmid, props).await.map_err(err)?;
     b.wake.notify_one();
     Ok(sent)
+}
+
+/// Files to attach, from the system's file chooser (their bytes stay in
+/// Rust: the page only lists them).
+#[tauri::command]
+pub async fn pick_files(h: AppHandle) -> Result<Vec<Attachment>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    h.dialog().file().set_title("Attach files").pick_files(move |p| {
+        let _ = tx.send(p);
+    });
+    let picked = rx.await.map_err(|e| e.to_string())?.unwrap_or_default();
+    Ok(picked
+        .into_iter()
+        .filter_map(|f| f.into_path().ok())
+        .map(|p| {
+            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+            let image = std::fs::read(&p).ok().is_some_and(|b| ttuyrmsh_core::upload::image_kind(&b).is_some());
+            Attachment { path: p.to_string_lossy().into_owned(), name, image }
+        })
+        .collect())
+}
+
+/// An image pasted into the composer (base64): kept in the private image
+/// folder until sent.
+#[tauri::command]
+pub fn paste_image(data: String) -> Result<Attachment, String> {
+    let bytes = base64::engine::general_purpose::STANDARD.decode(data).map_err(|e| e.to_string())?;
+    let kind = ttuyrmsh_core::upload::image_kind(&bytes).ok_or("not an image")?;
+    let name = format!("pasted-{}.{kind}", chrono::Local::now().format("%Y%m%d-%H%M%S"));
+    let path = media::image_dir().map_err(err)?.join(&name);
+    ttuyrmsh_core::session::write_private(&path, &bytes).map_err(err)?;
+    Ok(Attachment { path: path.to_string_lossy().into_owned(), name, image: true })
+}
+
+/// (name, emoji) for the pickers.
+#[tauri::command]
+pub fn emoji() -> Vec<(&'static str, &'static str)> {
+    ttuyrmsh_core::reactions::picker()
 }
 
 /// The composer is being typed in (the page sends this every few seconds
@@ -346,14 +450,14 @@ pub async fn react(h: AppHandle, conv: String, id: String, key: String, add: boo
     Ok(())
 }
 
-/// Replaces the text of one of your messages; returns the new body as the
-/// page shows it.
+/// Replaces one of your messages; returns the new body as the page shows it.
 #[tauri::command]
-pub async fn edit(h: AppHandle, conv: String, id: String, text: String) -> Result<String, String> {
+pub async fn edit(h: AppHandle, conv: String, id: String, html: String, people: Vec<Person>) -> Result<String, String> {
     let (b, c) = client_of(&h).await?;
     let name = b.session.lock().await.display_name.clone();
-    let body = html::from_markdown(&text);
-    c.edit(&conv, &id, &body, &name, "").await.map_err(err)?;
+    let people: Vec<html::Mention> = people.into_iter().map(|p| html::Mention { name: p.name, mri: p.mri, contact: false }).collect();
+    let (body, mentions) = html::with_mentions(&outgoing(&html), &people);
+    c.edit(&conv, &id, &body, &name, &mentions).await.map_err(err)?;
     b.wake.notify_one();
     Ok(crate::sanitize(&body))
 }
@@ -534,4 +638,19 @@ pub async fn media_response(h: &AppHandle, path: &str) -> tauri::http::Response<
         .header("Cache-Control", "max-age=86400")
         .body(bytes)
         .unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::outgoing;
+
+    #[test]
+    fn the_editor_html_becomes_what_teams_sends() {
+        assert_eq!(outgoing("oi"), "<p>oi</p>");
+        assert_eq!(outgoing("<div><b>a</b></div><div><br></div><div>b</div>"), "<p><b>a</b></p><p>&nbsp;</p><p>b</p>");
+        assert_eq!(outgoing(r#"<p style="color:red" onclick="x()">a<script>x()</script></p>"#), "<p>a</p>");
+        assert_eq!(outgoing(r#"<a href="https://x.y" target="_blank">l</a>"#), r#"<a href="https://x.y">l</a>"#);
+        assert_eq!(outgoing(r#"<a href="javascript:x()">l</a>"#), "<a>l</a>");
+        assert_eq!(outgoing("<ul><li>a</li></ul><blockquote>q</blockquote><pre>c</pre>"), "<ul><li>a</li></ul><blockquote>q</blockquote><pre>c</pre>");
+    }
 }

@@ -162,7 +162,7 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 .typing { height: 18px; padding: 0 24px; max-width: 1100px; width: 100%; margin: 0 auto; font-size: 12px; color: var(--fg2); }
 .composer { padding: 2px 24px 20px; }
 .composer .box {
-  max-width: 1052px; margin: 0 auto; display: flex; align-items: flex-end; gap: 8px;
+  max-width: 1052px; margin: 0 auto; display: flex; flex-direction: column; gap: 4px;
   background: var(--card); border-radius: 6px; padding: 6px 8px 6px 14px;
   box-shadow: 0 1px 2px rgba(0,0,0,.1);
 }
@@ -240,3 +240,34 @@ button.react { cursor: pointer; }
   border-radius: 4px; font-size: 12px; color: var(--fg2);
 }
 .context span { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+
+/* ---- composer ---- */
+.composer .row { display: flex; align-items: flex-end; gap: 8px; }
+.editor {
+  position: relative; flex: 1; min-height: 20px; max-height: 188px; overflow-y: auto; padding: 6px 0; outline: 0;
+  line-height: 20px; overflow-wrap: anywhere; color: var(--fg);
+}
+.editor.blank::before { content: attr(data-placeholder); color: var(--fg3); pointer-events: none; position: absolute; }
+.editor p, .editor div { margin: 0; }
+.editor blockquote { margin: 2px 0; padding: 2px 10px; border-left: 3px solid var(--fg3); color: var(--fg2); }
+.editor pre { margin: 2px 0; padding: 6px; background: #f0f0f0; border-radius: 4px; font-family: monospace; font-size: 13px; }
+.editor a { color: var(--brand); }
+.editor .mention, .body .mention { color: var(--brand); font-weight: 600; }
+.fmt { display: flex; gap: 2px; padding-bottom: 4px; border-bottom: 1px solid var(--line); }
+.fbtn { min-width: 30px; height: 28px; border-radius: 4px; font-weight: 600; color: var(--fg2); }
+.fbtn:hover { background: var(--hover); color: var(--brand); }
+#fmt-toggle.on { color: var(--brand); background: var(--brand-bg); }
+.attachments { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip {
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 4px 3px 8px; border-radius: 4px;
+  background: var(--bg); border: 1px solid var(--line); font-size: 12px;
+}
+.chip .ico { width: 14px; height: 14px; }
+.chip .x { width: 20px; height: 20px; border-radius: 3px; }
+.chip .x:hover { background: var(--hover); }
+.mention-pop .mi { display: flex; align-items: center; gap: 8px; }
+.mention-pop .mi.sel { background: var(--brand-bg); }
+.mention-pop .avatar { width: 24px; height: 24px; font-size: 10px; }
+.emoji-pop { width: 340px; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+.emoji-grid { display: grid; grid-template-columns: repeat(9, 1fr); max-height: 240px; overflow-y: auto; }
+.prev .draft { color: #c50f1f; font-weight: 600; }

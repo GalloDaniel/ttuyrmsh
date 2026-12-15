@@ -275,6 +275,12 @@ const KNOWN_KEYS: &[&str] = &[
 ];
 
 /// Best effort emoji for a reaction key; unknown keys come back as `:key:`.
+/// Every named emoji once, by its first (sent) name: what a picker offers.
+pub fn picker() -> Vec<(&'static str, &'static str)> {
+    let mut seen = std::collections::HashSet::new();
+    NAMED.iter().filter(|(_, e)| seen.insert(*e)).copied().collect()
+}
+
 pub fn emoji_for(key: &str) -> String {
     // the organization's own emoji ("name;id"): the name, kept short
     if let Some((name, _)) = key.split_once(';') {

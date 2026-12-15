@@ -66,9 +66,10 @@ MOCK = """
         if (a.before != null) all = all.filter((m) => m.id < a.before);
         return all.slice(-a.limit);
       }
-      case "draft": return { html: "<p>" + a.text.replace(/[&<>]/g, (c) => "&#" + c.charCodeAt(0) + ";") + "</p>", cmid: "echo" + Date.now() };
+      case "draft": return { html: a.html, cmid: "echo" + Date.now() };
+      case "emoji": return [["like", "👍"], ["heart", "❤️"], ["laugh", "😆"], ["surprised", "😮"], ["sad", "😢"], ["angry", "😠"], ["fire", "🔥"], ["party", "🎉"], ["clap", "👏"], ["rocket", "🚀"]];
       case "send": return new Promise(() => {});  // stays "Sending…" in the picture
-      case "chat_info": return { pinned: [], members: [], meeting: a.conv.startsWith("19:meeting") };
+      case "chat_info": return { pinned: [], members: [["8:orgid:1", "Ana Souza"], ["8:orgid:2", "Bia Rocha"], ["8:orgid:3", "Caio Lima"]], meeting: a.conv.startsWith("19:meeting") };
       case "saved_ids": return [];
       default: return null;
     }
@@ -79,18 +80,25 @@ MOCK = """
 
 SCENE = """
 (async () => {
-  await new Promise((r) => setTimeout(r, 300));
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  await wait(300);
   document.querySelector('[data-id="19:design@thread.v2"]').click();
-  await new Promise((r) => setTimeout(r, 300));
+  await wait(300);
   const c = document.getElementById("compose");
-  c.value = "Ajusto hoje 👍";
+  c.focus();
+  document.execCommand("insertText", false, "Ajusto hoje 👍");
   c.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-  await new Promise((r) => setTimeout(r, 200));
+  await wait(200);
   window.__emit("typing", { conv: "19:design@thread.v2", name: "Ana Souza", still: true });
   const bia = [...document.querySelectorAll(".msg")].filter((r) => r.textContent.includes("espaçamento")).pop();
-  bia.querySelector(".more").click();
   setContext("reply", bia.msg);
-  c.value = "E sobre o tema escuro…";
+  document.getElementById("fmt-toggle").click();
+  c.focus();
+  document.execCommand("insertText", false, "E sobre o tema escuro, ");
+  document.execCommand("bold");
+  document.execCommand("insertText", false, "alguém");
+  document.execCommand("bold");
+  document.execCommand("insertText", false, " já viu? @b");
   c.dispatchEvent(new Event("input"));
   return true;
 })()

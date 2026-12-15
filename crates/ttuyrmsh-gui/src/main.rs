@@ -345,9 +345,10 @@ fn main() {
     }
     // JSON is a JS expression: the page finds its first screen ready
     let first = format!(
-        "window.__TTUYRMSH_CHATS__ = {}; window.__TTUYRMSH_LIVE__ = {};",
+        "window.__TTUYRMSH_CHATS__ = {}; window.__TTUYRMSH_LIVE__ = {}; window.__TTUYRMSH_ME__ = {};",
         serde_json::to_string(&chat_rows(&app).unwrap_or_default()).unwrap_or_else(|_| "null".into()),
         app.live.get().is_some(),
+        serde_json::to_string(&app.me).unwrap_or_else(|_| "\"\"".into()),
     );
     // for the benchmark: open this chat straight away
     let open = std::env::var("TTUYRMSH_GUI_OPEN").unwrap_or_default();
@@ -382,7 +383,11 @@ fn main() {
             live::chat_info,
             live::open_image,
             live::open_file,
+            live::pick_files,
+            live::paste_image,
+            live::emoji,
         ])
+        .plugin(tauri_plugin_dialog::init())
         .register_asynchronous_uri_scheme_protocol("media", |ctx, req, responder| {
             let h = ctx.app_handle().clone();
             let path = req.uri().path().to_string();

@@ -661,11 +661,11 @@ there when the other needs it. Checked items are done in the GUI.
 - [x] Thread and call events as quiet lines (wording now in the core);
       meeting Join
 - [x] Reactions: chips toggle, quick reactions on hover
-- [ ] Reactions: the picker of every emoji
+- [x] Reactions: the picker of every emoji (`reactions::picker`)
 - [x] Message menu: reply, edit (also ↑ in an empty box), delete, forward,
       copy text and link, save, pin, remind, mark unread, edit history
-- [ ] Composer: formatting, mentions, attachments (files, pasted images),
-      scheduled send, drafts kept per chat
+- [x] Composer: formatting, mentions, attachments (files, pasted images),
+      scheduled send, drafts kept per chat, emoji
 - [ ] Chat list: sections (Teams folders), filters, chat menu (read,
       unread, pin, mute, hide, nickname, tags, note, copy link)
 - [ ] Older history from the service when the cache runs out
