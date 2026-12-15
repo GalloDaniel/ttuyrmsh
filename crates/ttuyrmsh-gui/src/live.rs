@@ -704,7 +704,7 @@ pub async fn open_file(h: AppHandle, url: String, name: String) -> Result<String
     Ok(path.to_string_lossy().into_owned())
 }
 
-async fn fresh_session(b: &Backend) -> Result<Session, String> {
+pub(crate) async fn fresh_session(b: &Backend) -> Result<Session, String> {
     let mut s = b.session.lock().await;
     s.ensure_fresh(&b.http).await.map_err(err)?;
     Ok(s.clone())

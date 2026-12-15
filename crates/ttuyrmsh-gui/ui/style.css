@@ -380,3 +380,35 @@ blockquote.quote[data-mid]:hover { border-left-color: var(--brand); }
 .sched .bubble { border: 1px dashed var(--brand); background: var(--card); }
 .sched .meta .ico { width: 13px; height: 13px; color: var(--brand); }
 .modal .editor.field { min-height: 60px; margin-bottom: 8px; display: block; }
+
+/* ---- people ---- */
+.conv-name { display: flex; flex-direction: column; min-width: 0; }
+.conv-sub { display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--fg2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.conv-sub:empty { display: none; }
+.pdot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; flex: none; border: 1.5px solid var(--card); }
+.who.link { cursor: pointer; }
+.who.link:hover { color: var(--brand); text-decoration: underline; }
+.me { position: absolute; right: 16px; display: flex; align-items: center; }
+.me .avatar { width: 30px; height: 30px; font-size: 11px; }
+.me .dot { position: absolute; right: -1px; bottom: -1px; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--bg); }
+.offline { right: 60px; }
+.card.profile { width: 360px; }
+.pc-top { display: flex; gap: 14px; align-items: center; margin-bottom: 12px; }
+.avatar.big { width: 56px; height: 56px; font-size: 20px; }
+.pc-id h3 { margin: 0 0 4px; font-size: 18px; }
+.pc-pres { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--fg2); }
+.pc-note { margin: 0 0 10px; padding: 8px 10px; background: var(--bg); border-radius: 6px; font-size: 13px; }
+.pc-rows { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; }
+.pc-row { display: flex; gap: 10px; align-items: center; font-size: 13px; }
+.pc-row .k { width: 84px; color: var(--fg2); flex: none; }
+.pc-row .v { flex: 1; overflow-wrap: anywhere; }
+.members { list-style: none; margin: 0 0 12px; padding: 0; max-height: 50vh; overflow-y: auto; }
+.member { display: flex; align-items: center; gap: 8px; padding: 2px 0; }
+.m-name { display: flex; align-items: center; gap: 8px; flex: 1; text-align: left; padding: 4px; border-radius: 4px; min-width: 0; }
+.m-name:hover { background: var(--hover); }
+.m-name .avatar { width: 28px; height: 28px; font-size: 10px; }
+.found { position: static; box-shadow: none; border: 0; padding: 0; margin: 6px 0; max-height: 240px; overflow-y: auto; list-style: none; }
+.found .mi { display: flex; align-items: center; gap: 8px; width: 100%; }
+.found .avatar { width: 26px; height: 26px; font-size: 10px; }
+.found .detail { margin-left: auto; color: var(--fg3); font-size: 12px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; max-width: 45%; }
+.modal .field { width: 100%; box-sizing: border-box; margin-bottom: 8px; }

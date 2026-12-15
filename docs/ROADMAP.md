@@ -684,7 +684,11 @@ there when the other needs it. Checked items are done in the GUI.
 - [x] Calls: the call log; a click opens the chat
 - [x] Saved (with our due dates), Reminders (done, later, remove), and
       scheduled messages at the end of their chat (edit, cancel)
-- [ ] People: new chat or group, profile card, presence, your status
+- [x] People: new chat (Ctrl+N; a group is made with its first message),
+      the profile card (an author's name, a 1:1's title), presence under a
+      1:1's title, a group's members (add, remove, rename, leave), your
+      status and status message. Read paths checked on the account; the
+      writes others see (groups, status) only through the TUI's same core
 - [ ] Desktop notifications
 - Activity is left out, as in the TUI (see Out for now)
 - [ ] AI: summarize, rewrite

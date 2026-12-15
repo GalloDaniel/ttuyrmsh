@@ -12,6 +12,7 @@
 mod find;
 mod list;
 mod panels;
+mod people;
 mod live;
 
 use std::collections::{HashMap, HashSet};
@@ -409,10 +410,12 @@ fn main() {
     }
     // JSON is a JS expression: the page finds its first screen ready
     let first = format!(
-        "window.__TTUYRMSH_CHATS__ = {}; window.__TTUYRMSH_LIVE__ = {}; window.__TTUYRMSH_ME__ = {};",
+        "window.__TTUYRMSH_CHATS__ = {}; window.__TTUYRMSH_LIVE__ = {}; window.__TTUYRMSH_ME__ = {}; window.__TTUYRMSH_MYNAME__ = {};",
         serde_json::to_string(&chat_rows(&app).unwrap_or_default()).unwrap_or_else(|_| "null".into()),
         app.live.get().is_some(),
         serde_json::to_string(&app.me).unwrap_or_else(|_| "\"\"".into()),
+        serde_json::to_string(&app.names.read().ok().and_then(|n| n.get(&app.me).map(str::to_string)).unwrap_or_else(|| "Me".into()))
+            .unwrap_or_else(|_| "\"Me\"".into()),
     );
     // for the benchmark: open this chat straight away
     let open = std::env::var("TTUYRMSH_GUI_OPEN").unwrap_or_default();
@@ -466,6 +469,17 @@ fn main() {
             panels::agenda,
             panels::respond,
             panels::delete_event,
+            people::people_search,
+            people::presence,
+            people::profile,
+            people::create_group,
+            people::rename,
+            people::add_member,
+            people::remove_member,
+            people::leave,
+            people::set_status,
+            people::set_note,
+            people::statuses,
             list::sections,
             list::move_chat,
             list::mute,

@@ -327,6 +327,7 @@ async function openChat(id) {
   $("empty").hidden = true;
   $("conv").hidden = false;
   $("conv-title").textContent = c.title;
+  drawSub(c);
   $("conv-avatar").replaceWith(Object.assign(avatar(c.title, c.kind), { id: "conv-avatar" }));
   $("msgs").replaceChildren();
   drawTyping();
@@ -1018,6 +1019,304 @@ function editScheduled(s) {
   });
 }
 
+// ---- people ------------------------------------------------------------------
+// Presence and the profile card, a group's members, new chats and groups,
+// and your status, as the TUI's people panel and status menu.
+
+const AVAIL = {
+  Available: ["Available", "#6bb700"], AvailableIdle: ["Available", "#6bb700"],
+  Busy: ["Busy", "#c4314b"], BusyIdle: ["Busy", "#c4314b"], InACall: ["In a call", "#c4314b"], InAMeeting: ["In a meeting", "#c4314b"],
+  DoNotDisturb: ["Do not disturb", "#c4314b"], Presenting: ["Presenting", "#c4314b"], Focusing: ["Focusing", "#c4314b"],
+  Away: ["Away", "#ffaa44"], BeRightBack: ["Be right back", "#ffaa44"],
+  Offline: ["Offline", "#8a8886"], PresenceUnknown: ["Unknown", "#8a8886"],
+};
+const availOf = (p) => AVAIL[p && (p.activity in AVAIL ? p.activity : p.availability)] || [p ? p.availability : "Unknown", "#8a8886"];
+
+function dot(p) {
+  const d = el("span", "pdot");
+  d.style.background = availOf(p)[1];
+  d.title = availOf(p)[0];
+  return d;
+}
+
+// under the title: a 1:1's presence and status message; a group's people
+async function drawSub(c) {
+  const sub = $("conv-sub");
+  sub.replaceChildren();
+  if (!LIVE) return;
+  if (c.kind === "one" && c.key.startsWith("8:")) {
+    const p = (await invoke("presence", { mris: [c.key] }).catch(() => ({})))[c.key];
+    if (current !== c || !p) return;
+    sub.append(dot(p), el("span", null, availOf(p)[0] + (p.out_of_office ? " · Out of office" : "") + (p.note ? ` · ${p.note.replace(/<[^>]*>/g, "")}` : "")));
+  }
+}
+
+$("conv-title").addEventListener("click", () => current && current.kind === "one" && current.key.startsWith("8:") && profileCard(current.key));
+
+async function profileCard(mri) {
+  if (!LIVE) return toast("Offline: showing the cache");
+  modal("", async (card, close) => {
+    card.classList.add("profile");
+    card.appendChild(el("p", "hint", "Loading…"));
+    let p;
+    try {
+      p = await invoke("profile", { mri });
+    } catch (e) {
+      card.replaceChildren(el("p", "hint", `Couldn't read the profile: ${e}`));
+      return;
+    }
+    const top = el("div", "pc-top");
+    const av = avatar(p.name, "one");
+    av.classList.add("big");
+    const id = el("div", "pc-id");
+    id.append(el("h3", null, p.name + (p.guest ? " (Guest)" : "")));
+    if (p.presence) {
+      const line = el("div", "pc-pres");
+      line.append(dot(p.presence), el("span", null, availOf(p.presence)[0] + (p.presence.out_of_office ? " · Out of office" : "")));
+      id.appendChild(line);
+    }
+    top.append(av, id);
+    const rows = el("div", "pc-rows");
+    if (p.presence && p.presence.note) rows.appendChild(el("p", "pc-note", p.presence.note.replace(/<[^>]*>/g, "")));
+    for (const [label, v] of [["Job", p.job], ["Department", p.department], ["Company", p.company], ["Email", p.email]]) {
+      if (!v) continue;
+      const r = el("div", "pc-row");
+      r.append(el("span", "k", label), el("span", "v", v));
+      if (label === "Email") {
+        const b = itemButton("Copy", "Copy the address", () => { copy(v); toast("Copied"); });
+        r.appendChild(b);
+      }
+      rows.appendChild(r);
+    }
+    const chat = itemButton(mri === window.__TTUYRMSH_ME__ ? "Your notes" : "Chat", "Your chat with them", async () => {
+      close();
+      const [cid, title] = await invoke("chat_with", { mri });
+      openById(cid, title, mri === window.__TTUYRMSH_ME__ ? "notes" : "one");
+    });
+    card.replaceChildren(top, rows, chat);
+  });
+}
+
+// the header's people button: a 1:1's card; a group's members
+$("people-btn").addEventListener("click", () => {
+  if (!current) return;
+  if (current.kind === "one" && current.key.startsWith("8:")) return profileCard(current.key);
+  membersDialog(current);
+});
+$("more-btn").addEventListener("click", (e) => current && chatMenu(current, e.currentTarget));
+
+function membersDialog(c) {
+  if (!LIVE) return toast("Offline: showing the cache");
+  modal(`People · ${c.title}`, async (card, close) => {
+    const list = el("ul", "members");
+    card.appendChild(list);
+    const draw = async () => {
+      const i = await invoke("chat_info", { conv: c.id }).catch(() => null);
+      if (!i) return list.replaceChildren(el("li", "hint", "Couldn't read the members"));
+      if (current === c) info.members = i.members;
+      const pres = await invoke("presence", { mris: i.members.map(([m]) => m) }).catch(() => ({}));
+      const me = window.__TTUYRMSH_ME__;
+      const sorted = [...i.members].sort((a, b) => (a[0] === me) - (b[0] === me) || a[1].localeCompare(b[1]));
+      list.replaceChildren(...sorted.map(([mri, name]) => {
+        const li = el("li", "member");
+        const n = el("button", "m-name");
+        n.append(avatar(name || "?", "one"), dot(pres[mri]), el("span", null, mri === me ? `${name} (you)` : name || mri));
+        n.addEventListener("click", () => profileCard(mri));
+        li.appendChild(n);
+        if (c.kind === "group" && mri !== me) {
+          li.appendChild(itemButton("Remove", `Remove ${name} from the group`, () => confirmDialog(`Remove ${name} from the group?`, "Remove", async () => {
+            try {
+              await invoke("remove_member", { conv: c.id, mri });
+              toast(`Removed ${name}`);
+              draw();
+            } catch (e) {
+              toast(String(e));
+            }
+          })));
+        }
+        return li;
+      }));
+    };
+    draw();
+    if (c.kind !== "group") return;
+    const tools = el("div", "hit-tools");
+    tools.append(
+      itemButton("Add people", "Add someone to the group", () => pickPeople("Add to the group", "Add", [], async (picked) => {
+        for (const p of picked) {
+          try {
+            await invoke("add_member", { conv: c.id, mri: p.mri });
+          } catch (e) {
+            toast(String(e));
+          }
+        }
+        toast(`Added ${picked.map((p) => p.name).join(", ")}`);
+        draw();
+      })),
+      itemButton("Rename", "The group's name (empty: the members' names)", () => modal("Rename the group", (card2, close2) => {
+        const input = el("input", "field");
+        input.value = c.real !== c.title ? "" : c.title;
+        card2.appendChild(input);
+        buttons(card2, close2, "Save", async () => {
+          try {
+            await invoke("rename", { conv: c.id, topic: input.value });
+            toast("Renamed");
+          } catch (e) {
+            toast(String(e));
+          }
+        });
+        setTimeout(() => input.focus(), 0);
+      })),
+      itemButton("Leave", "You stop getting its messages", () => confirmDialog("Leave the group? You stop getting its messages.", "Leave", async () => {
+        try {
+          await invoke("leave", { conv: c.id });
+          close();
+          toast("You left the group");
+        } catch (e) {
+          toast(String(e));
+        }
+      })),
+    );
+    card.appendChild(tools);
+  });
+}
+
+// a people picker: names as you type (known here, then the organization's)
+function pickPeople(title, label, start, done, extra) {
+  modal(title, (card, close) => {
+    const picked = [...start];
+    const chips = el("div", "attachments");
+    const input = el("input", "field");
+    input.placeholder = "Type a name or address";
+    const found = el("ul", "menu found");
+    const drawChips = () => chips.replaceChildren(...picked.map((p, i) => {
+      const chip = el("span", "chip");
+      chip.appendChild(el("span", null, p.name));
+      const x = el("button", "x", "×");
+      x.addEventListener("click", () => {
+        picked.splice(i, 1);
+        drawChips();
+      });
+      chip.appendChild(x);
+      return chip;
+    }));
+    let timer, asked = 0;
+    input.addEventListener("input", () => {
+      clearTimeout(timer);
+      timer = setTimeout(async () => {
+        const q = input.value.trim();
+        const n = ++asked;
+        const list = q ? await invoke("people_search", { q }).catch(() => []) : [];
+        if (n !== asked) return;
+        found.replaceChildren(...list.filter((p) => !picked.some((x) => x.mri === p.mri)).map((p) => {
+          const b = el("button", "mi");
+          b.append(avatar(p.name, "one"), el("span", null, p.name), el("span", "detail", p.detail));
+          b.addEventListener("click", () => {
+            picked.push(p);
+            drawChips();
+            input.value = "";
+            found.replaceChildren();
+            input.focus();
+          });
+          return b;
+        }));
+      }, 200);
+    });
+    card.append(chips, input, found);
+    const more = extra ? extra(card, picked) : null;
+    buttons(card, close, label, () => {
+      if (!picked.length) return toast("Pick someone first");
+      done(picked, more);
+    });
+    setTimeout(() => input.focus(), 0);
+  });
+}
+
+// a new chat: one person opens your 1:1; more make a group with its first
+// message, as Teams
+function newChat() {
+  if (!LIVE) return toast("Offline: showing the cache");
+  pickPeople("New chat", "Start chat", [], async (picked, nameBox) => {
+    if (picked.length === 1) {
+      const [id, title] = await invoke("chat_with", { mri: picked[0].mri });
+      return openById(id, title, "one");
+    }
+    const topic = nameBox.value.trim();
+    const id = `new:group:${Date.now()}`;
+    const title = topic || picked.map((p) => p.name.split(" ")[0]).join(", ");
+    chats.unshift({ id, title, real: title, kind: "group", preview: "", ms: Date.now(), unread: false, muted: false, tags: [], hidden: false, read_ms: 0, key: id, link: "", fresh: { members: picked.map((p) => p.mri), topic } });
+    drawChats();
+    await openChat(id);
+    toast("The group is made with its first message");
+  }, (card) => {
+    const name = el("input", "field");
+    name.placeholder = "Group name (optional, for more than one person)";
+    card.appendChild(name);
+    return name;
+  });
+}
+$("new-chat").addEventListener("click", newChat);
+document.addEventListener("keydown", (e) => {
+  if (e.ctrlKey && e.key === "n") {
+    e.preventDefault();
+    newChat();
+  }
+});
+
+// -- your status
+let myPresence = null;
+
+async function loadMe() {
+  if (!LIVE) return;
+  const me = window.__TTUYRMSH_ME__;
+  $("me").hidden = false;
+  $("me-avatar").replaceWith(Object.assign(avatar(window.__TTUYRMSH_MYNAME__ || "Me", "one"), { id: "me-avatar" }));
+  myPresence = (await invoke("presence", { mris: [me] }).catch(() => ({})))[me] || null;
+  const d = $("me-dot");
+  d.style.background = availOf(myPresence)[1];
+  $("me").title = `${availOf(myPresence)[0]}${myPresence && myPresence.note ? " · " + myPresence.note.replace(/<[^>]*>/g, "") : ""} — change your status`;
+}
+
+$("me").addEventListener("click", async (e) => {
+  const anchor = e.currentTarget;
+  const list = await invoke("statuses").catch(() => []);
+  const now = myPresence && myPresence.availability;
+  const set = (a) => async () => {
+    try {
+      await invoke("set_status", { availability: a });
+      toast(a ? `Status: ${list.find((s) => s[1] === a)[0]}` : "Status reset");
+    } catch (err) {
+      toast(`Couldn't: ${err}`);
+    }
+    setTimeout(loadMe, 1500);
+  };
+  const note = myPresence && myPresence.note;
+  showMenu([
+    ...list.map(([label, a]) => ({ label: `${now === a ? "✓ " : ""}${label}`, act: set(a) })),
+    { label: "Reset status", act: set(null) },
+    "-",
+    { label: note ? "Edit status message…" : "Set status message…", act: () => modal("Status message", (card, close) => {
+      const input = el("textarea", "field");
+      input.rows = 3;
+      input.value = note ? note.replace(/<[^>]*>/g, "") : "";
+      card.appendChild(input);
+      buttons(card, close, "Save", async () => {
+        try {
+          await invoke("set_note", { note: input.value });
+          toast(input.value.trim() ? "Status message set" : "Status message cleared");
+        } catch (err) {
+          toast(`Couldn't: ${err}`);
+        }
+        setTimeout(loadMe, 1500);
+      });
+      setTimeout(() => input.focus(), 0);
+    }) },
+    note && { label: "Clear status message", act: async () => {
+      await invoke("set_note", { note: "" }).catch((err) => toast(String(err)));
+      setTimeout(loadMe, 1500);
+    } },
+  ].filter(Boolean), anchor);
+});
+
 // ---- the Shared tab ------------------------------------------------------------
 // The chat's files and links, newest first, from the cache (as far back as
 // the history was fetched), as the TUI's.
@@ -1209,7 +1508,18 @@ function drawMessage(m, first) {
   row.appendChild(avatar(m.sender || "?", "one"));
   const b = el("div", "bubble");
   const meta = el("div", "meta");
-  if (!m.mine) meta.appendChild(el("span", "who", m.sender));
+  if (!m.mine) {
+    const who = el("span", "who", m.sender);
+    if (m.sender_mri && m.sender_mri.startsWith("8:")) {
+      who.classList.add("link");
+      who.title = "Profile";
+      who.addEventListener("click", (e) => {
+        e.stopPropagation();
+        profileCard(m.sender_mri);
+      });
+    }
+    meta.appendChild(who);
+  }
   meta.appendChild(el("span", "at", clock(m.ms)));
   if (m.edited && !m.deleted) meta.appendChild(el("span", "ed", "Edited"));
   if (info.pinned.has(String(m.id))) meta.appendChild(el("span", "ed", "📌 Pinned"));
@@ -2137,6 +2447,14 @@ async function sendNow(atMs) {
 
 async function deliver(chat, echo) {
   try {
+    if (chat.fresh) {
+      // a new group: made now, with its first message
+      const id = await invoke("create_group", { members: chat.fresh.members, topic: chat.fresh.topic || null });
+      delete chat.fresh;
+      chat.id = id;
+      chat.key = id;
+      drawChats();
+    }
     await invoke("send", { conv: chat.id, html: echo.raw, people: echo.people, cmid: echo.cmid, reply: echo.reply, attachments: echo.attachments, atMs: null });
   } catch (e) {
     if (BENCH) invoke("ready", { what: `send failed: ${e}`, at: Date.now() });
@@ -2181,12 +2499,15 @@ $("join").addEventListener("click", () => {
   setInterval(loadSections, 5 * 60e3); // moved in another client meanwhile
   loadScheduled();
   setInterval(loadScheduled, 60e3);
+  loadMe();
+  setInterval(loadMe, 5 * 60e3);
   // benchmark: read every panel once, as a check against the real account
   if (Number(new URLSearchParams(location.search).get("panels"))) {
     for (const [cmd, args] of [["saved_list", {}], ["reminders_list", {}], ["calls_list", {}], ["scheduled_list", {}],
-      ["agenda", { fromMs: weekStart.getTime(), toMs: weekStart.getTime() + 7 * 864e5 }]]) {
+      ["agenda", { fromMs: weekStart.getTime(), toMs: weekStart.getTime() + 7 * 864e5 }],
+      ["presence", { mris: [window.__TTUYRMSH_ME__] }], ["profile", { mri: window.__TTUYRMSH_ME__ }], ["people_search", { q: "a" }]]) {
       const t = Date.now();
-      await invoke(cmd, args).then((l) => report(`${cmd}: ${l.length} in ${Date.now() - t} ms`), (e) => report(`${cmd} failed: ${e}`));
+      await invoke(cmd, args).then((l) => report(`${cmd}: ${Array.isArray(l) ? l.length : Object.keys(l).length} in ${Date.now() - t} ms`), (e) => report(`${cmd} failed: ${e}`));
     }
   }
   if (LIVE) {

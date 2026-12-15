@@ -13,6 +13,7 @@
     <input id="search" type="search" placeholder="Search (Ctrl+E)" autocomplete="off" spellcheck="false">
   </div>
   <div class="offline" id="offline" hidden title="Teams' push channel is down: checking for new messages every few seconds">Reconnecting…</div>
+  <button class="me" id="me" title="Your status" hidden><span class="avatar" id="me-avatar"></span><span class="dot" id="me-dot"></span></button>
 </header>
 
 <nav class="rail" aria-label="Apps">
@@ -25,7 +26,7 @@
   <div class="list-head">
     <h1>Chat</h1>
     <button class="icon-btn" id="filter-btn" title="Filter by name or #tag"><svg class="ico"><use href="icons.svg#funnel-simple"/></svg></button>
-    <button class="icon-btn" title="New chat"><svg class="ico"><use href="icons.svg#note-pencil"/></svg></button>
+    <button class="icon-btn" id="new-chat" title="New chat (Ctrl+N)"><svg class="ico"><use href="icons.svg#note-pencil"/></svg></button>
   </div>
   <div class="filters" id="filters" hidden><input id="filter" class="field" placeholder="Filter by name or #tag" autocomplete="off"></div>
   <div class="chips" id="chips"><button data-f="unread">Unread</button><button data-f="chats">Chats</button><button data-f="meetings">Meetings</button></div>
@@ -39,14 +40,12 @@
 <main class="conv" id="conv" hidden>
   <div class="conv-head">
     <div class="avatar" id="conv-avatar"></div>
-    <h2 id="conv-title"></h2>
+    <div class="conv-name"><h2 id="conv-title"></h2><span class="conv-sub" id="conv-sub"></span></div>
     <nav class="tabs"><a class="tab on" id="tab-chat">Chat</a><a class="tab" id="tab-shared">Shared</a></nav>
     <div class="spacer"></div>
     <button class="btn primary join" id="join" hidden title="Join the meeting in the browser"><svg class="ico"><use href="icons.svg#video-camera"/></svg>Join</button>
-    <button class="icon-btn" title="Video call"><svg class="ico"><use href="icons.svg#video-camera"/></svg></button>
-    <button class="icon-btn" title="Audio call"><svg class="ico"><use href="icons.svg#phone"/></svg></button>
-    <button class="icon-btn" title="People"><svg class="ico"><use href="icons.svg#users-three"/></svg></button>
-    <button class="icon-btn" title="More"><svg class="ico"><use href="icons.svg#dots-three"/></svg></button>
+    <button class="icon-btn" id="people-btn" title="People"><svg class="ico"><use href="icons.svg#users-three"/></svg></button>
+    <button class="icon-btn" id="more-btn" title="More"><svg class="ico"><use href="icons.svg#dots-three"/></svg></button>
   </div>
   <div class="messages" id="messages">
       <div class="older" id="older" hidden>Loading older messages…</div><div id="msgs"></div><div id="scheduled" class="scheduled" hidden></div></div>
