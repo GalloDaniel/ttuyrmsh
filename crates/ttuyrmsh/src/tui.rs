@@ -28,6 +28,7 @@ mod reminders;
 mod calls;
 mod agenda;
 mod talkback;
+mod schedule;
 mod chatlist;
 mod conversation;
 mod people;
@@ -148,6 +149,10 @@ enum Msg {
     Private(String, Result<String>),
     /// the message box rewritten by Claude
     Rewritten(Result<String>),
+    /// the messages waiting in Teams' scheduled send
+    ScheduledList(Result<Vec<ttuyrmsh_core::scheduled::Scheduled>>),
+    /// one scheduled or cancelled: what to say
+    ScheduleChanged(Result<String>),
     /// read those days again (after an answer or a new meeting)
     AgendaReload(chrono::NaiveDate, chrono::NaiveDate),
     /// (words, chat, first result asked) and what Teams' search found
@@ -466,6 +471,8 @@ struct App {
     agenda: agenda::Agenda,
     /// ✦ talking to Claude about the open chat, and what only you see
     talkback: talkback::Talkback,
+    /// ⏱ Teams' scheduled send
+    sched: schedule::Sched,
     /// nicknames are in `names`; tags here
     own: own::Own,
     /// a call that started in a chat (chat id, when): Alt+J joins it
@@ -834,6 +841,7 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         ringing: None,
         agenda: Default::default(),
         talkback: Default::default(),
+        sched: Default::default(),
         own: Default::default(),
         reminders_loading: false,
         reminders_filter: None,
@@ -867,6 +875,7 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         }
     }
     app.load_own();
+    app.load_scheduled();
     app.load_convs();
     app.load_saved();
     app.load_reminders();
@@ -990,8 +999,10 @@ impl App {
         }
         if self.open.as_deref() != Some(id.as_str()) {
             self.swap_draft(&id);
-            // the box talks to the chat again in another chat
+            // the box talks to the chat again in another chat, and sends now
             self.talkback.on = false;
+            self.sched.at = None;
+            self.sched.edit = None;
         }
         self.open = Some(id.clone());
         self.load_privates(&id);
@@ -1260,6 +1271,8 @@ impl App {
             Msg::AgendaReload(from, to) => self.load_agenda(from, to),
             Msg::Private(conv, res) => self.private_done(conv, res),
             Msg::Rewritten(res) => self.rewritten(res),
+            Msg::ScheduledList(res) => self.scheduled_loaded(res),
+            Msg::ScheduleChanged(res) => self.schedule_changed(res),
             Msg::ReloadReminders => self.load_reminders(),
             Msg::Saved(res) => {
                 self.saved_loading = false;
@@ -1289,6 +1302,7 @@ impl App {
                 // by time, not ticks: with push, ticks come when things happen
                 self.agenda_tick();
                 self.talkback_tick();
+                self.scheduled_tick();
                 if self.last_presence.elapsed() >= Duration::from_secs(60) {
                     self.last_presence = std::time::Instant::now();
                     self.load_presences(true);
@@ -1837,11 +1851,12 @@ impl App {
                 Focus::Input if !self.mention_matches().is_empty() => "@ mention · Tab/↑↓ pick · Enter insert · Esc close · 🪪 not in this chat: sends their contact card",
                 Focus::Input if self.editing.is_some() && self.formatting => "Alt+Enter save the edit · Enter new line · Alt+X close the toolbar · Esc cancel the edit",
                 Focus::Input if self.editing.is_some() => "Enter save the edit · Alt+Enter new line · Alt+X format · Esc cancel the edit",
+                Focus::Input if self.sched.edit.is_some() => "⏱ send at: 10:00 (today, or tomorrow once past) · amanhã 9h · fri 14:00 · 20/12 8:00 · +30m · +2h · Enter set · empty: send now · Esc",
                 Focus::Input if self.talkback.on => "✦ TALKBACK: Enter asks Claude (never sent to the chat) · /summary [50 | 6h | 3d] · /dir <folder> the project · /new a new conversation · F4 hide private lines · Ctrl+T back to the chat",
                 Focus::Input if self.reply_to.is_some() => "Enter send reply · Alt+Enter newline · Esc cancel reply",
                 Focus::Input if self.compose.selection().is_some() => "selected: Ctrl+B bold · Alt+I/U/S italic/underline/strike · Ctrl+E code · Alt+C/H color/highlight · Alt+L/N/Q list/numbered/quote · Alt+K link · Ctrl+C copy · Ctrl+X cut · typing replaces · Esc unselect",
                 Focus::Input if self.formatting => "Enter new line · Alt+Enter send · Ctrl+B bold · Alt+I/U/S italic/underline/strike · Ctrl+E code · Alt+L/N/Q list/numbered/quote · Tab indent · Alt+K link · Alt+C/H color/highlight · Alt+T table · Alt+M more · Alt+X close · Ctrl+Z/Y undo",
-                Focus::Input => "Enter send · Alt+Enter new line · Alt+X format · Alt+E emoji · Alt+A attach · Alt+V paste image · Alt+R ✦ rewrite · Ctrl+T ✦ talk to Claude · Ctrl+B bold · Shift+arrows select · Ctrl+Z/Y undo · ↑ messages · Esc chats",
+                Focus::Input => "Enter send · Alt+Enter new line · Alt+X format · Alt+E emoji · Alt+A attach · Alt+V paste image · Alt+R ✦ rewrite · Ctrl+T ✦ talk to Claude · Alt+W ⏱ schedule · Ctrl+B bold · Shift+arrows select · Ctrl+Z/Y undo · ↑ messages · Esc chats",
                 Focus::Messages if self.open.as_deref() == Some(REMINDERS_ID) => {
                     "↑↓ pick · Enter go to the message · x done · d remove · m or ⋯ menu · 1-5 move · f filter · Esc chats"
                 }

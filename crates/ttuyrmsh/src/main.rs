@@ -149,8 +149,20 @@ enum Cmd {
         /// files go to your OneDrive, shared with your organization (as Teams does)
         #[arg(long = "file", short = 'f')]
         files: Vec<std::path::PathBuf>,
+        /// Leave it to Teams' scheduled send: "10:00", "amanhã 9h",
+        /// "fri 14:00", "+2h" (prints the scheduled message's id)
+        #[arg(long)]
+        at: Option<String>,
         #[arg(trailing_var_arg = true)]
         text: Vec<String>,
+    },
+    /// Messages waiting in Teams' scheduled send, soonest first
+    Scheduled {
+        /// Cancel one (its id from this list or from `send --at`)
+        #[arg(long)]
+        cancel: Option<String>,
+        #[arg(long)]
+        json: bool,
     },
     /// Replace the text of one of your messages (id from `send` or `read`)
     Edit {
@@ -192,7 +204,10 @@ async fn main() -> Result<()> {
             notify,
         } => watch(&http, interval, since_minutes, notify).await,
         Cmd::Open { chat } => open(&http, &chat).await,
-        Cmd::Send { chat, files, text } => send(&http, &chat, &text.join(" "), &files).await,
+        Cmd::Send { chat, files, at: Some(at), text } if files.is_empty() => schedule(&http, &chat, &text.join(" "), &at).await,
+        Cmd::Send { at: Some(_), .. } => bail!("--at sends text only (no --file)"),
+        Cmd::Send { chat, files, at: None, text } => send(&http, &chat, &text.join(" "), &files).await,
+        Cmd::Scheduled { cancel, json } => scheduled(&http, cancel.as_deref(), json).await,
         Cmd::Edit { chat, message, text } => edit(&http, &chat, &message, &text.join(" ")).await,
         Cmd::Delete { chat, message } => delete(&http, &chat, &message).await,
         Cmd::Backfill => backfill(&http).await,
@@ -457,6 +472,47 @@ async fn send(http: &Client, chat: &str, text: &str, files: &[std::path::PathBuf
     match sent {
         Some(mid) => println!("sent (message {mid})"),
         None => println!("sent"),
+    }
+    Ok(())
+}
+
+/// `send --at`: the text to Teams' scheduled send.
+async fn schedule(http: &Client, chat: &str, text: &str, at: &str) -> Result<()> {
+    if text.trim().is_empty() {
+        bail!("empty message");
+    }
+    let now = chrono::Local::now();
+    let when = ttuyrmsh_core::due::parse_when(at, now.naive_local())
+        .and_then(|t| t.and_local_timezone(chrono::Local).earliest())
+        .ok_or_else(|| anyhow::anyhow!("\"{at}\" is not a time: 10:00, amanhã 9h, fri 14:00, 20/12 8:00, +2h"))?;
+    let s = load(http).await?;
+    let id = resolve_chat(chat)?;
+    let client = client_for(http, &s);
+    let draft = client.schedule(&id, &s.me, &s.display_name, &html::from_markdown(text), "[]", &new_client_message_id(), when.to_utc()).await?;
+    println!("scheduled for {} (id {draft}; `ttuyrmsh scheduled --cancel {draft}` cancels it)", when.format("%a %d/%m %H:%M"));
+    Ok(())
+}
+
+/// `ttuyrmsh scheduled [--cancel ID]`.
+async fn scheduled(http: &Client, cancel: Option<&str>, json: bool) -> Result<()> {
+    let s = load(http).await?;
+    let client = client_for(http, &s);
+    if let Some(id) = cancel {
+        client.cancel_scheduled(id).await?;
+        println!("cancelled: it will not be sent");
+        return Ok(());
+    }
+    let list = client.scheduled().await?;
+    if json {
+        let out: Vec<serde_json::Value> = list.iter().map(|x| serde_json::json!({ "id": x.id, "chat": x.conv, "send_at": x.send_at.to_rfc3339(), "text": html::to_plain(&x.html) })).collect();
+        println!("{}", serde_json::to_string_pretty(&out)?);
+    } else if list.is_empty() {
+        println!("nothing scheduled");
+    } else {
+        for x in &list {
+            println!("{}  {}  {}", x.send_at.with_timezone(&chrono::Local).format("%a %d/%m %H:%M"), x.id, html::to_plain(&x.html).replace('\n', " "));
+            println!("    {}", x.conv);
+        }
     }
     Ok(())
 }

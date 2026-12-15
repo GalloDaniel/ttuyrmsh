@@ -55,21 +55,6 @@ screen lives in memory.
   needs `set -g allow-passthrough on`), and how each real terminal draws
   it (only the in-process cost was measured, off screen).
 
-- **Scheduled send (step 12), half mapped.** What the bundles and the
-  service say: a scheduled message is a draft, `draftType:
-  "ScheduledDraft"`, `draftDetails: {sendAt: "<ms>"}`, `innerThreadId:
-  "<chat>[;messageid=<reply root>]"` (a plain roamed draft is
-  `"RegularDraft"`), kept in the user's drafts stream
-  (`19:teamsstream_drafts_<user guid>`, alias `48:drafts`), reached at
-  `{chatsvc}/v1/users/ME/drafts`; web schedules 7 days ahead at most
-  (`scheduleMessageDayLimit`), desktop 120. Here that stream does not
-  exist yet (`LocationLookupFailed`, then `ThreadNotFound` on a POST): it
-  is made the first time a draft roams, and the code that makes it is in
-  a chunk headless Teams web never loaded (a right-click on Send opened
-  no menu, in Notes). Needs the user: schedule one message to Notes in
-  Teams desktop once (Send ▸ right-click ▸ Schedule message), then the
-  drafts route can be read and the request copied.
-
 - **Answering an invitation and joining a meeting (the user).** The
   agenda's `a`/`t`/`d` (and `A`/`T`/`D` with a message) call Graph's
   documented `accept`/`tentativelyAccept`/`decline` with `sendResponse`,
@@ -638,6 +623,22 @@ to be confirmed with `inventory`):
       `--json` for agents.
     - **Scheduled send** with Teams' native scheduled send (to be
       mapped): it sends with the computer off. Shown in the toolbar.
+      Done (`scheduled.rs`, `tui/schedule.rs`), mapped from a HAR of Teams
+      desktop: a POST to `{chatsvc}/v1/users/ME/drafts` with `draftType
+      "ScheduledDraft"`, `draftDetails.sendAt` (ms) and `innerThreadId`
+      the chat (Notes: its real thread, `threadProperties.originalThreadId`,
+      not `48:notes`), the message inside; the answer's
+      `OriginalArrivalTime` is its id; DELETE `/drafts/{id}` cancels; a
+      sent or cancelled one stays listed a while with a `deletetime` and
+      no content. Alt+W or ⏱ in the box types the time (10:00, amanhã 9h,
+      fri 14:00, 20/12 8:00, +2h; 120 days at most), then Enter schedules
+      instead of sending; what waits shows at the end of its chat (⏱, blue
+      gutter), Delete on it cancels. `ttuyrmsh send CHAT --at WHEN TEXT`
+      and `ttuyrmsh scheduled [--cancel ID] [--json]`. Tried in Notes:
+      scheduled, listed, cancelled, and one delivered on time. Left out:
+      attachments, replies in a channel thread (`;messageid=`), editing the
+      text or the time of one waiting (Teams' PUT on `/drafts/{id}`), a
+      new chat's first message.
 
 ## Experiments
 

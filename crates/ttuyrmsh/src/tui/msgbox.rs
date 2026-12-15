@@ -24,6 +24,8 @@ pub(super) enum Tool {
     More,
     /// ✦ Claude's rewrites
     Claude,
+    /// ⏱ when Teams sends it
+    Schedule,
     Discard,
     // the action buttons
     Format,
@@ -52,7 +54,7 @@ const TOOLBAR: [Option<(Tool, &str)>; 16] = [
     Some((Tool::Claude, "✦")),
 ];
 
-const ACTIONS: [Option<(Tool, &str)>; 5] = [Some((Tool::Format, "Aa")), Some((Tool::Emoji, "☺")), Some((Tool::Attach, "📎")), None, Some((Tool::Send, "➤"))];
+const ACTIONS: [Option<(Tool, &str)>; 6] = [Some((Tool::Format, "Aa")), Some((Tool::Emoji, "☺")), Some((Tool::Attach, "📎")), Some((Tool::Schedule, "⏱")), None, Some((Tool::Send, "➤"))];
 
 /// Width of a button row: each button " x ", separators "│".
 fn row_width(items: &[Option<(Tool, &str)>]) -> usize {
@@ -374,6 +376,7 @@ impl App {
                 self.popup = None;
             }
             Tool::Send => self.send(),
+            Tool::Schedule => self.open_when(),
         }
     }
 
@@ -479,6 +482,10 @@ impl App {
         if self.popup.is_some() {
             return self.key_popup(k);
         }
+        // typing when it goes (Alt+W): keys are the time
+        if self.sched.edit.is_some() {
+            return self.key_when(k);
+        }
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let alt = k.modifiers.contains(KeyModifiers::ALT);
         let shift = k.modifiers.contains(KeyModifiers::SHIFT);
@@ -562,6 +569,7 @@ impl App {
             KeyCode::Enter if send_key => self.send(),
             KeyCode::Char('t') if ctrl => self.toggle_talkback(),
             KeyCode::Char('r') if alt => self.tool(Tool::Claude),
+            KeyCode::Char('w') if alt => self.tool(Tool::Schedule),
             KeyCode::Enter => self.compose.newline(),
             KeyCode::Char('o') if ctrl => self.open_in_browser(),
             KeyCode::Char('v') if alt => self.attach_clipboard(),
@@ -895,6 +903,8 @@ impl App {
         self.box_hits.clear();
         let input_width = area.width.saturating_sub(2) as usize;
         let title = match &self.reply_to {
+            _ if self.sched.edit.is_some() => format!(" ⏱ send at: {}▏ · Enter · empty: now · Esc ", self.sched.edit.as_deref().unwrap_or("")),
+            _ if self.sched.at.is_some() => format!(" ⏱ Enter schedules it for {} · Alt+W changes it ", self.sched.at.map(schedule::when_label).unwrap_or_default()),
             _ if self.talkback.on && self.talkback.busy.contains(conv_id) => " ✦ → Claude · only you see this · Claude is answering… ".to_string(),
             _ if self.talkback.on => " ✦ → Claude · only you see this · Enter asks · /summary · /dir <folder> · /new · Ctrl+T back ".to_string(),
             _ if self.editing.is_some() => {
@@ -914,7 +924,9 @@ impl App {
             },
             None => " message ".into(),
         };
-        let border = if self.talkback.on { Style::new().fg(Color::Rgb(190, 150, 230)).add_modifier(Modifier::BOLD) } else { self.border(focused) };
+        let border = if self.sched.at.is_some() || self.sched.edit.is_some() {
+            Style::new().fg(Color::Rgb(120, 170, 230)).add_modifier(Modifier::BOLD)
+        } else if self.talkback.on { Style::new().fg(Color::Rgb(190, 150, 230)).add_modifier(Modifier::BOLD) } else { self.border(focused) };
         let mut block = Block::bordered().title(title).border_style(border);
         if !self.attachments.is_empty() {
             let names: Vec<String> = self
@@ -1011,6 +1023,7 @@ impl App {
             Tool::Link => c.link_here().is_some(),
             Tool::Format => self.formatting,
             Tool::Attach => !self.attachments.is_empty(),
+            Tool::Schedule => self.sched.at.is_some() || self.sched.edit.is_some(),
             _ => false,
         };
         let st = if active { on } else { idle };
@@ -1167,6 +1180,10 @@ impl App {
         }
         if self.attachments.is_empty() && text.starts_with('/') && self.command(&conv, &text) {
             return;
+        }
+        // a time set with Alt+W: Teams sends it then
+        if let Some(at) = self.sched.at {
+            return self.send_scheduled(conv, at);
         }
         self.leave_armed = None;
         // the message itself ends "typing…" on the other side

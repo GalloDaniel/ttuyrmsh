@@ -86,20 +86,23 @@ impl App {
     /// The chat's messages with its private lines among them (unless F4
     /// hid them).
     pub(super) fn with_privates<'a>(&'a self, conv: &str, history: &'a [Message]) -> std::borrow::Cow<'a, [Message]> {
-        match self.talkback.lines.get(conv).filter(|l| !l.is_empty() && !self.talkback.hidden) {
-            Some(lines) => {
-                let mut all: Vec<Message> = history.iter().chain(lines.iter()).cloned().collect();
-                all.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
-                std::borrow::Cow::Owned(all)
-            }
-            None => std::borrow::Cow::Borrowed(history),
+        let talk = self.talkback.lines.get(conv).filter(|l| !l.is_empty() && !self.talkback.hidden);
+        // what waits in Teams' scheduled send: at the end, never hidden
+        let waiting = self.scheduled_lines(conv);
+        if talk.is_none() && waiting.is_empty() {
+            return std::borrow::Cow::Borrowed(history);
         }
+        let mut all: Vec<Message> = history.iter().chain(talk.into_iter().flatten()).cloned().chain(waiting).collect();
+        all.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
+        std::borrow::Cow::Owned(all)
     }
 
     /// The private line selected, if the selection is one.
     pub(super) fn selected_private(&self) -> Option<Message> {
         let key = self.selected_msg.as_ref()?;
-        self.talkback.lines.get(self.open.as_ref()?)?.iter().find(|m| &bubbles::key(m) == key).cloned()
+        let conv = self.open.as_ref()?;
+        let talk = self.talkback.lines.get(conv).into_iter().flatten().cloned();
+        talk.chain(self.scheduled_lines(conv)).find(|m| &bubbles::key(m) == key)
     }
 
     /// Ctrl+T in the message box: talk to Claude / to the chat.
@@ -293,7 +296,36 @@ impl App {
     pub(super) fn key_private(&mut self, k: KeyEvent, m: Message) {
         let id = m.properties.get("private_id").and_then(|v| v.as_i64());
         let text = m.properties.get("markdown").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let draft = m.properties.get("role").and_then(|v| v.as_str()) == Some("draft");
+        let role = m.properties.get("role").and_then(|v| v.as_str()).unwrap_or("");
+        let draft = role == "draft";
+        // a message waiting in Teams' scheduled send
+        if role == "scheduled" {
+            let sid = m.properties.get("scheduled_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            match k.code {
+                KeyCode::Delete | KeyCode::Char('d') | KeyCode::Backspace => {
+                    self.move_message_selection(-1);
+                    return self.cancel_scheduled(sid);
+                }
+                KeyCode::Up | KeyCode::Char('k') => return self.move_message_selection(-1),
+                KeyCode::Down | KeyCode::Char('j') => return self.move_message_selection(1),
+                KeyCode::Esc => {
+                    self.selected_msg = None;
+                    self.focus = Focus::Input;
+                    return;
+                }
+                KeyCode::Char('y') => {
+                    self.status = match crate::util::copy_to_clipboard(&text) {
+                        Ok(_) => "copied".into(),
+                        Err(e) => format!("could not copy: {e:#}"),
+                    };
+                    return;
+                }
+                _ => {
+                    self.status = "⏱ waiting to be sent by Teams: Delete cancels it · y copies".into();
+                    return;
+                }
+            }
+        }
         match k.code {
             KeyCode::Up | KeyCode::Char('k') => self.move_message_selection(-1),
             KeyCode::Down | KeyCode::Char('j') => self.move_message_selection(1),

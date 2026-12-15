@@ -1533,6 +1533,8 @@ fn new_line(out: &mut Rendered, o: &Opts) {
 pub const PRIVATE_TYPE: &str = "ttuyrmsh/Talkback";
 const PRIVATE_BG: Color = Color::Rgb(38, 30, 48);
 const PRIVATE_FG: Color = Color::Rgb(190, 150, 230);
+/// a message waiting in Teams' scheduled send
+const SCHEDULED_FG: Color = Color::Rgb(120, 170, 230);
 
 pub fn is_private(m: &Message) -> bool {
     m.messagetype.as_deref() == Some(PRIVATE_TYPE)
@@ -1544,7 +1546,10 @@ fn private_block(out: &mut Rendered, m: &Message, o: &Opts) {
     let role = m.properties.get("role").and_then(|r| r.as_str()).unwrap_or("claude");
     let k = key(m);
     let selected = o.selected == Some(k.as_str());
+    let when = m.properties.get("when").and_then(|r| r.as_str()).unwrap_or("");
     let label = match role {
+        "scheduled" if selected => format!("⏱ sends {when} · Delete cancels it"),
+        "scheduled" => format!("⏱ scheduled: Teams sends it {when}"),
         "me" => format!("✦ you → Claude · {}", clock_time(m.time())),
         "draft" if selected => "✦ reply Claude proposes · Enter use it · Delete discard".to_string(),
         "draft" => "✦ reply Claude proposes (select it to use it)".to_string(),
@@ -1558,8 +1563,9 @@ fn private_block(out: &mut Rendered, m: &Message, o: &Opts) {
         out.lines.push(Line::from(""));
     }
     let start = out.lines.len();
-    let gutter = Span::styled("▌", Style::new().fg(PRIVATE_FG));
-    out.lines.push(Line::from(vec![gutter.clone(), Span::styled(format!(" {}", crate::util::fit(&label, width).trim_end()), Style::new().fg(PRIVATE_FG).add_modifier(Modifier::ITALIC))]));
+    let accent = if role == "scheduled" { SCHEDULED_FG } else { PRIVATE_FG };
+    let gutter = Span::styled("▌", Style::new().fg(accent));
+    out.lines.push(Line::from(vec![gutter.clone(), Span::styled(format!(" {}", crate::util::fit(&label, width).trim_end()), Style::new().fg(accent).add_modifier(Modifier::ITALIC))]));
     for row in rows {
         let line = out.lines.len();
         for (x0, x1, t) in row.hits {
@@ -1711,6 +1717,10 @@ mod tests {
         msgs.push(private("6", "me", "<p>a Ana quer saber se o deploy é seguro: é?</p>"));
         msgs.push(private("7", "claude", "<p>O build passou e não há migração pendente.</p>"));
         msgs.push(private("8", "draft", "<p>Sim, pode subir hoje à tarde!</p>"));
+        // one waiting in Teams' scheduled send
+        let mut later = private("9", "scheduled", "<p>Ana, lembrete: deploy às 16h</p>");
+        later.properties["when"] = "tomorrow 09:00".into();
+        msgs.push(later);
         let mut names = Names::default();
         for (mri, n) in [(ana, "Ana"), (bia, "Bia"), ("8:orgid:caio", "Caio")] {
             names.insert(mri.into(), n.into());
@@ -1722,7 +1732,7 @@ mod tests {
         let mut out = String::new();
         // as it is, and with Ana's first message selected (the bar); then
         // up to my reply, which Ana and Bia have seen
-        for (selected, upto, seen) in [(None, 5, None), (Some("1"), 5, None), (None, 3, Some("Seen")), (Some("8"), 8, None)] {
+        for (selected, upto, seen) in [(None, 5, None), (Some("1"), 5, None), (None, 3, Some("Seen")), (Some("8"), 9, None)] {
             let msgs = &msgs[..upto];
             let typing: &[String] = if seen.is_some() { &[] } else { &typing };
             let o = Opts {

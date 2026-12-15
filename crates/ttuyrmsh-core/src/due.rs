@@ -46,6 +46,44 @@ pub fn parse(s: &str, today: NaiveDate) -> Option<NaiveDate> {
     Some(if this < today { NaiveDate::from_ymd_opt(today.year() + 1, m, d)? } else { this })
 }
 
+/// A moment as typed, for scheduled send: "10:00" or "10h" (today, or
+/// tomorrow once it has passed), a day as `parse` reads it and a time
+/// ("tomorrow 9:30", "fri 14h", "20/12 8:00"), or "+30m", "+2h", "+1d"
+/// from `now`. `None` when it is not one.
+pub fn parse_when(s: &str, now: chrono::NaiveDateTime) -> Option<chrono::NaiveDateTime> {
+    let s = s.trim().to_lowercase();
+    if let Some(n) = s.strip_prefix('+') {
+        let (num, unit) = n.split_at(n.find(|c: char| !c.is_ascii_digit()).unwrap_or(n.len()));
+        let num: i64 = num.parse().ok()?;
+        let d = match unit.trim() {
+            "m" | "min" => Duration::minutes(num),
+            "h" => Duration::hours(num),
+            "d" => Duration::days(num),
+            _ => return None,
+        };
+        return Some(now + d);
+    }
+    let (day, time) = match s.rsplit_once(' ') {
+        Some((d, t)) => (Some(d.trim()), t),
+        None => (None, s.as_str()),
+    };
+    let time = clock(time)?;
+    match day {
+        Some(d) => Some(parse(d, now.date())?.and_time(time)),
+        None => {
+            let today = now.date().and_time(time);
+            Some(if today <= now { today + Duration::days(1) } else { today })
+        }
+    }
+}
+
+/// "10:00", "9:30", "10h", "10h30", "14".
+fn clock(s: &str) -> Option<chrono::NaiveTime> {
+    let s = s.trim().trim_end_matches('h');
+    let (h, m) = s.split_once([':', 'h']).unwrap_or((s, "0"));
+    chrono::NaiveTime::from_hms_opt(h.parse().ok()?, if m.is_empty() { 0 } else { m.parse().ok()? }, 0)
+}
+
 fn weekday(s: &str) -> Option<Weekday> {
     let s = s.trim_end_matches(['.', ',']);
     Some(match s {
@@ -106,5 +144,16 @@ mod tests {
         assert_eq!(status(today, today).0, Level::Today);
         assert_eq!(status(today + Duration::days(3), today), (Level::Soon, "due in 3 days".into()));
         assert_eq!(status(today + Duration::days(9), today), (Level::Later, "due 23/12".into()));
+
+        let now = today.and_hms_opt(9, 45, 0).unwrap();
+        let at = |d: u32, h: u32, m: u32| NaiveDate::from_ymd_opt(2026, 12, d).unwrap().and_hms_opt(h, m, 0);
+        assert_eq!(parse_when("10:00", now), at(14, 10, 0));
+        assert_eq!(parse_when("9:00", now), at(15, 9, 0));
+        assert_eq!(parse_when("14h30", now), at(14, 14, 30));
+        assert_eq!(parse_when("amanhã 8h", now), at(15, 8, 0));
+        assert_eq!(parse_when("fri 14:00", now), at(18, 14, 0));
+        assert_eq!(parse_when("+30m", now), at(14, 10, 15));
+        assert_eq!(parse_when("+2h", now), at(14, 11, 45));
+        assert_eq!((parse_when("25:00", now), parse_when("soon", now)), (None, None));
     }
 }

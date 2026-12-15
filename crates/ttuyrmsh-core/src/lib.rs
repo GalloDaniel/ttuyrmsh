@@ -14,6 +14,7 @@ pub mod html;
 pub mod media;
 pub mod profiles;
 pub mod reactions;
+pub mod scheduled;
 pub mod search;
 pub mod session;
 pub mod share;

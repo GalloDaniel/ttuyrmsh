@@ -481,7 +481,7 @@ pub const FORWARD_MAX: usize = 5;
 
 pub struct ChatClient {
     http: reqwest::Client,
-    base: String,
+    pub(crate) base: String,
     token: String,
     /// where what comes back is written, raw (see `cache.rs`)
     cache: Option<std::sync::Arc<crate::cache::Cache>>,
@@ -516,7 +516,7 @@ impl ChatClient {
         serde_json::from_value(Value::Array(raws)).context("messages")
     }
 
-    fn req(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+    pub(crate) fn req(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
         self.http
             .request(method, format!("{}{}", self.base, path))
             .header("Authentication", format!("skypetoken={}", self.token))
@@ -527,7 +527,7 @@ impl ChatClient {
             .header("Referer", "https://teams.microsoft.com/")
     }
 
-    async fn get_json(&self, path: &str) -> Result<Value> {
+    pub(crate) async fn get_json(&self, path: &str) -> Result<Value> {
         let resp = self.req(reqwest::Method::GET, path).send().await?;
         let status = resp.status();
         let body = resp.text().await?;
