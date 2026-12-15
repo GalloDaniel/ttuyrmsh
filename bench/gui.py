@@ -15,10 +15,24 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from bench import Meter, NOTES, send_notes, delete_notes  # noqa: E402
 
 READY = re.compile(r"ttuyrmsh-gui: (.+) at ([\d.]+) s")
+# where windows go: a Broadway display (GTK's own, drawn nowhere) unless
+# --visible, so a benchmark does not take over the desktop
+DISPLAY_ENV = {}
 
 
-def start(binary, chat, scroll, live=False):
-    env = dict(os.environ, TTUYRMSH_GUI_OPEN=chat, TTUYRMSH_GUI_SCROLL=str(scroll))
+def offscreen():
+    """Starts broadwayd on a free display; returns it (stop with .terminate())."""
+    for n in range(17, 40):
+        if not os.path.exists(f"/run/user/{os.getuid()}/broadway{n + 1}.socket"):
+            d = subprocess.Popen(["broadwayd", f":{n}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(0.5)
+            DISPLAY_ENV.update(GDK_BACKEND="broadway", BROADWAY_DISPLAY=f":{n}")
+            return d
+    raise RuntimeError("no free Broadway display")
+
+
+def start(binary, chat, scroll, live=False, send=0):
+    env = dict(os.environ, TTUYRMSH_GUI_OPEN=chat, TTUYRMSH_GUI_SCROLL=str(scroll), TTUYRMSH_GUI_SEND=str(send), **DISPLAY_ENV)
     if not live:
         env["TTUYRMSH_GUI_OFFLINE"] = "1"
     p = subprocess.Popen([binary], env=env, stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
@@ -54,9 +68,20 @@ def main():
     ap.add_argument("--scroll", type=int, default=15)
     ap.add_argument("--bin", default=os.path.join(here, "..", "target", "release", "ttuyrmsh-gui"))
     ap.add_argument("--incoming", type=int, default=0)
+    ap.add_argument("--send", type=int, default=0, help="send this many from the GUI's composer to Notes, timing each until the service confirms it")
     ap.add_argument("--tui", default=os.path.join(here, "..", "target", "release", "ttuyrmsh"), help="for --incoming: the ttuyrmsh that sends")
+    ap.add_argument("--visible", action="store_true", help="real windows on the desktop (default: an offscreen Broadway display)")
     ap.add_argument("--json")
     a = ap.parse_args()
+    display = None if a.visible else offscreen()
+    try:
+        run(a)
+    finally:
+        if display:
+            display.terminate()
+
+
+def run(a):
 
     lists, opens = [], []
     for _ in range(a.runs):
@@ -75,7 +100,7 @@ def main():
     p, marks = start(a.bin, a.chat, a.scroll)
     wait(marks, lambda k: k == "chat open")
     m = Meter(p.pid); m.start()
-    key, _ = wait(marks, lambda k: k.startswith("scrolled"), timeout=120)
+    skey, _ = wait(marks, lambda k: k.startswith("scrolled"), timeout=120)
     m.sample(); time.sleep(2)
     scrolled = m.stop()
     p.terminate(); p.wait()
@@ -101,11 +126,28 @@ def main():
             p.terminate(); p.wait()
             delete_notes(a.tui, ids)
 
+    confirms = []
+    if a.send:
+        p, marks = start(a.bin, NOTES, 0, live=True, send=a.send)
+        ids = []
+        try:
+            for i in range(a.send):
+                _, t_send = wait(marks, lambda k, i=i: k == f"sending {i + 1}", timeout=60)
+                key, t_ok = wait(marks, lambda k: k.startswith("confirmed ") and k.split()[1] not in ids, timeout=60)
+                ids.append(key.split()[1])
+                confirms.append(t_ok - t_send)
+        finally:
+            p.terminate(); p.wait()
+            delete_notes(a.tui, ids)
+
+    sm = re.search(r"scrolled (\d+) messages, (\d+) in the page", skey)
+    if not sm:
+        raise RuntimeError(f"unexpected scroll mark: {skey!r}")
     res = {
         "start_list_s": [min(lists), statistics.median(lists)],
         "start_chat_s": [min(opens), statistics.median(opens)],
         "idle": idle,
-        "scroll": dict(scrolled, messages=int(key.split()[1]), in_page=int(key.split()[3])),
+        "scroll": dict(scrolled, messages=int(sm.group(1)), in_page=int(sm.group(2))),
     }
     print(f"start-up to chat list  best {min(lists):.2f} s, median {statistics.median(lists):.2f} s")
     print(f"start-up to open chat  best {min(opens):.2f} s, median {statistics.median(opens):.2f} s")
@@ -114,6 +156,9 @@ def main():
     if shows:
         res["incoming"] = dict(live, shown_after_s=[round(x, 2) for x in shows])
         print(f"incoming {len(shows)} messages  shown after {min(shows):.2f}–{max(shows):.2f} s (send included), CPU {live['cpu_pct']}%, PSS {live['pss_mb']} MB")
+    if confirms:
+        res["send_confirmed_s"] = [round(x, 2) for x in confirms]
+        print(f"sent {len(confirms)} from the composer  confirmed after {min(confirms):.2f}–{max(confirms):.2f} s")
     if a.json:
         json.dump(res, open(a.json, "w"), indent=1)
 

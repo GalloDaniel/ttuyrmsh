@@ -57,6 +57,8 @@ short: the scroll numbers say little about long chats.
 
 ## The GUI
 
+![The GUI with made-up chats](../docs/img/gui.png)
+
 `gui.py` measures `crates/ttuyrmsh-gui`, a Teams-like window in a system
 webview (Tauri; WebKitGTK on Linux), on the same meters. Start-up, idle and
 scrolling run offline (from the disk cache), so they measure what an
@@ -65,8 +67,16 @@ sends to your Notes, as `bench.py` does.
 
 ```
 cargo build --release -p ttuyrmsh -p ttuyrmsh-gui     # needs libwebkit2gtk-4.1-dev
-python3 -I bench/gui.py [--runs 5] [--idle 30] [--chat 48:notes] [--scroll 15] [--incoming 5]
+python3 -I bench/gui.py [--runs 5] [--idle 30] [--chat 48:notes] [--scroll 15] [--incoming 5] [--send 5] [--visible]
 ```
+
+`--send` types and sends to Notes from the GUI's composer, timing each until
+the service's copy replaces the echo (0.37–0.45 s), and deletes them. The
+windows go to an offscreen Broadway display (GTK's own) unless `--visible`:
+the numbers match the desktop's (215 MB against 213 at rest), and nobody's
+screen is taken over. WebKit lays the page out badly there, so for a look
+at it `bench/shot.py --out file.png` opens the page in a headless Chrome
+with made-up chats (Ana, Bia, Caio) instead: no window, no real data.
 
 2026-12-15, same machine (under load, load average 6–9: start-up varies
 0.45–1.0 s with it, paging CPU 14–33%), release build, Wayland:

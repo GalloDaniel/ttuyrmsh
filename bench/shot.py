@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""A screenshot of the GUI's page, with made-up chats and no window.
+
+The page (crates/ttuyrmsh-gui/ui) is served on 127.0.0.1 and opened in a
+headless Chrome with a stand-in for Tauri's bridge: the chats and messages
+are fixtures (Ana, Bia, Caio), nothing reads the cache or the network. For
+checking how the page looks while someone works on the machine. Chrome
+lays it out, not WebKit: close, not identical.
+
+    python3 -I bench/shot.py --out /tmp/gui.png [--width 1300 --height 860]
+"""
+import argparse, base64, functools, http.server, json, os, subprocess, sys, tempfile, threading, time, urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from bench import WS  # noqa: E402
+
+UI = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "crates", "ttuyrmsh-gui", "ui")
+DAY = 24 * 3600 * 1000
+
+
+def fixtures(now):
+    chats = [
+        dict(id="19:design@thread.v2", title="Design review", preview="Bia: Ficou ótimo, só ajustaria o espaçamento", ms=now - 60_000, unread=True, muted=False, kind="group"),
+        dict(id="19:ana_me@unq.gbl.spaces", title="Ana Souza", preview="You: Combinado, te mando até amanhã", ms=now - 3_600_000, unread=False, muted=False, kind="one"),
+        dict(id="48:notes", title="(you) Notes", preview="You: lista de compras", ms=now - 2 * 3_600_000, unread=False, muted=False, kind="notes"),
+        dict(id="19:meeting_x@thread.v2", title="Weekly sync", preview="Caio: Até semana que vem!", ms=now - DAY, unread=False, muted=False, kind="meeting"),
+        dict(id="19:caio_me@unq.gbl.spaces", title="Caio Lima", preview="Valeu!", ms=now - 3 * DAY, unread=False, muted=False, kind="one"),
+    ]
+    def msg(i, ms, sender, html, mine=False, **kw):
+        return dict(dict(id=ms, cmid=f"c{i}", sender=sender, mine=mine, ms=ms, html=html, edited=False, deleted=False, reactions=[]), **kw)
+    t = now - DAY - 3_600_000
+    design = [
+        msg(1, t, "Ana Souza", "<p>Pessoal, subi a nova versão da tela de chats.</p>"),
+        msg(2, t + 60_000, "Ana Souza", '<p>O link está no <a href="https://example.com">board</a>.</p>'),
+        msg(3, t + 600_000, "Caio Lima", "<p>Olhei agora: a lista ficou bem mais leve 👏</p>", reactions=[["👍", 2]]),
+        msg(4, now - 3_000_000, "", "<p>Vou testar no meu notebook à tarde.</p>", mine=True),
+        msg(5, now - 2_900_000, "", "<p>Alguém lembra qual era o <b>limite de memória</b> que combinamos?</p>", mine=True, edited=True),
+        msg(6, now - 120_000, "Bia Rocha", '<blockquote>Alguém lembra qual era o limite de memória que combinamos?</blockquote><p><span class="mention">Você</span>, 250 MB com tudo ligado.</p>'),
+        msg(7, now - 60_000, "Bia Rocha", "<p>Ficou ótimo, só ajustaria o espaçamento entre as bolhas.</p>"),
+    ]
+    return chats, {"19:design@thread.v2": design}
+
+
+MOCK = """
+(() => {
+  const data = %s;
+  const handlers = {};
+  window.__TTUYRMSH_CHATS__ = data.chats;
+  window.__TTUYRMSH_LIVE__ = true;
+  window.__emit = (name, payload) => (handlers[name] || []).forEach((h) => h({ payload }));
+  const invoke = async (cmd, a = {}) => {
+    switch (cmd) {
+      case "chats": return data.chats;
+      case "messages": {
+        let all = data.messages[a.conv] || [];
+        if (a.after != null) return all.filter((m) => m.id > a.after).slice(0, a.limit);
+        if (a.before != null) all = all.filter((m) => m.id < a.before);
+        return all.slice(-a.limit);
+      }
+      case "draft": return { html: "<p>" + a.text.replace(/[&<>]/g, (c) => "&#" + c.charCodeAt(0) + ";") + "</p>", cmid: "echo" + Date.now() };
+      case "send": return new Promise(() => {});  // stays "Sending…" in the picture
+      default: return null;
+    }
+  };
+  window.__TAURI__ = { core: { invoke }, event: { listen: async (n, h) => { (handlers[n] = handlers[n] || []).push(h); } } };
+})();
+"""
+
+SCENE = """
+(async () => {
+  await new Promise((r) => setTimeout(r, 300));
+  document.querySelector('[data-id="19:design@thread.v2"]').click();
+  await new Promise((r) => setTimeout(r, 300));
+  const c = document.getElementById("compose");
+  c.value = "Ajusto hoje 👍";
+  c.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  await new Promise((r) => setTimeout(r, 200));
+  window.__emit("typing", { conv: "19:design@thread.v2", name: "Ana Souza", still: true });
+  c.value = "E sobre o tema escuro…";
+  c.dispatchEvent(new Event("input"));
+  return true;
+})()
+"""
+
+
+def chrome(profile, w, h):
+    proc = subprocess.Popen(
+        ["/usr/bin/google-chrome", "--headless=new", f"--user-data-dir={profile}", "--remote-debugging-address=127.0.0.1",
+         "--remote-debugging-port=0", "--no-first-run", "--hide-scrollbars", f"--window-size={w},{h}", "about:blank"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(200):
+        try:
+            port = open(os.path.join(profile, "DevToolsActivePort")).read().split()[0]
+            break
+        except (FileNotFoundError, IndexError):
+            time.sleep(0.05)
+    tabs = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list"))
+    ws = WS(next(t for t in tabs if t["type"] == "page")["webSocketDebuggerUrl"])
+    ws.call("Page.enable")
+    return proc, ws
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--width", type=int, default=1300)
+    ap.add_argument("--height", type=int, default=860)
+    a = ap.parse_args()
+
+    class Quiet(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+    handler = functools.partial(Quiet, directory=UI)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    now = int(time.time() * 1000)
+    chats, messages = fixtures(now)
+    with tempfile.TemporaryDirectory() as profile:
+        proc, ws = chrome(profile, a.width, a.height)
+        try:
+            ws.call("Page.addScriptToEvaluateOnNewDocument", {"source": MOCK % json.dumps({"chats": chats, "messages": messages})})
+            ws.call("Page.navigate", {"url": f"http://127.0.0.1:{server.server_port}/index.html"})
+            time.sleep(1)
+            ws.js(SCENE)
+            time.sleep(0.5)
+            shot = ws.call("Page.captureScreenshot", {"format": "png"})
+            open(a.out, "wb").write(base64.b64decode(shot["result"]["data"]))
+            print(a.out)
+        finally:
+            proc.terminate()
+            proc.wait(timeout=10)
+            server.shutdown()
+
+
+if __name__ == "__main__":
+    main()
