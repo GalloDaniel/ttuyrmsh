@@ -12,6 +12,7 @@ pub mod draft;
 pub mod due;
 pub mod html;
 pub mod media;
+pub mod notify;
 pub mod profiles;
 pub mod reactions;
 pub mod scheduled;

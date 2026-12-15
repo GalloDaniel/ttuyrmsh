@@ -32,7 +32,8 @@ def offscreen():
 
 
 def start(binary, chat, scroll, live=False, send=0):
-    env = dict(os.environ, TTUYRMSH_GUI_OPEN=chat, TTUYRMSH_GUI_SCROLL=str(scroll), TTUYRMSH_GUI_SEND=str(send), **DISPLAY_ENV)
+    env = dict(os.environ, TTUYRMSH_GUI_OPEN=chat, TTUYRMSH_GUI_SCROLL=str(scroll), TTUYRMSH_GUI_SEND=str(send),
+               TTUYRMSH_GUI_NO_NOTIFY="1", **DISPLAY_ENV)  # no popups on the desktop while measuring
     if not live:
         env["TTUYRMSH_GUI_OFFLINE"] = "1"
     p = subprocess.Popen([binary], env=env, stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)

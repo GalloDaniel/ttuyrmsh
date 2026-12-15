@@ -9,6 +9,7 @@
 //! a whitelist) before the page sees it, the page's CSP forbids inline
 //! script, and the window cannot navigate away from the app.
 
+mod alerts;
 mod find;
 mod list;
 mod panels;
@@ -112,6 +113,11 @@ pub(crate) struct FileRow {
 /// Prints when `what` happened, in seconds since the process started (for
 /// bench/gui.py; numbers only). `at_ms` is the page's own clock (unix ms),
 /// so the IPC that carries the mark does not count.
+/// When the app started (unix ms): what came before is not news.
+pub(crate) fn started_ms() -> u64 {
+    STARTED.get().map_or(0, |(_, epoch)| *epoch as u64)
+}
+
 fn mark(what: &str, at_ms: Option<f64>) {
     let Some((t0, epoch0)) = STARTED.get() else { return };
     let s = match at_ms {
@@ -480,6 +486,7 @@ fn main() {
             people::set_status,
             people::set_note,
             people::statuses,
+            alerts::viewing,
             list::sections,
             list::move_chat,
             list::mute,

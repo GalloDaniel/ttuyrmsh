@@ -90,6 +90,7 @@ pub fn backend() -> Option<Arc<Backend>> {
 pub fn start(h: AppHandle) {
     let Some(b) = h.state::<App>().live.get().cloned() else { return };
     tauri::async_runtime::spawn(push(h.clone(), b.clone()));
+    tauri::async_runtime::spawn(crate::alerts::meetings(h.clone()));
     tauri::async_runtime::spawn(sync(h, b));
 }
 
@@ -473,7 +474,10 @@ async fn deliver(h: &AppHandle, app: &App, b: &Backend, events: Vec<Event>) {
         .into_iter()
         .filter_map(|e| {
             let (conversation, message, new) = match e {
-                Event::NewMessage { conversation, message } => (conversation, message, true),
+                Event::NewMessage { conversation, message } => {
+                    crate::alerts::message(app, &conversation, &message);
+                    (conversation, message, true)
+                }
                 Event::Changed { conversation, message, .. } => (conversation, message, false),
                 Event::ReadElsewhere { .. } => return None,
             };

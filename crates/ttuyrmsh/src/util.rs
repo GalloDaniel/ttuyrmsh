@@ -149,20 +149,7 @@ pub fn wrap(text: &str, width: usize) -> Vec<String> {
     out
 }
 
-pub fn desktop_notify(title: &str, who: &str, text: &str) {
-    let summary = if who == title {
-        title.to_string()
-    } else {
-        format!("{who} — {title}")
-    };
-    let _ = Command::new("notify-send")
-        .args(["--app-name=ttuyrmsh", "--icon=mail-message-new"])
-        .arg(summary)
-        .arg(text)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
-}
+pub use ttuyrmsh_core::notify::desktop_notify;
 
 /// Puts `text` on the system clipboard with the first tool that works.
 /// Returns the tool's name. Never blocks the UI for more than ~0.5 s.

@@ -312,6 +312,7 @@ async function openChat(id) {
   closeResults();
   closePanel();
   current = c;
+  tellViewing();
   msgs = [];
   info = { pinned: new Set(), members: [], meeting: false, horizons: [] };
   newLineId = null;
@@ -622,6 +623,7 @@ function showPanel(kind) {
     $("empty").hidden = true;
   }
   panel = kind;
+  tellViewing();
   $("panel").hidden = false;
   for (const [id, k] of [["row-saved", "saved"], ["row-reminders", "reminders"]]) $(id).classList.toggle("on", k === kind);
   for (const [id, k] of [["app-chat", null], ["app-calendar", "calendar"], ["app-calls", "calls"]]) {
@@ -634,6 +636,7 @@ function showPanel(kind) {
 function closePanel() {
   if (!panel) return;
   panel = null;
+  setTimeout(tellViewing, 0);
   $("panel").hidden = true;
   for (const id of ["row-saved", "row-reminders", "app-calendar", "app-calls"]) $(id).classList.remove("on");
   $("app-chat").classList.add("on");
@@ -1018,6 +1021,14 @@ function editScheduled(s) {
     });
   });
 }
+
+// what the window shows, for desktop notifications (none for the chat
+// you are looking at)
+function tellViewing() {
+  if (LIVE) invoke("viewing", { conv: current && !panel ? current.id : null, focused: document.hasFocus() }).catch(() => {});
+}
+window.addEventListener("focus", tellViewing);
+window.addEventListener("blur", tellViewing);
 
 // ---- people ------------------------------------------------------------------
 // Presence and the profile card, a group's members, new chats and groups,

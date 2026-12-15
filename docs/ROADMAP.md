@@ -689,7 +689,10 @@ there when the other needs it. Checked items are done in the GUI.
       1:1's title, a group's members (add, remove, rename, leave), your
       status and status message. Read paths checked on the account; the
       writes others see (groups, status) only through the TUI's same core
-- [ ] Desktop notifications
+- [x] Desktop notifications (`notify::desktop_notify`, now in the core):
+      messages from others (a muted chat only for an @ to you; not the
+      chat in view while focused), calls started, meetings at their
+      reminder; `TTUYRMSH_GUI_NO_NOTIFY` turns them off (bench/gui.py does)
 - Activity is left out, as in the TUI (see Out for now)
 - [ ] AI: summarize, rewrite
 
