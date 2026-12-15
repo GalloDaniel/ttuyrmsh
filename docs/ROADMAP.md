@@ -680,7 +680,10 @@ there when the other needs it. Checked items are done in the GUI.
       Ctrl+F), Teams' own search on demand (Ctrl+Enter, paged); a result
       opens its chat at the message
 - [x] Calendar: the week from Outlook (the cache when offline), join, the
-      meeting's chat, answer (with a message), open in Outlook, delete
+      meeting's chat, answer (with a message), open in Outlook, delete, a
+      new Teams meeting with invitations
+- [x] Keys: Alt+↑↓ the previous or next chat, Ctrl+Alt+G a chat by name,
+      Ctrl+E / Ctrl+F search, Ctrl+N a new chat
 - [x] Calls: the call log; a click opens the chat
 - [x] Saved (with our due dates), Reminders (done, later, remove), and
       scheduled messages at the end of their chat (edit, cancel)

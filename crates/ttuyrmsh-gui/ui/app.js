@@ -864,7 +864,8 @@ async function loadCalendar() {
     showPanel("calendar");
   });
   const last = new Date(to - 864e5);
-  nav.append(itemButton("‹", "Previous week", step(-7)), today, itemButton("›", "Next week", step(7)),
+  nav.append(itemButton("New meeting", "A Teams meeting; the people you add are invited", newMeeting),
+    itemButton("‹", "Previous week", step(-7)), today, itemButton("›", "Next week", step(7)),
     el("span", "week", `${weekStart.toLocaleDateString([], { day: "numeric", month: "short" })} – ${last.toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" })}`));
   const head = panelHead("calendar", nav);
   let events;
@@ -929,6 +930,37 @@ function eventRow(ev, when) {
   ic.appendChild(icon("calendar-blank"));
   li.append(ic, head, body);
   return li;
+}
+
+function newMeeting() {
+  pickPeople("New meeting", "Send invitation", [], async (picked, f) => {
+    const ms = new Date(f.when.value).getTime();
+    const minutes = Number(f.minutes.value);
+    if (!f.title.value.trim()) return toast("A title first");
+    if (!(ms > Date.now() - 60e3)) return toast("That time has passed");
+    const emails = picked.map((p) => p.email).filter(Boolean);
+    const without = picked.filter((p) => !p.email).map((p) => p.name);
+    try {
+      await invoke("create_meeting", { subject: f.title.value, startMs: ms, minutes, attendees: emails });
+      toast(`Meeting made${without.length ? `; no address for ${without.join(", ")}` : ""}`);
+      showPanel("calendar");
+    } catch (e) {
+      toast(`Couldn't: ${e}`);
+    }
+  }, (card) => {
+    const title = el("input", "field");
+    title.placeholder = "Title";
+    const when = el("input", "field");
+    when.type = "datetime-local";
+    const d = new Date(Date.now() + 60 * 60e3);
+    d.setMinutes(0, 0, 0);
+    when.value = new Date(d - d.getTimezoneOffset() * 60e3).toISOString().slice(0, 16);
+    const minutes = el("select", "field");
+    for (const m of [15, 30, 45, 60, 90, 120]) minutes.appendChild(Object.assign(el("option", null, `${m} minutes`), { value: m, selected: m === 30 }));
+    card.append(title, when, minutes);
+    setTimeout(() => title.focus(), 0);
+    return { title, when, minutes };
+  }, true);
 }
 
 async function answer(ev, a, comment) {
@@ -1286,7 +1318,7 @@ function membersDialog(c) {
 }
 
 // a people picker: names as you type (known here, then the organization's)
-function pickPeople(title, label, start, done, extra) {
+function pickPeople(title, label, start, done, extra, nobodyOk) {
   modal(title, (card, close) => {
     const picked = [...start];
     const chips = el("div", "attachments");
@@ -1329,7 +1361,7 @@ function pickPeople(title, label, start, done, extra) {
     card.append(chips, input, found);
     const more = extra ? extra(card, picked) : null;
     buttons(card, close, label, () => {
-      if (!picked.length) return toast("Pick someone first");
+      if (!picked.length && !nobodyOk) return toast("Pick someone first");
       done(picked, more);
     });
     setTimeout(() => input.focus(), 0);
@@ -1360,6 +1392,25 @@ function newChat() {
   });
 }
 $("new-chat").addEventListener("click", newChat);
+
+// Alt+↑↓: the previous or next chat in the list (headers skipped), and
+// Ctrl+Alt+G: go to a chat by name, as Teams web
+document.addEventListener("keydown", (e) => {
+  if (e.altKey && !e.ctrlKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+    const rows = [...$("chats").querySelectorAll(".chat")];
+    if (!rows.length) return;
+    e.preventDefault();
+    const at = rows.findIndex((r) => current && r.dataset.id === current.id);
+    const next = at < 0 ? 0 : Math.max(0, Math.min(rows.length - 1, at + (e.key === "ArrowDown" ? 1 : -1)));
+    rows[next].scrollIntoView({ block: "nearest" });
+    openChat(rows[next].dataset.id);
+  } else if (e.ctrlKey && e.altKey && e.key.toLowerCase() === "g") {
+    e.preventDefault();
+    $("filters").hidden = false;
+    $("filter").focus();
+    $("filter").select();
+  }
+});
 document.addEventListener("keydown", (e) => {
   if (e.ctrlKey && e.key === "n") {
     e.preventDefault();

@@ -85,7 +85,7 @@ MOCK = """
       case "rewrites": return [[0, "Rewrite, clearer"], [1, "Shorten"], [2, "More formal"], [3, "More casual"], [4, "Translate to English"], [5, "Translate to Portuguese"]];
       case "presence": return Object.fromEntries(a.mris.map((m, i) => [m, { availability: ["Available", "Busy", "Away"][i % 3], activity: ["Available", "InAMeeting", "Away"][i % 3], note: i === 0 ? "De férias até 5/1 🌴" : null, out_of_office: false }]));
       case "profile": return { mri: a.mri, name: "Ana Souza", email: "ana@example.com", job: "Product designer", department: "Design", company: "Lume", guest: false, presence: { availability: "Available", activity: "Available", note: "De férias até 5/1 🌴", out_of_office: false } };
-      case "people_search": return [{ mri: "8:orgid:1", name: "Ana Souza", detail: "Product designer" }, { mri: "8:orgid:4", name: "Ana Paula Reis", detail: "ana.reis@example.com" }];
+      case "people_search": return [{ mri: "8:orgid:1", name: "Ana Souza", detail: "Product designer", email: "ana@example.com" }, { mri: "8:orgid:4", name: "Ana Paula Reis", detail: "ana.reis@example.com", email: "ana.reis@example.com" }];
       case "statuses": return [["Available", "Available"], ["Busy", "Busy"], ["Do not disturb", "DoNotDisturb"], ["Be right back", "BeRightBack"], ["Appear away", "Away"], ["Appear offline", "Offline"]];
       case "saved_list": {
         const d = data.messages["19:design@thread.v2"];
@@ -197,6 +197,9 @@ SCENES = {
   await new Promise((r) => setTimeout(r, 150));
   return true;
 })()
+""",
+    "meeting": """
+(async () => { closeMention(); showPanel("calendar"); await new Promise((r) => setTimeout(r, 150)); newMeeting(); await new Promise((r) => setTimeout(r, 100)); return true; })()
 """,
     "filter": """
 (async () => {

@@ -18,6 +18,8 @@ pub struct Person {
     name: String,
     /// their address or job, to tell people with one name apart
     detail: String,
+    /// for invitations
+    email: Option<String>,
 }
 
 /// People whose name matches: the ones known here first, then the
@@ -35,7 +37,7 @@ pub async fn people_search(h: AppHandle, q: String) -> Result<Vec<Person>, Strin
         let mut known: Vec<Person> = names
             .iter()
             .filter(|(m, n)| *m != app.me && m.starts_with("8:") && fold(n).contains(&want))
-            .map(|(m, n)| Person { mri: m.to_string(), name: n.to_string(), detail: String::new() })
+            .map(|(m, n)| Person { mri: m.to_string(), name: n.to_string(), detail: String::new(), email: None })
             .collect();
         known.sort_by(|a, b| a.name.cmp(&b.name));
         known.truncate(8);
@@ -45,7 +47,7 @@ pub async fn people_search(h: AppHandle, q: String) -> Result<Vec<Person>, Strin
         let s = b.session.lock().await.clone();
         if let Ok(found) = profiles::search(&b.http, &s, q.trim()).await {
             for p in found {
-                if p.mri == app.me || out.iter().any(|o| o.mri == p.mri) {
+                if p.mri == app.me {
                     continue;
                 }
                 let name = p.display_name.clone().unwrap_or_else(|| p.email.clone().unwrap_or_default());
@@ -55,7 +57,13 @@ pub async fn people_search(h: AppHandle, q: String) -> Result<Vec<Person>, Strin
                     }
                 }
                 let detail = [p.job_title.clone(), p.email.clone()].into_iter().flatten().find(|d| !d.is_empty()).unwrap_or_default();
-                out.push(Person { mri: p.mri, name, detail });
+                let email = p.email.clone().filter(|e| e.contains('@'));
+                // known here, but the organization knows the address
+                if let Some(known) = out.iter_mut().find(|o| o.mri == p.mri) {
+                    known.email = email;
+                    continue;
+                }
+                out.push(Person { mri: p.mri, name, detail, email });
                 if out.len() >= 16 {
                     break;
                 }

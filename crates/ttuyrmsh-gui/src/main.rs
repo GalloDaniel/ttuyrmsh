@@ -476,6 +476,7 @@ fn main() {
             panels::agenda,
             panels::respond,
             panels::delete_event,
+            panels::create_meeting,
             people::people_search,
             people::presence,
             people::profile,
