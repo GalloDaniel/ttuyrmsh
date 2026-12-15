@@ -127,11 +127,17 @@ impl Message {
         self.messagetype.as_deref() == Some("RichText/Media_Card")
     }
 
-    /// A bot card as simple HTML (title, texts, facts, link buttons), for
-    /// the same path as any message body. Not interactive.
+    /// A card as simple HTML, for the same path as any message body (not
+    /// interactive): a bot's card (its title, texts, facts, links), or a
+    /// message's text followed by the cards it carries (`properties.cards`:
+    /// link previews, apps' cards, voice messages, code snippets, Loop).
     pub fn card_html(&self) -> Option<String> {
         if !self.is_card() {
-            return None;
+            let cards = self.attached_cards();
+            if cards.is_empty() {
+                return None;
+            }
+            return Some(format!("{}{}", self.content.as_deref().unwrap_or(""), cards.join("")));
         }
         let content = self.content.as_deref().unwrap_or("");
         let mut parts: Vec<String> = Vec::new();
@@ -150,6 +156,43 @@ impl Message {
             parts.push("<p><i>(card)</i></p>".into());
         }
         Some(parts.join(""))
+    }
+
+    /// The cards in `properties.cards`, each as HTML; a link preview the
+    /// sender hid is left out.
+    fn attached_cards(&self) -> Vec<String> {
+        let cards: Vec<Value> = match self.properties.get("cards") {
+            Some(Value::String(s)) if s.len() > 2 => serde_json::from_str(s).unwrap_or_default(),
+            Some(Value::Array(a)) => a.clone(),
+            _ => return Vec::new(),
+        };
+        cards
+            .iter()
+            .filter(|c| c["previewHidden"].as_bool() != Some(true))
+            .filter_map(|c| {
+                let content = &c["content"];
+                let ty = c["contentType"].as_str().unwrap_or("");
+                let html = match ty.rsplit('.').next().unwrap_or("") {
+                    "adaptive" => {
+                        let mut parts = Vec::new();
+                        card_parts(content, &mut parts);
+                        parts.join("")
+                    }
+                    "audio" => format!("<p>🎤 Voice message{}</p>", content["duration"].as_str().and_then(iso_duration).map(|d| format!(" · {d}")).unwrap_or_default()),
+                    "codesnippet" => {
+                        let lang = content["language"].as_str().filter(|l| !l.is_empty() && *l != "Text").map(|l| format!(" ({l})")).unwrap_or_default();
+                        let lines = content["lines"].as_u64().map(|n| format!(", {n} line{}", if n == 1 { "" } else { "s" })).unwrap_or_default();
+                        format!("<p><i>‹/› Code snippet{lang}{lines}: open it in Teams</i></p>")
+                    }
+                    "fluidEmbedCard" => match content["componentUrl"].as_str().filter(|u| u.starts_with("https://")) {
+                        Some(u) => format!("<p><a href=\"{}\">🔁 Loop component</a></p>", html::escape(u)),
+                        None => "<p><i>🔁 Loop component</i></p>".into(),
+                    },
+                    _ => String::new(),
+                };
+                Some(html).filter(|h| !h.is_empty())
+            })
+            .collect()
     }
 
     /// The event this message stands for, if it is one we know.
@@ -213,15 +256,48 @@ impl Message {
     }
 }
 
-/// Texts, facts and link buttons of an Adaptive Card, in order.
+/// "PT1M5S" as "1:05".
+fn iso_duration(d: &str) -> Option<String> {
+    let d = d.strip_prefix("PT")?;
+    let (mut secs, mut num) = (0f64, String::new());
+    for c in d.chars() {
+        match c {
+            'H' | 'M' | 'S' => {
+                let n: f64 = num.parse().ok()?;
+                secs += n * match c { 'H' => 3600.0, 'M' => 60.0, _ => 1.0 };
+                num.clear();
+            }
+            _ => num.push(c),
+        }
+    }
+    let s = secs.round() as u64;
+    Some(if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) })
+}
+
+/// Texts, facts, images and links of an Adaptive Card, in order: what
+/// stands out in bold, each row of columns on one line, buttons that only
+/// work in Teams named on one line.
 fn card_parts(v: &Value, out: &mut Vec<String>) {
     match v {
         Value::Array(a) => a.iter().for_each(|x| card_parts(x, out)),
         Value::Object(o) => {
+            // hidden until a button shows it
+            if o.get("isVisible").and_then(Value::as_bool) == Some(false) {
+                return;
+            }
             match o.get("type").and_then(Value::as_str) {
                 Some("TextBlock") => {
                     if let Some(t) = o.get("text").and_then(Value::as_str).filter(|t| !t.trim().is_empty()) {
-                        out.push(format!("<p>{}</p>", html::escape(t)));
+                        let low = |k: &str| o.get(k).and_then(Value::as_str).map(str::to_lowercase);
+                        let strong = low("weight").as_deref() == Some("bolder") || matches!(low("size").as_deref(), Some("medium" | "large" | "extralarge"));
+                        // a TextBlock's text is Markdown
+                        let body = html::from_markdown(t);
+                        let body = body.strip_prefix("<p>").and_then(|b| b.strip_suffix("</p>")).filter(|b| !b.contains("<p>")).map(str::to_string);
+                        out.push(match (body, strong) {
+                            (Some(b), true) => format!("<p><b>{b}</b></p>"),
+                            (Some(b), false) => format!("<p>{b}</p>"),
+                            (None, _) => html::from_markdown(t),
+                        });
                     }
                     return;
                 }
@@ -245,25 +321,84 @@ fn card_parts(v: &Value, out: &mut Vec<String>) {
                     }
                     return;
                 }
-                Some("Action.OpenUrl") => {
-                    if let (Some(title), Some(url)) = (
-                        o.get("title").and_then(Value::as_str),
-                        o.get("url").and_then(Value::as_str).filter(|u| u.starts_with("https://")),
-                    ) {
-                        out.push(format!("<p><a href=\"{}\">{}</a></p>", html::escape(url), html::escape(title)));
+                Some("Image") => {
+                    let alt = o.get("altText").and_then(Value::as_str).map(str::trim).filter(|a| !a.is_empty());
+                    if let (Some(alt), Some(url)) = (alt, o.get("url").and_then(Value::as_str).filter(|u| u.starts_with("https://"))) {
+                        out.push(format!("<p><a href=\"{}\">🖼 {}</a></p>", html::escape(url), html::escape(alt)));
                     }
+                    return;
+                }
+                Some("Media") => {
+                    let url = o.get("sources").and_then(Value::as_array).and_then(|s| s.first()).and_then(|s| s["url"].as_str()).filter(|u| u.starts_with("https://"));
+                    if let Some(url) = url {
+                        out.push(format!("<p><a href=\"{}\">▶ media</a></p>", html::escape(url)));
+                    }
+                    return;
+                }
+                Some("ColumnSet") => {
+                    // a row: its columns side by side, when each is a line
+                    let mut cols = Vec::new();
+                    for c in o.get("columns").and_then(Value::as_array).into_iter().flatten() {
+                        let mut parts = Vec::new();
+                        card_parts(c, &mut parts);
+                        cols.push(parts);
+                    }
+                    let cols: Vec<Vec<String>> = cols.into_iter().filter(|c| !c.is_empty()).collect();
+                    if cols.len() > 1 && cols.iter().all(|c| c.len() == 1 && c[0].starts_with("<p>") && c[0].matches("<p>").count() == 1) {
+                        let inner: Vec<&str> = cols.iter().map(|c| c[0].trim_start_matches("<p>").trim_end_matches("</p>")).collect();
+                        out.push(format!("<p>{}</p>", inner.join(" · ")));
+                    } else {
+                        out.extend(cols.into_iter().flatten());
+                    }
+                    return;
+                }
+                Some("ActionSet") | None if o.contains_key("actions") && !o.contains_key("body") => {
+                    actions(o.get("actions"), out);
+                    return;
+                }
+                Some("Action.OpenUrl") => {
+                    actions(Some(v), out);
                     return;
                 }
                 _ => {}
             }
             // containers, in reading order (the JSON map is sorted by key)
-            for k in ["card", "body", "columns", "items", "actions"] {
+            for k in ["card", "body", "columns", "items"] {
                 if let Some(x) = o.get(k) {
                     card_parts(x, out);
                 }
             }
+            if o.get("type").and_then(Value::as_str) == Some("AdaptiveCard") {
+                actions(o.get("actions"), out);
+            }
         }
         _ => {}
+    }
+}
+
+/// A card's buttons: links as links; the rest (approve, submit…) only work
+/// in Teams, named on one line.
+fn actions(v: Option<&Value>, out: &mut Vec<String>) {
+    let list: Vec<&Value> = match v {
+        Some(Value::Array(a)) => a.iter().collect(),
+        Some(x @ Value::Object(_)) => vec![x],
+        _ => return,
+    };
+    let mut in_teams = Vec::new();
+    for a in list {
+        let title = a["title"].as_str().map(str::trim).filter(|t| !t.is_empty());
+        match (a["type"].as_str(), title) {
+            (Some("Action.OpenUrl"), Some(t)) => {
+                if let Some(url) = a["url"].as_str().filter(|u| u.starts_with("https://")) {
+                    out.push(format!("<p><a href=\"{}\">{}</a></p>", html::escape(url), html::escape(t)));
+                }
+            }
+            (Some("Action.Submit" | "Action.Execute" | "Action.ShowCard"), Some(t)) => in_teams.push(html::escape(t)),
+            _ => {}
+        }
+    }
+    if !in_teams.is_empty() {
+        out.push(format!("<p><i>[{}] in Teams</i></p>", in_teams.join("] ["))); 
     }
 }
 
@@ -381,6 +516,45 @@ mod tests {
         assert_eq!(ended.activity(), Some(Activity::CallEnded { secs: Some(3600), people: Some(2) }));
         let started = msg("Event/Call", r#"<partlist type="started" alt=""><part identity="a"></part></partlist>"#, json!({}));
         assert_eq!(started.activity(), Some(Activity::CallStarted { by: "8:orgid:a".into() }));
+    }
+
+    #[test]
+    fn cards_a_message_carries() {
+        let cards = json!([
+            { "contentType": "application/vnd.microsoft.card.adaptive", "content": { "type": "AdaptiveCard", "body": [
+                { "type": "TextBlock", "text": "Pedido **42**", "weight": "Bolder" },
+                { "type": "ColumnSet", "columns": [
+                    { "type": "Column", "items": [{ "type": "TextBlock", "text": "Status" }] },
+                    { "type": "Column", "items": [{ "type": "TextBlock", "text": "aberto" }] },
+                ] },
+                { "type": "Image", "url": "https://img.example/a.png", "altText": "gráfico" },
+                { "type": "Image", "url": "https://img.example/icon.png" },
+                { "type": "TextBlock", "text": "detalhes", "isVisible": false },
+                { "type": "ActionSet", "actions": [
+                    { "type": "Action.Submit", "title": "Aprovar" }, { "type": "Action.Execute", "title": "Recusar" },
+                    { "type": "Action.OpenUrl", "title": "Abrir", "url": "https://app.example/42" },
+                ] },
+            ] } },
+            { "contentType": "application/vnd.microsoft.card.adaptive", "previewHidden": true, "content": { "type": "AdaptiveCard", "body": [{ "type": "TextBlock", "text": "hidden preview" }] } },
+            { "contentType": "application/vnd.microsoft.card.audio", "content": { "duration": "PT1M5S", "media": [{ "url": "https://ams.example/v" }] } },
+            { "contentType": "application/vnd.microsoft.card.codesnippet", "content": { "language": "Rust", "lines": 6 } },
+            { "contentType": "application/vnd.microsoft.card.fluidEmbedCard", "content": { "componentUrl": "https://loop.example/c" } },
+        ]);
+        let m = msg("RichText/Html", "<p>veja</p>", json!({ "cards": cards.to_string() }));
+        assert_eq!(
+            m.card_html().unwrap(),
+            concat!(
+                "<p>veja</p>",
+                "<p><b>Pedido <strong>42</strong></b></p><p>Status · aberto</p><p><a href=\"https://img.example/a.png\">🖼 gráfico</a></p>",
+                "<p><a href=\"https://app.example/42\">Abrir</a></p><p><i>[Aprovar] [Recusar] in Teams</i></p>",
+                "<p>🎤 Voice message · 1:05</p>",
+                "<p><i>‹/› Code snippet (Rust), 6 lines: open it in Teams</i></p>",
+                "<p><a href=\"https://loop.example/c\">🔁 Loop component</a></p>",
+            )
+        );
+        // no cards: the message as it is
+        assert_eq!(msg("RichText/Html", "<p>oi</p>", json!({ "cards": "[]" })).card_html(), None);
+        assert_eq!(m.preview(), "veja Pedido 42 Status · aberto 🖼 gráfico Abrir [Aprovar] [Recusar] in Teams 🎤 Voice message · 1:05 ‹/› Code snippet (Rust), 6 lines: open it in Teams 🔁 Loop component");
     }
 
     #[test]

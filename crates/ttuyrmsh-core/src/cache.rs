@@ -527,11 +527,12 @@ fn search_text(raw: &Value) -> String {
     if !m.is_chat() {
         return String::new();
     }
-    let mut text = crate::html::to_plain(m.content.as_deref().unwrap_or(""));
-    if let Some(card) = m.card_html() {
-        text.push('\n');
-        text.push_str(&crate::html::to_plain(&card));
-    }
+    // a card's HTML has the message's text in it already
+    let mut text = match m.card_html() {
+        Some(card) if !m.is_card() => crate::html::to_plain(&card),
+        Some(card) => format!("{}\n{}", crate::html::to_plain(m.content.as_deref().unwrap_or("")), crate::html::to_plain(&card)),
+        None => crate::html::to_plain(m.content.as_deref().unwrap_or("")),
+    };
     for f in m.files() {
         text.push('\n');
         text.push_str(&f.name);

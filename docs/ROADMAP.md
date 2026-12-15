@@ -401,7 +401,17 @@ to be confirmed with `inventory`):
    did not have, Enter opens them as any other (older pages load until
    the message is there). `ttuyrmsh search --server` in the CLI. A
    result's text is Microsoft Search's preview (plain, ~130 chars).
-   **Adaptive cards** rendering.
+   **Adaptive cards** rendering. Done, from what the cache holds (995
+   cards: 10k TextBlocks, 4k ColumnSets, 2.9k Images, 1.7k links, 900
+   Submit/Execute buttons): besides bots' `Media_Card`, the cards a
+   message carries in `properties.cards` (982 messages, ~40 of them with
+   no text, blank before) now show under its text: TextBlock Markdown,
+   bold when it stands out, each ColumnSet on one line ("Status ·
+   open"), images with alt text as 🖼 links, hidden parts left out, links
+   as links and the buttons that only work in Teams named on one line;
+   voice messages (🎤 1:05), code snippets (language and lines: the code
+   is in AMS) and Loop components (a link). A link preview the sender
+   hid stays hidden. Left out: pressing a card's buttons.
 9. **Calendar**, built from what Teams itself offers. Same RAM rule as
    history: events in SQLite, only the visible ones in memory.
    - **Map first.** Export a HAR from the Teams web calendar while
