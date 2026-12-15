@@ -271,3 +271,30 @@ button.react { cursor: pointer; }
 .emoji-pop { width: 340px; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
 .emoji-grid { display: grid; grid-template-columns: repeat(9, 1fr); max-height: 240px; overflow-y: auto; }
 .prev .draft { color: #c50f1f; font-weight: 600; }
+
+/* ---- chat list: sections, chips, menu ---- */
+.filters { padding: 0 16px 8px; }
+.filters .field { width: 100%; }
+.chips { display: flex; gap: 6px; padding: 0 16px 8px; }
+.chips button {
+  padding: 3px 10px; border-radius: 14px; border: 1px solid var(--line); font-size: 12px; color: var(--fg2); background: var(--card);
+}
+.chips button:hover { border-color: var(--brand); color: var(--brand); }
+.chips button.on { background: var(--brand-bg); border-color: var(--brand); color: var(--brand); font-weight: 600; }
+.sec {
+  display: flex; align-items: center; gap: 6px; padding: 10px 14px 4px; font-size: 12px; font-weight: 600; color: var(--fg2);
+  cursor: pointer; user-select: none;
+}
+.sec .ico { width: 12px; height: 12px; transition: transform .1s; }
+.sec.shut .ico { transform: rotate(-90deg); }
+.sec .count { margin-left: auto; background: var(--brand); color: #fff; border-radius: 9px; padding: 0 6px; font-size: 11px; }
+.chat { position: relative; }
+.chat .name { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.chat .name .t { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.chat .name .ico { width: 13px; height: 13px; color: var(--fg3); flex: none; }
+.chat .tag { font-size: 11px; color: var(--brand); flex: none; }
+.chat .more { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); display: none; background: var(--card); }
+.chat:hover .more { display: inline-flex; }
+.chat:hover .when { visibility: hidden; }
+.nothing { padding: 20px; color: var(--fg3); font-size: 13px; text-align: center; }
+.hint { margin: 0 0 8px; font-size: 12px; color: var(--fg2); }

@@ -58,9 +58,9 @@ struct Typing {
 }
 
 pub(crate) struct Backend {
-    http: ttuyrmsh_core::reqwest::Client,
-    session: Mutex<Session>,
-    wake: Notify,
+    pub(crate) http: ttuyrmsh_core::reqwest::Client,
+    pub(crate) session: Mutex<Session>,
+    pub(crate) wake: Notify,
     pushed: AtomicBool,
 }
 
@@ -93,11 +93,11 @@ pub fn start(h: AppHandle) {
     tauri::async_runtime::spawn(sync(h, b));
 }
 
-fn err(e: anyhow::Error) -> String {
+pub(crate) fn err(e: anyhow::Error) -> String {
     format!("{e:#}")
 }
 
-fn live(app: &App) -> Result<Arc<Backend>, String> {
+pub(crate) fn live(app: &App) -> Result<Arc<Backend>, String> {
     app.live.get().cloned().ok_or_else(|| "offline".to_string())
 }
 
@@ -430,7 +430,7 @@ async fn deliver(h: &AppHandle, app: &App, b: &Backend, events: Vec<Event>) {
 
 // ---- what a message's menu does -------------------------------------------
 
-async fn client_of(h: &AppHandle) -> Result<(Arc<Backend>, ChatClient), String> {
+pub(crate) async fn client_of(h: &AppHandle) -> Result<(Arc<Backend>, ChatClient), String> {
     let app = h.state::<App>();
     let b = live(&app)?;
     let c = b.client(&app).await.map_err(err)?;

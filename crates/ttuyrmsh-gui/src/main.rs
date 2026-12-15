@@ -9,6 +9,7 @@
 //! a whitelist) before the page sees it, the page's CSP forbids inline
 //! script, and the window cannot navigate away from the app.
 
+mod list;
 mod live;
 
 use std::collections::{HashMap, HashSet};
@@ -53,6 +54,15 @@ pub(crate) struct ChatRow {
     muted: bool,
     /// "one" | "group" | "meeting" | "notes"
     kind: &'static str,
+    /// whom nicknames and tags are about: the other person of a 1:1, else the chat
+    key: String,
+    /// its tags, and the other person's in a 1:1
+    tags: Vec<String>,
+    /// Teams' own title, without a nickname (the filter finds both)
+    real: String,
+    /// Teams' Hide: listed only when looked for
+    hidden: bool,
+    link: String,
 }
 
 #[derive(Serialize, Clone)]
@@ -113,9 +123,13 @@ fn chat_rows(app: &App) -> anyhow::Result<Vec<ChatRow>> {
     let convs = app.cache.conversations(CHATS)?;
     let names = app.names.read().map_err(|_| anyhow::anyhow!("names lock"))?;
     let read_here = app.read_here.lock().map(|r| r.clone()).unwrap_or_default();
+    let mut own_tags: HashMap<String, Vec<String>> = HashMap::new();
+    for (k, t) in app.cache.own("tag").unwrap_or_default() {
+        own_tags.entry(k).or_default().push(t);
+    }
     let rows: Vec<ChatRow> = convs
         .iter()
-        .filter(|c| c.is_chat() && !c.is_hidden())
+        .filter(|c| c.is_chat())
         .filter_map(|c| {
             let kind = match c.kind() {
                 _ if c.id == ttuyrmsh_core::chatsvc::NOTES_ID => "notes",
@@ -137,7 +151,20 @@ fn chat_rows(app: &App) -> anyhow::Result<Vec<ChatRow>> {
                     }
                 })
                 .unwrap_or_default();
+            let other = (c.kind() == ConversationKind::OneOnOne).then(|| c.other_member(&app.me)).flatten();
+            let key = other.clone().unwrap_or_else(|| c.id.clone());
+            let mut tags = own_tags.get(&c.id).cloned().unwrap_or_default();
+            for t in other.and_then(|o| own_tags.get(&o)).into_iter().flatten() {
+                if !tags.contains(t) {
+                    tags.push(t.clone());
+                }
+            }
             Some(ChatRow {
+                key,
+                tags,
+                real: c.real_title(&app.me, &names),
+                hidden: c.is_hidden(),
+                link: c.link(),
                 id: c.id.clone(),
                 title: c.title(&app.me, &names),
                 preview,
@@ -337,6 +364,7 @@ fn main() {
         live: OnceLock::new(),
         read_here: Mutex::new(HashMap::new()),
     };
+    list::load_nicks(&app);
     let offline = std::env::var_os("TTUYRMSH_GUI_OFFLINE").is_some();
     if !offline {
         if let Some(b) = live::backend() {
@@ -383,6 +411,13 @@ fn main() {
             live::chat_info,
             live::open_image,
             live::open_file,
+            list::sections,
+            list::move_chat,
+            list::mute,
+            list::hide,
+            list::chat_unread,
+            list::set_nick,
+            list::set_tags,
             live::pick_files,
             live::paste_image,
             live::emoji,

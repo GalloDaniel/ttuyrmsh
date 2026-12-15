@@ -26,6 +26,10 @@ def fixtures(now):
         dict(id="19:meeting_x@thread.v2", title="Weekly sync", preview="Caio: Até semana que vem!", ms=now - DAY, unread=False, muted=False, kind="meeting"),
         dict(id="19:caio_me@unq.gbl.spaces", title="Caio Lima", preview="Valeu!", ms=now - 3 * DAY, unread=False, muted=False, kind="one"),
     ]
+    for c in chats:
+        c.update(key=c["id"], tags=[], real=c["title"], hidden=False, link="https://teams.microsoft.com/l/chat/" + c["id"])
+    chats[1]["tags"] = ["design"]
+    chats[4]["muted"] = True
     def msg(i, ms, sender, html, mine=False, **kw):
         return dict(dict(id=ms, cmid=f"c{i}", sender=sender, sender_mri=f"8:orgid:{i}", mine=mine, ms=ms, html=html, edited=False,
                          deleted=False, reactions=[], files=[], event=None, event_url=None), **kw)
@@ -71,12 +75,42 @@ MOCK = """
       case "send": return new Promise(() => {});  // stays "Sending…" in the picture
       case "chat_info": return { pinned: [], members: [["8:orgid:1", "Ana Souza"], ["8:orgid:2", "Bia Rocha"], ["8:orgid:3", "Caio Lima"]], meeting: a.conv.startsWith("19:meeting") };
       case "saved_ids": return [];
+      case "sections": return [
+        { id: "fav", name: "Favorites", kind: "favorites", sort: "custom", items: ["19:ana_me@unq.gbl.spaces"] },
+        { id: "proj", name: "Projeto Lume", kind: "user", sort: "recent", items: ["19:design@thread.v2", "19:meeting_x@thread.v2"] },
+        { id: "recent", name: "Chats", kind: "recent", sort: "recent", items: [] },
+      ];
       default: return null;
     }
   };
   window.__TAURI__ = { core: { invoke }, event: { listen: async (n, h) => { (handlers[n] = handlers[n] || []).push(h); } } };
 })();
 """
+
+# extra scenes, after the main one: --scene NAME
+SCENES = {
+    "chatmenu": """
+(async () => {
+  closeMention();
+  const li = document.querySelector('[data-id="19:caio_me@unq.gbl.spaces"]');
+  const r = li.getBoundingClientRect();
+  li.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.left + 120, clientY: r.top + 20 }));
+  await new Promise((r) => setTimeout(r, 100));
+  return true;
+})()
+""",
+    "filter": """
+(async () => {
+  closeMention();
+  document.querySelector('#chips [data-f="unread"]').click();
+  document.getElementById("filter-btn").click();
+  document.getElementById("filter").value = "#des";
+  document.querySelector('#chips [data-f="unread"]').click();
+  drawChats();
+  return true;
+})()
+""",
+}
 
 SCENE = """
 (async () => {
@@ -127,6 +161,7 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--width", type=int, default=1300)
     ap.add_argument("--height", type=int, default=860)
+    ap.add_argument("--scene", choices=sorted(SCENES))
     a = ap.parse_args()
 
     class Quiet(http.server.SimpleHTTPRequestHandler):
@@ -145,6 +180,9 @@ def main():
             time.sleep(1)
             ws.js(SCENE)
             time.sleep(0.5)
+            if a.scene:
+                ws.js(SCENES[a.scene])
+                time.sleep(0.3)
             shot = ws.call("Page.captureScreenshot", {"format": "png"})
             open(a.out, "wb").write(base64.b64decode(shot["result"]["data"]))
             print(a.out)

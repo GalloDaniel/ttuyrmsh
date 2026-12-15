@@ -25,10 +25,11 @@
 <section class="list" aria-label="Chats">
   <div class="list-head">
     <h1>Chat</h1>
-    <button class="icon-btn" title="Filter"><svg class="ico"><use href="icons.svg#funnel-simple"/></svg></button>
+    <button class="icon-btn" id="filter-btn" title="Filter by name or #tag"><svg class="ico"><use href="icons.svg#funnel-simple"/></svg></button>
     <button class="icon-btn" title="New chat"><svg class="ico"><use href="icons.svg#note-pencil"/></svg></button>
   </div>
-  <div class="list-section">Recent</div>
+  <div class="filters" id="filters" hidden><input id="filter" class="field" placeholder="Filter by name or #tag" autocomplete="off"></div>
+  <div class="chips" id="chips"><button data-f="unread">Unread</button><button data-f="chats">Chats</button><button data-f="meetings">Meetings</button></div>
   <ul id="chats" role="listbox"></ul>
 </section>
 

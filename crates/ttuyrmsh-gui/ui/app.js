@@ -93,29 +93,206 @@ function report(what) {
 
 // ---- chat list ---------------------------------------------------------------
 
+// Teams' sections (Favorites, your own, then Chats) when nothing filters;
+// a flat list while a chip or the filter box is on. Hidden chats only show
+// when looked for, as in Teams.
+
+let sections = [];          // from the server, in Teams' order
+let chip = null;            // "unread" | "chats" | "meetings"
+const collapsed = new Set(JSON.parse(localStorage.getItem("collapsed") || "[]"));
+const fold = (t) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+
+function keeps(c, f) {
+  if (chip === "unread" && !c.unread) return false;
+  if (chip === "chats" && c.kind !== "one" && c.kind !== "group") return false;
+  if (chip === "meetings" && c.kind !== "meeting") return false;
+  if (!f) return !c.hidden;
+  if (f.startsWith("#")) return c.tags.some((t) => t.startsWith(f.slice(1)));
+  return fold(c.title).includes(f) || fold(c.real).includes(f);
+}
+
+function chatRow(c) {
+  const li = el("li", "chat" + (c.unread ? " unread" : "") + (current && current.id === c.id ? " on" : ""));
+  li.setAttribute("role", "option");
+  li.dataset.id = c.id;
+  const draft = drafts.get(c.id) && !(current && current.id === c.id);
+  const prev = el("span", "prev", c.preview);
+  if (draft) prev.replaceChildren(el("b", "draft", "Draft "), document.createTextNode(c.preview));
+  const name = el("span", "name");
+  name.appendChild(el("span", "t", c.title));
+  if (c.muted) name.appendChild(icon("bell-slash"));
+  for (const t of c.tags) name.appendChild(el("span", "tag", "#" + t));
+  const more = el("button", "icon-btn more");
+  more.title = "More options";
+  more.appendChild(icon("dots-three"));
+  li.append(avatar(c.title, c.kind), name, el("span", "when", listTime(c.ms)), prev, more);
+  return li;
+}
+
+function sectionOf(id) {
+  return sections.find((s) => s.kind !== "recent" && s.items.includes(id));
+}
+
 function drawChats() {
-  const q = $("search").value.trim().toLowerCase();
+  const f = fold($("filter").value.trim());
   const ul = $("chats");
   const frag = document.createDocumentFragment();
-  for (const c of chats) {
-    if (q && !c.title.toLowerCase().includes(q)) continue;
-    const li = el("li", "chat" + (c.unread ? " unread" : "") + (current && current.id === c.id ? " on" : ""));
-    li.setAttribute("role", "option");
-    li.dataset.id = c.id;
-    const draft = drafts.get(c.id) && !(current && current.id === c.id);
-    const prev = el("span", "prev", c.preview);
-    if (draft) prev.replaceChildren(el("b", "draft", "Draft "), document.createTextNode(c.preview));
-    li.append(avatar(c.title, c.kind), el("span", "name", c.title), el("span", "when", listTime(c.ms)), prev);
-    frag.appendChild(li);
+  if (f || chip || !sections.length) {
+    for (const c of chats) if (keeps(c, f)) frag.appendChild(chatRow(c));
+    if (!frag.childNodes.length) frag.appendChild(el("li", "nothing", f || chip ? "No chats match" : "No chats yet"));
+    ul.replaceChildren(frag);
+    return;
+  }
+  const byId = new Map(chats.map((c) => [c.id, c]));
+  const placed = new Set();
+  for (const sec of sections) {
+    let list;
+    if (sec.kind === "recent") {
+      list = chats.filter((c) => !placed.has(c.id) && !c.hidden);
+    } else {
+      list = sec.items.map((id) => byId.get(id)).filter((c) => c && !c.hidden && !placed.has(c.id));
+      if (sec.sort === "recent") list.sort((x, y) => y.ms - x.ms);
+      else if (sec.sort === "alpha") list.sort((x, y) => x.title.localeCompare(y.title));
+    }
+    list.forEach((c) => placed.add(c.id));
+    const head = el("li", "sec" + (collapsed.has(sec.id) ? " shut" : ""));
+    head.dataset.sec = sec.id;
+    head.append(icon("caret-down"), el("span", null, sec.name));
+    const unread = list.filter((c) => c.unread).length;
+    if (unread && collapsed.has(sec.id)) head.appendChild(el("span", "count", String(unread)));
+    frag.appendChild(head);
+    if (!collapsed.has(sec.id)) for (const c of list) frag.appendChild(chatRow(c));
   }
   ul.replaceChildren(frag);
 }
 
 $("chats").addEventListener("click", (e) => {
+  const more = e.target.closest(".more");
   const li = e.target.closest(".chat");
-  if (li) openChat(li.dataset.id);
+  if (more && li) return chatMenu(chats.find((c) => c.id === li.dataset.id), more);
+  if (li) return openChat(li.dataset.id);
+  const sec = e.target.closest(".sec");
+  if (sec) {
+    const id = sec.dataset.sec;
+    collapsed.has(id) ? collapsed.delete(id) : collapsed.add(id);
+    localStorage.setItem("collapsed", JSON.stringify([...collapsed]));
+    drawChats();
+  }
 });
-$("search").addEventListener("input", drawChats);
+$("chats").addEventListener("contextmenu", (e) => {
+  const li = e.target.closest(".chat");
+  if (!li) return;
+  e.preventDefault();
+  chatMenu(chats.find((c) => c.id === li.dataset.id), { x: e.clientX, y: e.clientY });
+});
+
+$("filter").addEventListener("input", drawChats);
+$("filter").addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    $("filter").value = "";
+    $("filters").hidden = true;
+    drawChats();
+  }
+});
+$("filter-btn").addEventListener("click", () => {
+  const box = $("filters");
+  box.hidden = !box.hidden;
+  if (box.hidden) $("filter").value = "";
+  else $("filter").focus();
+  drawChats();
+});
+for (const b of document.querySelectorAll("#chips button")) {
+  b.addEventListener("click", () => {
+    chip = chip === b.dataset.f ? null : b.dataset.f;
+    for (const o of document.querySelectorAll("#chips button")) o.classList.toggle("on", o.dataset.f === chip);
+    drawChats();
+  });
+}
+
+// ---- the chat menu -------------------------------------------------------------
+
+function chatMenu(c, anchor) {
+  if (!c) return;
+  const here = sectionOf(c.id);
+  const targets = sections.filter((s) => s.kind !== "recent" && s !== here);
+  showMenu([
+    c.unread
+      ? { label: "Mark as read", act: () => chatAct(c, () => { c.unread = false; }, "mark_read", { conv: c.id }) }
+      : { label: "Mark as unread", act: () => chatAct(c, () => { c.unread = true; }, "chat_unread", { conv: c.id }) },
+    LIVE && targets.length && { label: "Move to ▸", keep: true, act: () => showMenu(targets.map((s) => ({
+      label: s.name,
+      act: () => moveChat(c, here, s),
+    })), anchor) },
+    LIVE && here && { label: `Remove from ${here.name}`, act: () => moveChat(c, here, null) },
+    c.kind !== "notes" && { label: c.muted ? "Unmute" : "Mute", act: () => chatAct(c, () => { c.muted = !c.muted; }, "mute", { conv: c.id, on: !c.muted }) },
+    { label: c.hidden ? "Show" : "Hide", act: () => chatAct(c, () => { c.hidden = !c.hidden; }, "hide", { conv: c.id, on: !c.hidden }) },
+    "-",
+    { label: "Nickname…", act: () => ownDialog(c, "Nickname", "Only you see it, only here. Empty takes it away.", c.title !== c.real ? c.title : "", "set_nick", "nick") },
+    { label: "Tags…", act: () => ownDialog(c, "Tags", "Only here: #tag filters the list. Separate with spaces or commas.", c.tags.map((t) => "#" + t).join(" "), "set_tags", "tags") },
+    { label: "Copy link", act: () => { copy(c.link); toast("Link copied"); } },
+  ].filter(Boolean), anchor);
+}
+
+// at once here, then on the server; put back if it says no
+async function chatAct(c, change, cmd, args) {
+  if (!LIVE) return toast("Offline: showing the cache");
+  const before = { ...c };
+  change();
+  drawChats();
+  try {
+    await invoke(cmd, args);
+  } catch (e) {
+    Object.assign(c, before);
+    drawChats();
+    toast(`Couldn't do it: ${e}`);
+  }
+}
+
+async function moveChat(c, from, to) {
+  const was = sections.map((s) => ({ ...s, items: [...s.items] }));
+  if (from) from.items = from.items.filter((i) => i !== c.id);
+  if (to && !to.items.includes(c.id)) to.items.push(c.id);
+  drawChats();
+  try {
+    await invoke("move_chat", { conv: c.id, from: from ? from.id : null, to: to ? to.id : null });
+    toast(to ? `Moved to ${to.name}` : "Back in Chats");
+  } catch (e) {
+    sections = was;
+    drawChats();
+    toast(`Couldn't move it: ${e}`);
+  }
+}
+
+function ownDialog(c, title, hint, value, cmd, field) {
+  modal(title, (card, close) => {
+    card.appendChild(el("p", "hint", hint));
+    const input = el("input", "field");
+    input.value = value;
+    card.appendChild(input);
+    buttons(card, close, "Save", async () => {
+      try {
+        chats = await invoke(cmd, { key: c.key, [field]: input.value });
+        if (current) current = chats.find((x) => x.id === current.id) || current;
+        drawChats();
+        if (current && current.id === c.id) $("conv-title").textContent = current.title;
+      } catch (e) {
+        toast(`Couldn't save: ${e}`);
+      }
+    });
+    setTimeout(() => input.focus(), 0);
+  });
+}
+
+async function loadSections() {
+  if (!LIVE) return;
+  try {
+    sections = await invoke("sections");
+    drawChats();
+    if (BENCH) report(`sections: ${sections.map((x) => `${x.kind} ${x.items.length}`).join(", ")}; rows ${$("chats").children.length}`);
+  } catch (e) {
+    console.warn("sections", e);
+  }
+}
 
 // ---- conversation ----------------------------------------------------------
 // A window of at most WINDOW messages is in the page; what scrolls far away
@@ -488,9 +665,11 @@ function showMenu(items, anchor) {
     menu.appendChild(b);
   }
   document.body.appendChild(menu);
-  const r = anchor.getBoundingClientRect();
+  // an element, or the point where the mouse was (a right click)
+  const point = anchor.getBoundingClientRect === undefined;
+  const r = point ? { left: anchor.x, right: anchor.x, top: anchor.y, bottom: anchor.y } : anchor.getBoundingClientRect();
   const w = menu.offsetWidth, h = menu.offsetHeight;
-  menu.style.left = Math.max(8, Math.min(r.right - w, innerWidth - w - 8)) + "px";
+  menu.style.left = Math.max(8, Math.min(point ? r.left : r.right - w, innerWidth - w - 8)) + "px";
   menu.style.top = (r.bottom + h + 8 > innerHeight ? Math.max(8, r.top - h - 4) : r.bottom + 4) + "px";
 }
 
@@ -1240,6 +1419,8 @@ $("join").addEventListener("click", () => {
   drawChats();
   if (LIVE) invoke("saved_ids").then((ids) => (savedIds = new Set(ids)), () => {});
   report("chat list");
+  loadSections();
+  setInterval(loadSections, 5 * 60e3); // moved in another client meanwhile
   const want = decodeURIComponent(location.hash.slice(1));
   if (!want) return;
   await openChat(want);

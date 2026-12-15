@@ -448,6 +448,22 @@ impl Cache {
         Ok(())
     }
 
+    /// Sets one property of a stored conversation, as the service will have
+    /// it after a change made here (mute, hide), so the list shows it now.
+    pub fn set_conversation_property(&self, id: &str, name: &str, value: Value) -> Result<()> {
+        let conn = self.conn();
+        let raw: Option<Vec<u8>> =
+            conn.query_row("SELECT raw FROM conversations WHERE id = ?1", params![id], |r| r.get(0)).optional()?;
+        let Some(raw) = raw else { return Ok(()) };
+        let mut v: Value = serde_json::from_slice(&unpack(&raw)?)?;
+        if !v["properties"].is_object() {
+            v["properties"] = Value::Object(Default::default());
+        }
+        v["properties"][name] = value;
+        conn.execute("UPDATE conversations SET raw = ?2 WHERE id = ?1", params![id, pack(&v)])?;
+        Ok(())
+    }
+
     /// The `limit` most recently active stored conversations, newest first.
     pub fn conversations(&self, limit: u32) -> Result<Vec<Conversation>> {
         let conn = self.conn();
@@ -920,6 +936,10 @@ mod tests {
         let ids: Vec<String> = c.conversations(10).unwrap().into_iter().map(|c| c.id).collect();
         assert_eq!(ids, ["new", "old"]);
         assert_eq!(c.conversations(1).unwrap().len(), 1);
+        c.set_conversation_property("old", "alerts", json!("false")).unwrap();
+        c.set_conversation_property("gone", "alerts", json!("false")).unwrap();
+        assert!(c.conversations(10).unwrap()[1].is_muted());
+        assert!(!c.conversations(10).unwrap()[0].is_muted());
         assert_eq!(c.meta("cursor").unwrap(), None);
         c.set_meta("cursor", "42").unwrap();
         assert_eq!(c.meta("cursor").unwrap().as_deref(), Some("42"));

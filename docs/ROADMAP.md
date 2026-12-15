@@ -666,8 +666,12 @@ there when the other needs it. Checked items are done in the GUI.
       copy text and link, save, pin, remind, mark unread, edit history
 - [x] Composer: formatting, mentions, attachments (files, pasted images),
       scheduled send, drafts kept per chat, emoji
-- [ ] Chat list: sections (Teams folders), filters, chat menu (read,
-      unread, pin, mute, hide, nickname, tags, note, copy link)
+- [x] Chat list: sections (Teams folders, collapsible), the Unread /
+      Chats / Meetings chips, a filter by name or #tag (hidden chats only
+      when filtering), the chat menu (read, unread, move to and remove from
+      a section, mute, hide, nickname, tags, copy link)
+- [ ] Conversation: "↓ N new" when scrolled up, the "new messages" line,
+      a click on a quote goes to it, "Seen", who reacted, the Shared tab
 - [ ] Older history from the service when the cache runs out
 - [ ] Search: local cache and Teams' server search
 - [ ] Activity (mentions, replies, reactions to you)
