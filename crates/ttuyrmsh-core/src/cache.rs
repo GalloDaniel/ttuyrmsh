@@ -482,6 +482,25 @@ impl Cache {
         Ok(out)
     }
 
+    /// Up to `limit` stored messages of `conv` newer than `after`, the
+    /// oldest ones; returned oldest first. For a front-end that lets go of
+    /// what scrolled away and reads it back on the way down.
+    pub fn messages_after(&self, conv: &str, after: u64, limit: u32) -> Result<Vec<Message>> {
+        let conn = self.conn();
+        let Some(conv) = self.num(&conn, conv, false)? else { return Ok(Vec::new()) };
+        let mut q = conn.prepare_cached(
+            "SELECT raw FROM messages WHERE conv = ?1 AND id > ?2 ORDER BY id LIMIT ?3",
+        )?;
+        let rows = q.query_map(params![conv, after as i64, limit], |r| r.get::<_, Vec<u8>>(0))?;
+        let mut out = Vec::new();
+        for raw in rows {
+            if let Ok(m) = serde_json::from_slice(&unpack(&raw?)?) {
+                out.push(m);
+            }
+        }
+        Ok(out)
+    }
+
     /// Earlier versions of a message, oldest first (not the current one).
     pub fn versions(&self, conv: &str, id: u64) -> Result<Vec<Message>> {
         let id = id as i64;
@@ -832,6 +851,9 @@ mod tests {
         assert_eq!(texts(&c.messages_before("a", None, 3).unwrap()), ["m8", "m9", "m10"]);
         assert_eq!(texts(&c.messages_before("a", Some(8), 3).unwrap()), ["m5", "m6", "m7"]);
         assert_eq!(texts(&c.messages_before("a", Some(2), 3).unwrap()), ["m1"]);
+        assert_eq!(texts(&c.messages_after("a", 4, 3).unwrap()), ["m5", "m6", "m7"]);
+        assert_eq!(texts(&c.messages_after("a", 9, 3).unwrap()), ["m10"]);
+        assert!(c.messages_after("a", 10, 3).unwrap().is_empty());
         assert_eq!(c.counts().unwrap(), (0, 11, 0));
     }
 
