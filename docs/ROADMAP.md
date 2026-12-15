@@ -622,15 +622,20 @@ to be confirmed with `inventory`):
       no content. Alt+W or ⏱ in the box opens a menu, as Teams' dialog: in
       1 hour, tomorrow at 9 or 14, Monday at 9, or a day and time picker
       (↑↓ change, ←→ day/time; 120 days at most; typing a time was found
-      confusing, 2026-12-15), then Enter schedules instead of sending; what waits shows at the end of its chat (⏱, blue
-      gutter), Delete on it cancels. `ttuyrmsh send CHAT --at WHEN TEXT`
+      confusing, 2026-12-15), then Enter schedules instead of sending.
+      What waits is a bubble of yours at the end of its chat, "⏱ tomorrow
+      09:00" for its time (a marked line was found ugly, 2026-12-15);
+      selected, only ✎ and ⋯ (Edit, Delete), as Teams: `e` puts it in the
+      box, Alt+W changes its time, Enter saves (Teams' PUT on
+      `/drafts/{id}`: the same body with the draft's id, `edittime` and
+      `version`); `d` twice cancels it. `ttuyrmsh send CHAT --at WHEN TEXT`
       and `ttuyrmsh scheduled [--cancel ID] [--json]`. Tried in Notes:
-      scheduled, listed, cancelled, and one delivered on time (Teams web
+      scheduled, listed, changed (text and time), cancelled, and one
+      delivered on time (Teams web
       neither offers nor shows scheduled send in Notes; desktop and other
       chats do). Left out:
-      attachments, replies in a channel thread (`;messageid=`), editing the
-      text or the time of one waiting (Teams' PUT on `/drafts/{id}`), a
-      new chat's first message.
+      attachments, replies in a channel thread (`;messageid=`), a new
+      chat's first message.
 
 ## Experiments
 

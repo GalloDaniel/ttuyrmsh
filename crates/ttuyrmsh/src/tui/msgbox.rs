@@ -115,6 +115,8 @@ impl Menu {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum MsgAct {
     Reply,
+    /// a waiting one's (yours are edited from the bar's ✎)
+    Edit,
     ForwardOne,
     ForwardMany,
     CopyLink,
@@ -283,6 +285,10 @@ impl App {
                 let Some(m) = self.selected_message() else { return Vec::new() };
                 if m.is_removed() {
                     return vec![item("Edit history", "H", Act::Msg(MsgAct::History), true)];
+                }
+                // waiting in Teams' scheduled send: as Teams, edit or delete
+                if bubbles::is_scheduled(&m) {
+                    return vec![item("✎ Edit", "E", Act::Msg(MsgAct::Edit), true), item("Delete", "D", Act::Msg(MsgAct::Delete), true)];
                 }
                 let own = bubbles::is_own(&m, &self.me);
                 let saved = self.saved_ids.contains(&bubbles::key(&m));
@@ -481,6 +487,7 @@ impl App {
     fn message_act(&mut self, a: MsgAct) {
         match a {
             MsgAct::Reply => self.reply_selected(),
+            MsgAct::Edit => self.edit_selected(),
             MsgAct::ForwardOne => self.start_forward(),
             MsgAct::ForwardMany => self.start_picking(),
             MsgAct::CopyLink => self.copy_link(),
@@ -578,7 +585,9 @@ impl App {
             KeyCode::Enter if suggesting && !alt && !shift => self.pick_mention(),
             KeyCode::Esc if suggesting => self.mention_closed = self.mention_query().map(|(at, _)| at),
             KeyCode::Esc if self.editing.is_some() => {
-                self.editing = None;
+                if self.editing.take().is_some_and(|m| bubbles::is_scheduled(&m)) {
+                    self.sched.at = None;
+                }
                 self.clear_input();
             }
             KeyCode::Esc if self.reply_to.is_some() => self.reply_to = None,
@@ -937,6 +946,9 @@ impl App {
         self.box_hits.clear();
         let input_width = area.width.saturating_sub(2) as usize;
         let title = match &self.reply_to {
+            _ if self.editing.as_ref().is_some_and(bubbles::is_scheduled) => {
+                format!(" ✎ ⏱ changing it: Enter saves · sends {} · Alt+W another time · Esc cancels ", self.sched.at.map(schedule::when_label).unwrap_or_default())
+            }
             _ if self.sched.at.is_some() => format!(" ⏱ Enter schedules it for {} · Alt+W changes it ", self.sched.at.map(schedule::when_label).unwrap_or_default()),
             _ if self.talkback.on && self.talkback.busy.contains(conv_id) => " ✦ → Claude · only you see this · Claude is answering… ".to_string(),
             _ if self.talkback.on => " ✦ → Claude · only you see this · Enter asks · /summary · /dir <folder> · /new · Ctrl+T back ".to_string(),
@@ -1377,6 +1389,9 @@ impl App {
     /// The edited text replaces the message's (a reply keeps its quote);
     /// shown at once, put back if the server says no.
     pub(super) fn send_edit(&mut self, conv: String, old: Message) {
+        if bubbles::is_scheduled(&old) {
+            return self.send_scheduled_edit(old);
+        }
         let original = old.content.clone().unwrap_or_default();
         let (body, mentions) = self.compose.d.to_html();
         let html = match html::reply_block(&original) {

@@ -181,8 +181,10 @@
 ▌ ✦ reply Claude proposes · Enter use it · Delete discard
 ▌ Sim, pode subir hoje à tarde!
 
-▌ ⏱ scheduled: Teams sends it tomorrow ##:##
-▌ Ana, lembrete: deploy às ##h
+                                               ⏱ tomorrow ##:##
+                                 ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄
+                                  Ana, lembrete: deploy às ##h
+                                 ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
 
  Bia
  ▄▄▄▄▄▄▄

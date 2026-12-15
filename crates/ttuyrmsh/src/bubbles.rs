@@ -1009,6 +1009,12 @@ fn under_bubble(out: &mut Rendered, m: &Message, left: usize, selected: bool, bg
             push(vec![Span::styled("⋯", key_st)], Target::More(msg.clone()));
             return finish_under(out, items, left, !o.compact, o);
         }
+        if is_scheduled(m) {
+            // not sent yet: no reactions or replies, change it or cancel it
+            push(vec![Span::styled("✎", label)], Target::Edit(msg.clone()));
+            push(vec![Span::styled("⋯", key_st)], Target::More(msg.clone()));
+            return finish_under(out, items, left, !o.compact, o);
+        }
         // one bar: the quick reactions, then the buttons
         let mut bar: Vec<Span<'static>> = Vec::new();
         let mut targets = Vec::new();
@@ -1359,7 +1365,9 @@ pub fn render(history: &[Message], o: &Opts) -> Rendered {
             continue;
         }
         let same = events.last().is_none_or(|e| e.0 < runs.len())
+            && !is_scheduled(m)
             && runs.last().and_then(|r| r.last()).is_some_and(|p| {
+                !is_scheduled(p) &&
                 p.sender_mri() == m.sender_mri()
                     && m.sort_key().0.saturating_sub(p.sort_key().0) <= 5 * 60 * 1000
                     // the new messages line goes between the two
@@ -1386,8 +1394,12 @@ pub fn render(history: &[Message], o: &Opts) -> Rendered {
             }
         }
         let first = run[0];
-        day_line(&mut out, &mut last_day, first, today, o);
-        if out.new_line.is_none() && unread(first) {
+        let waiting = is_scheduled(first);
+        // a waiting one says its day in its time
+        if !waiting {
+            day_line(&mut out, &mut last_day, first, today, o);
+        }
+        if out.new_line.is_none() && unread(first) && !waiting {
             new_line(&mut out, o);
         }
         let sender = first.sender_mri().unwrap_or("");
@@ -1402,7 +1414,11 @@ pub fn render(history: &[Message], o: &Opts) -> Rendered {
         if !out.lines.is_empty() {
             out.lines.push(Line::from(""));
         }
-        let time = format!("{}{}", clock_time(first.time()), marks(first, o));
+        let time = if waiting {
+            format!("⏱ {}", first.properties.get("when").and_then(|w| w.as_str()).unwrap_or(""))
+        } else {
+            format!("{}{}", clock_time(first.time()), marks(first, o))
+        };
         let dim = Style::new().fg(DIM);
         if mine {
             let pad = o.width.saturating_sub(width_of(&time) + 1);
@@ -1573,11 +1589,15 @@ fn new_line(out: &mut Rendered, o: &Opts) {
 pub const PRIVATE_TYPE: &str = "ttuyrmsh/Talkback";
 const PRIVATE_BG: Color = Color::Rgb(38, 30, 48);
 const PRIVATE_FG: Color = Color::Rgb(190, 150, 230);
-/// a message waiting in Teams' scheduled send
-const SCHEDULED_FG: Color = Color::Rgb(120, 170, 230);
 
 pub fn is_private(m: &Message) -> bool {
     m.messagetype.as_deref() == Some(PRIVATE_TYPE)
+}
+
+/// One of yours waiting in Teams' scheduled send: a bubble like the
+/// others, "⏱ when" for its time, only ✎ and ⋯ when selected.
+pub fn is_scheduled(m: &Message) -> bool {
+    m.properties.get("ttuyrmsh").and_then(|v| v.as_str()) == Some("scheduled")
 }
 
 /// A talkback line across the pane: a marked gutter, dimmed, in neither
@@ -1586,10 +1606,7 @@ fn private_block(out: &mut Rendered, m: &Message, o: &Opts) {
     let role = m.properties.get("role").and_then(|r| r.as_str()).unwrap_or("claude");
     let k = key(m);
     let selected = o.selected == Some(k.as_str());
-    let when = m.properties.get("when").and_then(|r| r.as_str()).unwrap_or("");
     let label = match role {
-        "scheduled" if selected => format!("⏱ sends {when} · Delete cancels it"),
-        "scheduled" => format!("⏱ scheduled: Teams sends it {when}"),
         "me" => format!("✦ you → Claude · {}", clock_time(m.time())),
         "draft" if selected => "✦ reply Claude proposes · Enter use it · Delete discard".to_string(),
         "draft" => "✦ reply Claude proposes (select it to use it)".to_string(),
@@ -1603,9 +1620,8 @@ fn private_block(out: &mut Rendered, m: &Message, o: &Opts) {
         out.lines.push(Line::from(""));
     }
     let start = out.lines.len();
-    let accent = if role == "scheduled" { SCHEDULED_FG } else { PRIVATE_FG };
-    let gutter = Span::styled("▌", Style::new().fg(accent));
-    out.lines.push(Line::from(vec![gutter.clone(), Span::styled(format!(" {}", crate::util::fit(&label, width).trim_end()), Style::new().fg(accent).add_modifier(Modifier::ITALIC))]));
+    let gutter = Span::styled("▌", Style::new().fg(PRIVATE_FG));
+    out.lines.push(Line::from(vec![gutter.clone(), Span::styled(format!(" {}", crate::util::fit(&label, width).trim_end()), Style::new().fg(PRIVATE_FG).add_modifier(Modifier::ITALIC))]));
     for row in rows {
         let line = out.lines.len();
         for (x0, x1, t) in row.hits {
@@ -1758,9 +1774,7 @@ mod tests {
         msgs.push(private("7", "claude", "<p>O build passou e não há migração pendente.</p>"));
         msgs.push(private("8", "draft", "<p>Sim, pode subir hoje à tarde!</p>"));
         // one waiting in Teams' scheduled send
-        let mut later = private("9", "scheduled", "<p>Ana, lembrete: deploy às 16h</p>");
-        later.properties["when"] = "tomorrow 09:00".into();
-        msgs.push(later);
+        msgs.push(mk("1797500000000", me, "Eu", "<p>Ana, lembrete: deploy às 16h</p>", serde_json::json!({ "ttuyrmsh": "scheduled", "when": "tomorrow 09:00" })));
         let mut names = Names::default();
         for (mri, n) in [(ana, "Ana"), (bia, "Bia"), ("8:orgid:caio", "Caio")] {
             names.insert(mri.into(), n.into());

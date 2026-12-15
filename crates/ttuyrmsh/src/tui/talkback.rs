@@ -101,8 +101,7 @@ impl App {
     pub(super) fn selected_private(&self) -> Option<Message> {
         let key = self.selected_msg.as_ref()?;
         let conv = self.open.as_ref()?;
-        let talk = self.talkback.lines.get(conv).into_iter().flatten().cloned();
-        talk.chain(self.scheduled_lines(conv)).find(|m| &bubbles::key(m) == key)
+        self.talkback.lines.get(conv)?.iter().find(|m| &bubbles::key(m) == key).cloned()
     }
 
     /// Ctrl+T in the message box: talk to Claude / to the chat.
@@ -298,34 +297,6 @@ impl App {
         let text = m.properties.get("markdown").and_then(|v| v.as_str()).unwrap_or("").to_string();
         let role = m.properties.get("role").and_then(|v| v.as_str()).unwrap_or("");
         let draft = role == "draft";
-        // a message waiting in Teams' scheduled send
-        if role == "scheduled" {
-            let sid = m.properties.get("scheduled_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            match k.code {
-                KeyCode::Delete | KeyCode::Char('d') | KeyCode::Backspace => {
-                    self.move_message_selection(-1);
-                    return self.cancel_scheduled(sid);
-                }
-                KeyCode::Up | KeyCode::Char('k') => return self.move_message_selection(-1),
-                KeyCode::Down | KeyCode::Char('j') => return self.move_message_selection(1),
-                KeyCode::Esc => {
-                    self.selected_msg = None;
-                    self.focus = Focus::Input;
-                    return;
-                }
-                KeyCode::Char('y') => {
-                    self.status = match crate::util::copy_to_clipboard(&text) {
-                        Ok(_) => "copied".into(),
-                        Err(e) => format!("could not copy: {e:#}"),
-                    };
-                    return;
-                }
-                _ => {
-                    self.status = "⏱ waiting to be sent by Teams: Delete cancels it · y copies".into();
-                    return;
-                }
-            }
-        }
         match k.code {
             KeyCode::Up | KeyCode::Char('k') => self.move_message_selection(-1),
             KeyCode::Down | KeyCode::Char('j') => self.move_message_selection(1),

@@ -110,20 +110,80 @@ impl App {
                 serde_json::from_value(json!({
                     "id": at.to_string(),
                     "clientmessageid": format!("scheduled-{}", s.id),
-                    "messagetype": bubbles::PRIVATE_TYPE,
+                    "messagetype": "RichText/Html",
                     "content": s.html,
                     "from": format!("https://notifications.skype.net/v1/users/ME/contacts/{}", self.me),
+                    "imdisplayname": self.display_name,
                     "originalarrivaltime": s.send_at.to_rfc3339(),
-                    "properties": { "role": "scheduled", "scheduled_id": s.id, "when": label, "markdown": html::to_plain(&s.html) },
+                    "properties": { "ttuyrmsh": "scheduled", "scheduled_id": s.id, "when": label },
                 }))
                 .expect("a scheduled message is a message")
             })
             .collect()
     }
 
+    /// The waiting message a bubble stands for.
+    pub(super) fn scheduled_of(&self, m: &Message) -> Option<Scheduled> {
+        let id = m.properties.get("scheduled_id")?.as_str()?;
+        self.sched.list.iter().find(|s| s.id == id).cloned()
+    }
+
+    /// Keys on a selected waiting message: e (or Enter) changes it, d or
+    /// Delete cancels it (asked first), m or ⋯ its menu, y copies.
+    pub(super) fn key_scheduled(&mut self, k: KeyEvent) {
+        if !matches!(k.code, KeyCode::Char('d') | KeyCode::Delete) {
+            self.delete_armed = None;
+        }
+        match k.code {
+            KeyCode::Up | KeyCode::Char('k') => self.move_message_selection(-1),
+            KeyCode::Down | KeyCode::Char('j') => self.move_message_selection(1),
+            KeyCode::Esc => {
+                self.selected_msg = None;
+                self.focus = Focus::Input;
+            }
+            KeyCode::Char('e') | KeyCode::Enter => self.edit_selected(),
+            KeyCode::Char('d') | KeyCode::Delete => self.delete_selected(),
+            KeyCode::Char('y') => self.copy_selected(),
+            KeyCode::Char('m') | KeyCode::Char('.') => {
+                // by its ⋯, as a click there
+                let key = self.selected_msg.clone().unwrap_or_default();
+                let at = self.hits.iter().find(|h| h.target == bubbles::Target::More(key.clone())).map(|h| (h.x0, h.y));
+                let (x, y) = at.unwrap_or((self.chat_area.x + 4, self.chat_area.bottom().saturating_sub(4)));
+                self.open_message_menu(x, y);
+            }
+            _ => self.status = "⏱ waiting for Teams to send it: e changes it · d cancels it · ⋯ menu".into(),
+        }
+    }
+
+    /// Enter after `e` on a waiting message: its new text, and the time
+    /// chosen (Alt+W changes it too).
+    pub(super) fn send_scheduled_edit(&mut self, old: Message) {
+        let Some(s) = self.scheduled_of(&old) else {
+            self.status = "⏱ it is not waiting any more".into();
+            return;
+        };
+        let (html, mentions) = self.compose.d.to_html();
+        let at = self.sched.at.map(|t| t.to_utc()).unwrap_or(s.send_at);
+        self.clear_input();
+        self.sched.at = None;
+        // here at once; the list is read again after
+        if let Some(w) = self.sched.list.iter_mut().find(|w| w.id == s.id) {
+            w.html = html.clone();
+            w.send_at = at;
+        }
+        self.status = "⏱ changing it…".into();
+        let (b, tx, name, me) = (self.backend.clone(), self.tx.clone(), self.display_name.clone(), self.me.clone());
+        tokio::spawn(async move {
+            let res = async { b.client().await?.update_scheduled(&s, &me, &name, &html, &mentions, at).await }.await;
+            let label = when_label(at.with_timezone(&chrono::Local));
+            let _ = tx.send(Msg::ScheduleChanged(res.map(|_| format!("⏱ changed: Teams sends it {label}"))));
+        });
+    }
+
     /// Alt+W (or ⏱): the times to pick from, as a menu by the button.
     pub(super) fn open_when(&mut self, x: u16) {
-        if self.editing.is_some() || self.talkback.on || self.open.as_deref().is_none_or(is_panel) {
+        let editing_one = self.editing.as_ref().is_some_and(bubbles::is_scheduled);
+        if (self.editing.is_some() && !editing_one) || self.talkback.on || self.open.as_deref().is_none_or(is_panel) {
             self.status = "scheduling is for a new message in a chat".into();
             return;
         }

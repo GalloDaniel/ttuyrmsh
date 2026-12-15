@@ -264,11 +264,10 @@ impl App {
 
     pub(super) fn selected_message(&self) -> Option<Message> {
         let key = self.selected_msg.as_ref()?;
-        self.history
-            .get(self.open.as_ref()?)?
-            .iter()
-            .find(|m| &bubbles::key(m) == key)
-            .cloned()
+        let conv = self.open.as_ref()?;
+        let found = self.history.get(conv)?.iter().find(|m| &bubbles::key(m) == key).cloned();
+        // or one waiting in Teams' scheduled send
+        found.or_else(|| self.scheduled_lines(conv).into_iter().find(|m| &bubbles::key(m) == key))
     }
 
     pub(super) fn select_last_message(&mut self) {
@@ -307,6 +306,10 @@ impl App {
         // a private line: nothing reaches Teams from it
         if let Some(m) = self.selected_private() {
             return self.key_private(k, m);
+        }
+        // one waiting in Teams' scheduled send: changed or cancelled only
+        if self.popup.is_none() && self.selected_message().is_some_and(|m| bubbles::is_scheduled(&m)) {
+            return self.key_scheduled(k);
         }
         if self.open.as_deref() == Some(SAVED_ID) {
             return self.key_saved(k);
@@ -1219,7 +1222,7 @@ impl App {
 
     /// `e` on one of your messages: its text in the input box, to change.
     pub(super) fn edit_selected(&mut self) {
-        let Some(m) = self.selected_message().filter(|m| bubbles::is_own(m, &self.me)) else {
+        let Some(m) = self.selected_message().filter(|m| bubbles::is_own(m, &self.me) || bubbles::is_scheduled(m)) else {
             self.status = "only your own messages can be edited".into();
             return;
         };
@@ -1232,6 +1235,8 @@ impl App {
         self.formatting = d.line_count() > 1;
         self.compose = Composer::from_draft(d);
         self.reply_to = None;
+        // a waiting one keeps its time unless Alt+W changes it
+        self.sched.at = self.scheduled_of(&m).map(|s| s.send_at.with_timezone(&chrono::Local));
         self.editing = Some(m);
         if !lost.is_empty() {
             self.status = format!("editing: {} will not survive this edit", lost.join(" and "));
@@ -1243,17 +1248,26 @@ impl App {
     /// `d` on one of your messages asks; `d` again deletes it.
     pub(super) fn delete_selected(&mut self) {
         let (Some(conv), Some(m)) = (self.open.clone(), self.selected_message()) else { return };
-        if !bubbles::is_own(&m, &self.me) {
+        if !bubbles::is_own(&m, &self.me) && !bubbles::is_scheduled(&m) {
             self.status = "only your own messages can be deleted".into();
             return;
         }
         let key = bubbles::key(&m);
+        let waiting = self.scheduled_of(&m);
         if self.delete_armed.as_ref() != Some(&key) {
             self.delete_armed = Some(key);
-            self.status = "delete this message? d again to delete, any other key to keep it".into();
+            self.status = if waiting.is_some() {
+                "cancel this scheduled message? d again (or Delete) cancels it, any other key keeps it".into()
+            } else {
+                "delete this message? d again to delete, any other key to keep it".into()
+            };
             return;
         }
         self.delete_armed = None;
+        if let Some(s) = waiting {
+            self.move_message_selection(-1);
+            return self.cancel_scheduled(s.id);
+        }
         self.status = "deleted".into();
         let Some(id) = m.id.clone() else { return };
         let mut gone = m.clone();

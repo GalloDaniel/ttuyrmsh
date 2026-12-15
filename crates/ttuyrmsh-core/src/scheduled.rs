@@ -21,6 +21,8 @@ pub struct Scheduled {
     pub conv: String,
     pub send_at: DateTime<Utc>,
     pub html: String,
+    /// kept by an edit
+    pub client_message_id: String,
 }
 
 /// The scheduled drafts of a `/drafts` answer, soonest first: not the
@@ -40,7 +42,13 @@ pub fn parse(v: &Value, notes: Option<&str>) -> Vec<Scheduled> {
             // a reply in a channel: "<thread>;messageid=<root>"
             let inner = inner.split(';').next().unwrap_or(inner);
             let conv = if Some(inner) == notes || inner.starts_with("19:teamsstream_notes_") { NOTES_ID.to_string() } else { inner.to_string() };
-            Some(Scheduled { id: d["id"].as_str()?.to_string(), conv, send_at: DateTime::from_timestamp_millis(ms)?, html: d["content"].as_str().unwrap_or("").to_string() })
+            Some(Scheduled {
+                id: d["id"].as_str()?.to_string(),
+                conv,
+                send_at: DateTime::from_timestamp_millis(ms)?,
+                html: d["content"].as_str().unwrap_or("").to_string(),
+                client_message_id: d["clientmessageid"].as_str().unwrap_or("").to_string(),
+            })
         })
         .collect();
     out.sort_by_key(|s| s.send_at);
@@ -76,6 +84,16 @@ pub fn body(thread: &str, me: &str, display_name: &str, html: &str, mentions: &s
             "innerThreadId": thread,
         },
     })
+}
+
+/// A scheduling body made an edit of draft `id`.
+pub fn edited(mut body: Value, id: &str, now: DateTime<Utc>) -> Value {
+    let m = &mut body["message"];
+    m["id"] = json!(id);
+    m["version"] = json!(now.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string());
+    m["properties"]["draftId"] = json!(id);
+    m["properties"]["edittime"] = json!(now.timestamp_millis());
+    body
 }
 
 impl ChatClient {
@@ -117,6 +135,24 @@ impl ChatClient {
         }
     }
 
+    /// A waiting message changed: its text, its time or both (as Teams
+    /// does it: the same body, with the draft's id and an edit time).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn update_scheduled(&self, s: &Scheduled, me: &str, display_name: &str, html: &str, mentions: &str, at: DateTime<Utc>) -> Result<()> {
+        let now = Utc::now();
+        if at <= now {
+            bail!("that time has passed");
+        }
+        let thread = if s.conv == NOTES_ID { self.notes_thread().await? } else { s.conv.clone() };
+        let body = edited(body(&thread, me, display_name, html, mentions, &s.client_message_id, &self.base, now, at), &s.id, now);
+        let resp = self.req(reqwest::Method::PUT, &format!("/v1/users/ME/drafts/{}", s.id)).json(&body).send().await?;
+        let status = resp.status();
+        if !status.is_success() {
+            bail!("change: HTTP {status}: {}", resp.text().await.unwrap_or_default());
+        }
+        Ok(())
+    }
+
     /// Cancels a scheduled message: it will not be sent.
     pub async fn cancel_scheduled(&self, id: &str) -> Result<()> {
         let resp = self.req(reqwest::Method::DELETE, &format!("/v1/users/ME/drafts/{id}")).send().await?;
@@ -154,5 +190,8 @@ mod tests {
         assert_eq!(b["draftDetails"]["sendAt"], "1797303600000");
         assert_eq!(b["message"]["draftDetails"]["sendAt"], "2026-12-15T03:00:00.000Z");
         assert_eq!((b["message"]["threadtype"].as_str(), b["message"]["properties"]["draftId"].as_str()), (Some("streamofdrafts"), Some("77")));
+        let e = edited(b, "555", now);
+        assert_eq!((e["message"]["id"].as_str(), e["message"]["properties"]["draftId"].as_str(), e["message"]["clientmessageid"].as_str()), (Some("555"), Some("555"), Some("77")));
+        assert_eq!(e["message"]["properties"]["edittime"], 1_797_300_000_000i64);
     }
 }
