@@ -122,6 +122,15 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Your saved messages, the latest saved first
+    Saved {
+        /// Only those with a due date (set in the TUI's Saved, with t), by
+        /// date: overdue first
+        #[arg(long)]
+        due: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// Find messages in the local cache (every word, accents ignored), or
     /// with --server in Teams' own search (what was never downloaded too)
     Search {
@@ -189,6 +198,7 @@ async fn main() -> Result<()> {
         Cmd::Backfill => backfill(&http).await,
         Cmd::Presence => presence(&http).await,
         Cmd::Agenda { days, json } => agenda(&http, days, json).await,
+        Cmd::Saved { due, json } => saved(&http, due, json).await,
         Cmd::Mcp => mcp::run(http).await,
         Cmd::Search { limit, server, words } => search(&http, &words.join(" "), limit, server).await,
         Cmd::Inventory { chats, limit, json } => inventory::run(&http, chats, limit, json).await,
@@ -493,6 +503,48 @@ async fn search(http: &Client, query: &str, limit: u32, server: bool) -> Result<
 
 /// Your events from the start of today to `days` ahead (kept in the cache
 /// for the TUI's agenda), as lines or JSON.
+/// `ttuyrmsh saved [--due]`: Teams' saved messages, with our due dates.
+async fn saved(http: &Client, only_due: bool, json: bool) -> Result<()> {
+    use ttuyrmsh_core::due;
+    let mut session = Session::load()?;
+    session.ensure_fresh(http).await?;
+    let client = client_for(http, &session);
+    let names = Names::load();
+    let dues: std::collections::HashMap<String, chrono::NaiveDate> = open_cache()
+        .and_then(|c| c.own("due").ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(k, d)| Some((k, chrono::NaiveDate::parse_from_str(&d, "%Y-%m-%d").ok()?)))
+        .collect();
+    let mut refs: Vec<(Option<chrono::NaiveDate>, ttuyrmsh_core::chatsvc::SavedRef)> =
+        client.saved().await?.into_iter().map(|r| (dues.get(&due::key(&r.conversation, &r.message_id)).copied(), r)).collect();
+    if only_due {
+        refs.retain(|(d, _)| d.is_some());
+        refs.sort_by_key(|(d, _)| *d);
+    }
+    let today = chrono::Local::now().date_naive();
+    let mut out = Vec::new();
+    for (d, r) in refs.iter().take(100) {
+        let m = client.message(&r.conversation, &r.message_id).await.ok();
+        let who = m.as_ref().and_then(|m| m.imdisplayname.clone().filter(|n| !n.is_empty()).or_else(|| m.sender_mri().and_then(|s| names.get(s)).map(str::to_string))).unwrap_or_default();
+        let text = m.as_ref().map(|m| m.preview()).unwrap_or_default();
+        let status = d.map(|d| due::status(d, today).1);
+        if json {
+            out.push(serde_json::json!({ "chat": r.conversation, "message_id": r.message_id, "from": who, "text": text, "due": d.map(|d| d.to_string()), "status": status }));
+        } else {
+            let lead = status.map(|s| format!("[{s}] ")).unwrap_or_default();
+            println!("{lead}{who}: {}", text.replace('\n', " "));
+            println!("    {} {}", r.conversation, r.message_id);
+        }
+    }
+    if json {
+        println!("{}", serde_json::to_string_pretty(&out)?);
+    } else if refs.is_empty() {
+        println!("{}", if only_due { "no saved message has a due date (set one in the TUI: Saved, t)" } else { "nothing saved" });
+    }
+    Ok(())
+}
+
 async fn agenda(http: &Client, days: i64, json: bool) -> Result<()> {
     use ttuyrmsh_core::calendar;
     let mut session = Session::load()?;

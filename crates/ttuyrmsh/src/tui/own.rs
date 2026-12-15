@@ -1,13 +1,19 @@
 //! Our own layer on top of Teams, only on this computer: nicknames for
 //! people and chats, and tags on them (a filter, `/#tag`, and a mention
-//! group, `@#tag`). Kept in the cache's `own` table, never sent.
+//! group, `@#tag`), and due dates on saved messages. Kept in the cache's
+//! `own` table, never sent.
 
 use super::*;
+use ttuyrmsh_core::due;
 
 #[derive(Default)]
 pub(super) struct Own {
     /// tags by person (MRI) or chat (id)
     pub(super) tags: HashMap<String, Vec<String>>,
+    /// due dates of saved messages, by `due::key`
+    pub(super) dues: HashMap<String, chrono::NaiveDate>,
+    /// the selected saved message's due date, being typed
+    pub(super) due_edit: Option<String>,
 }
 
 /// "#billing, backend" as tags: lower case, no '#', no repeats.
@@ -32,6 +38,73 @@ impl App {
             tags.entry(k).or_default().push(t);
         }
         self.own.tags = tags;
+        self.own.dues = cache
+            .own("due")
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(k, d)| Some((k, chrono::NaiveDate::parse_from_str(&d, "%Y-%m-%d").ok()?)))
+            .collect();
+    }
+
+    /// A saved message's due date and its status.
+    pub(super) fn due_of(&self, r: &ttuyrmsh_core::chatsvc::SavedRef) -> Option<(due::Level, String)> {
+        let d = self.own.dues.get(&due::key(&r.conversation, &r.message_id))?;
+        Some(due::status(*d, chrono::Local::now().date_naive()))
+    }
+
+    /// Saved messages: overdue ones first, then as Teams orders them (the
+    /// latest saved first). The selection stays on its message.
+    pub(super) fn sort_saved(&mut self) {
+        let keep = self.saved.get(self.saved_sel).map(|r| r.message_id.clone());
+        let today = chrono::Local::now().date_naive();
+        let dues = &self.own.dues;
+        self.saved.sort_by_key(|r| !dues.get(&due::key(&r.conversation, &r.message_id)).is_some_and(|d| *d < today));
+        if let Some(i) = keep.and_then(|id| self.saved.iter().position(|r| r.message_id == id)) {
+            self.saved_sel = i;
+        }
+    }
+
+    /// `t` in Saved: type the selected message's due date.
+    pub(super) fn edit_due(&mut self) {
+        let Some(r) = self.saved.get(self.saved_sel) else { return };
+        let now = self.own.dues.get(&due::key(&r.conversation, &r.message_id)).map(|d| d.format("%d/%m/%Y").to_string()).unwrap_or_default();
+        self.own.due_edit = Some(now);
+    }
+
+    /// Keys while typing a due date.
+    pub(super) fn key_due(&mut self, k: KeyEvent) {
+        let Some(text) = self.own.due_edit.as_mut() else { return };
+        match k.code {
+            KeyCode::Esc => self.own.due_edit = None,
+            KeyCode::Backspace => {
+                text.pop();
+            }
+            KeyCode::Char('u') if k.modifiers.contains(KeyModifiers::CONTROL) => text.clear(),
+            KeyCode::Char(c) => text.push(c),
+            KeyCode::Enter => {
+                let text = text.trim().to_string();
+                let Some(r) = self.saved.get(self.saved_sel).cloned() else { return };
+                let date = if text.is_empty() { None } else { due::parse(&text, chrono::Local::now().date_naive()) };
+                if !text.is_empty() && date.is_none() {
+                    self.status = format!("\"{text}\" is not a date: today, tomorrow, fri, +3d, 20/12 or 2027-01-10");
+                    return;
+                }
+                let Some(cache) = self.backend.cache.clone() else { return };
+                let values: Vec<String> = date.map(|d| d.format("%Y-%m-%d").to_string()).into_iter().collect();
+                if let Err(e) = cache.set_own("due", &due::key(&r.conversation, &r.message_id), &values) {
+                    self.status = format!("due date: {e:#}");
+                    return;
+                }
+                self.own.due_edit = None;
+                self.load_own();
+                self.sort_saved();
+                self.status = match date {
+                    Some(d) => format!("{} (only here, no notification)", due::status(d, chrono::Local::now().date_naive()).1),
+                    None => "no due date".into(),
+                };
+            }
+            _ => {}
+        }
     }
 
     /// Whom a nickname or tags of chat `conv` are about: the other person

@@ -606,6 +606,14 @@ to be confirmed with `inventory`):
     - **Saved with a due date**: a status with the date (due soon, due
       today, overdue) on each saved item, overdue items at the top of 🔖
       Saved, `ttuyrmsh saved --due` on the CLI. No notifications.
+    - Done, due dates (`due.rs`; kind "due" in the `own` table, key
+      "chat/message"). `t` in 🔖 Saved types one: today, tomorrow, a
+      weekday (English or Portuguese), +3d, +2w, 20/12, 2027-01-10; empty
+      takes it away. Each card shows "⏳ overdue 2 days" (red), "due
+      today", "due in 2 days" (within 3) or "due 20/12"; overdue cards go
+      first; the list's 🔖 Saved row counts the overdue ones. `ttuyrmsh
+      saved` lists what is saved, `--due` only the dated ones, by date,
+      `--json` for agents.
     - **Scheduled send** with Teams' native scheduled send (to be
       mapped): it sends with the computer off. Shown in the toolbar.
 

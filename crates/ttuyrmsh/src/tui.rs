@@ -2229,6 +2229,7 @@ impl App {
                         self.saved = refs;
                         self.saved_msgs.extend(msgs);
                         self.apply_saved_pending();
+                        self.sort_saved();
                         self.saved_msgs.retain(|id, _| self.saved_ids.contains(id));
                     }
                     Err(e) => self.status = format!("could not load saved messages: {e:#}"),
@@ -4280,10 +4281,14 @@ impl App {
                 let i = match row {
                     ListRow::Saved => {
                         let count = if self.saved.is_empty() { String::new() } else { self.saved.len().to_string() };
+                        // overdue ones (our due dates) before the count, in red
+                        let late = self.saved.iter().filter(|r| self.due_of(r).is_some_and(|d| d.0 == ttuyrmsh_core::due::Level::Overdue)).count();
+                        let late = if late == 0 { String::new() } else { format!("{late} overdue · ") };
                         return ListItem::new(Line::from(vec![
                             Span::raw("  "),
                             Span::styled("🔖 Saved", Style::new().fg(bubbles::SAVED_FG)),
-                            Span::styled(format!("{count:>w$}", w = inner.saturating_sub(10)), dim),
+                            Span::styled(format!("{late:>w$}", w = inner.saturating_sub(10 + count.len())), Style::new().fg(Color::Rgb(235, 110, 110))),
+                            Span::styled(count, dim),
                         ]));
                     }
                     ListRow::Reminders => {
@@ -4786,6 +4791,7 @@ impl App {
                 Span::raw(" "),
                 Span::styled("🔖 Saved", Style::new().fg(bubbles::SAVED_FG).add_modifier(Modifier::BOLD)),
                 Span::raw(" "),
+                Span::styled(self.own.due_edit.as_ref().map(|t| format!("· due: {t}▏ ")).unwrap_or_default(), Style::new().fg(Color::White)),
             ]))
             .border_style(self.border(focused));
         let inner = block.inner(area);
@@ -4824,17 +4830,28 @@ impl App {
                 .map(|c| self.title(c))
                 .or_else(|| r.topic.clone())
                 .unwrap_or_else(|| "a chat".into());
+            // our due date, before the time: overdue in red
+            let due = self.due_of(r);
             let when = m.map(|m| message_time(m.time())).unwrap_or_default();
+            let due_text = due.as_ref().map(|(_, t)| format!("⏳ {t}  ")).unwrap_or_default();
+            let due_color = match due.as_ref().map(|d| d.0) {
+                Some(ttuyrmsh_core::due::Level::Overdue) => Color::Rgb(235, 110, 110),
+                Some(ttuyrmsh_core::due::Level::Today) => Color::Rgb(240, 170, 80),
+                Some(ttuyrmsh_core::due::Level::Soon) => Color::Rgb(220, 200, 100),
+                _ => Color::Rgb(150, 150, 150),
+            };
+            let when_w = width_of(&when) + width_of(&due_text);
             let head_left = format!(" {who}");
             // a 1:1 chat is named after the person: "in <them>" says nothing
             let head_mid = if place == who { String::new() } else { format!("  in {place}") };
-            let room = width.saturating_sub(width_of(&head_left) + width_of(&when) + 2);
+            let room = width.saturating_sub(width_of(&head_left) + when_w + 2);
             let head_mid = fit(&head_mid, room);
-            let pad = width.saturating_sub(width_of(&head_left) + width_of(&head_mid) + width_of(&when) + 1);
+            let pad = width.saturating_sub(width_of(&head_left) + width_of(&head_mid) + when_w + 1);
             lines.push(Line::from(vec![
                 Span::styled(head_left, base.add_modifier(Modifier::BOLD)),
                 Span::styled(head_mid, base.fg(Color::Rgb(150, 150, 150))),
                 Span::styled(" ".repeat(pad), base),
+                Span::styled(due_text, base.fg(due_color).add_modifier(Modifier::BOLD)),
                 Span::styled(format!("{when} "), base.fg(Color::Rgb(150, 150, 150))),
             ]));
             let text = m
@@ -4861,8 +4878,12 @@ impl App {
     }
 
     fn key_saved(&mut self, k: KeyEvent) {
+        if self.own.due_edit.is_some() {
+            return self.key_due(k);
+        }
         let last = self.saved.len().saturating_sub(1);
         match k.code {
+            KeyCode::Char('t') => self.edit_due(),
             KeyCode::Up | KeyCode::Char('k') => self.saved_sel = self.saved_sel.saturating_sub(1),
             KeyCode::Down | KeyCode::Char('j') => self.saved_sel = (self.saved_sel + 1).min(last),
             KeyCode::Home | KeyCode::Char('g') => self.saved_sel = 0,
@@ -5111,7 +5132,11 @@ impl App {
                 Focus::Agenda => "↑↓ pick · Enter the meeting's chat · j join · a/t/d accept, tentative, decline (A/T/D with a message) · n new meeting · x delete yours · r reload · Esc or Tab chats · F3 hide",
                 Focus::Messages if self.open.as_deref() == Some(calls::CALLS_ID) => App::HINT,
                 Focus::Messages if self.open.as_deref() == Some(SAVED_ID) => {
-                    "↑↓ pick · Enter go to the message · s un-save · y copy · r refresh · Esc chats"
+                    if self.own.due_edit.is_some() {
+                        "due date: today · tomorrow · fri · +3d · 20/12 · 2027-01-10 · empty: none · Enter · Esc"
+                    } else {
+                        "↑↓ pick · Enter go to the message · t due date (only here) · s un-save · y copy · r refresh · Esc chats"
+                    }
                 }
                 Focus::Messages if self.selected_private().is_some() => "✦ private line, never sent: Enter put a proposed reply in the box · Delete remove · y copy · F4 hide them all · Esc back",
                 Focus::Messages if self.picker.is_some() => "type to search · ←↑↓→ pick · Enter react · Backspace · Esc close",

@@ -9,6 +9,7 @@ pub mod calendar;
 pub mod calls;
 pub mod chatsvc;
 pub mod draft;
+pub mod due;
 pub mod html;
 pub mod media;
 pub mod profiles;
