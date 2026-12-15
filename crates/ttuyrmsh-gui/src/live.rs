@@ -391,7 +391,7 @@ async fn sync(h: AppHandle, b: Arc<Backend>) {
 /// Names for new people first (a new 1:1 would be "(1:1)"), then one event
 /// with the list and the messages.
 /// Names for the people (MRIs) not known yet.
-async fn resolve(app: &App, b: &Backend, mris: Vec<String>) {
+pub(crate) async fn resolve(app: &App, b: &Backend, mris: Vec<String>) {
     let mut wanted: Vec<String> = mris.into_iter().filter(|m| app.names.read().is_ok_and(|n| n.get(m).is_none())).collect();
     wanted.sort();
     wanted.dedup();

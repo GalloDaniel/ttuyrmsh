@@ -9,6 +9,7 @@
 //! a whitelist) before the page sees it, the page's CSP forbids inline
 //! script, and the window cannot navigate away from the app.
 
+mod find;
 mod list;
 mod live;
 
@@ -448,6 +449,7 @@ fn main() {
             live::older,
             live::shared,
             live::around,
+            find::search,
             list::sections,
             list::move_chat,
             list::mute,

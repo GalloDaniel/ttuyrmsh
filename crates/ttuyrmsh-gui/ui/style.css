@@ -331,3 +331,24 @@ blockquote.quote[data-mid]:hover { border-left-color: var(--brand); }
 .sh-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .sh-open:hover .sh-name { color: var(--brand); text-decoration: underline; }
 .sh-meta { font-size: 12px; color: var(--fg3); white-space: nowrap; }
+
+/* ---- search results ---- */
+.results { grid-area: conv; background: var(--bg); overflow-y: auto; min-width: 0; min-height: 0; padding: 16px 0 24px; }
+.res-head { max-width: 900px; margin: 0 auto; padding: 0 24px 8px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.res-head h2 { margin: 0; font-size: 16px; flex: 1 1 100%; }
+.res-head .chips { padding: 0; flex: 1; }
+.hits { list-style: none; margin: 0 auto; padding: 0 24px; max-width: 900px; }
+.hit {
+  display: grid; grid-template-columns: 32px 1fr; column-gap: 12px; padding: 10px 12px; margin-bottom: 4px;
+  background: var(--card); border-radius: 6px; cursor: pointer;
+}
+.hit:hover { box-shadow: 0 1px 3px rgba(0,0,0,.14); }
+.hit .avatar { grid-row: 1 / 3; }
+.hit-head { display: flex; gap: 8px; align-items: baseline; font-size: 13px; min-width: 0; }
+.hit-head b { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.hit-who { color: var(--fg2); white-space: nowrap; }
+.hit-when { margin-left: auto; color: var(--fg3); font-size: 12px; white-space: nowrap; }
+.snip { font-size: 13px; color: var(--fg2); overflow-wrap: anywhere; }
+.snip mark { background: #fff4ce; color: var(--fg); border-radius: 2px; }
+.res-sep { padding: 14px 4px 6px; font-size: 12px; font-weight: 600; color: var(--fg2); }
+.res-more { max-width: 900px; margin: 8px auto 0; padding: 0 24px; }

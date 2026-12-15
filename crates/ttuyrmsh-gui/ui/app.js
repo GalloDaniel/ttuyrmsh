@@ -309,6 +309,7 @@ async function openChat(id) {
   const c = chats.find((x) => x.id === id);
   if (!c) return;
   if (current && current !== c) stashDraft(current);
+  closeResults();
   current = c;
   msgs = [];
   info = { pinned: new Set(), members: [], meeting: false, horizons: [] };
@@ -436,6 +437,174 @@ async function jumpTo(id) {
   node.classList.remove("flash");
   void node.offsetWidth;
   node.classList.add("flash");
+}
+
+// ---- search ------------------------------------------------------------------
+// The top box: the cache's messages as you type (all chats, or the open
+// one), and Teams' own search on demand, as the TUI's panel.
+
+let search = null; // { q, scope, local, server, serverTotal, busy }
+let searchTimer;
+
+$("search").addEventListener("input", () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => runSearch(), 250);
+});
+$("search").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    clearTimeout(searchTimer);
+    runSearch(e.ctrlKey);
+  } else if (e.key === "Escape") {
+    $("search").value = "";
+    closeResults();
+    $("search").blur();
+  }
+});
+document.addEventListener("keydown", (e) => {
+  // Ctrl+E: search everywhere (Teams'); Ctrl+F: in the open chat
+  if (e.ctrlKey && (e.key === "e" || e.key === "f")) {
+    e.preventDefault();
+    if (search) search.scope = e.key === "f" && current ? current.id : null;
+    else pendingScope = e.key === "f" && current ? current.id : null;
+    $("search").focus();
+    $("search").select();
+  }
+});
+let pendingScope = null;
+
+async function runSearch(server) {
+  const q = $("search").value.trim();
+  if (!q) return closeResults();
+  const scope = search ? search.scope : pendingScope;
+  search = { q, scope, local: null, server: null, serverTotal: 0, busy: false };
+  showResults();
+  const mine = search;
+  const res = await invoke("search", { q, conv: scope, server: false, from: 0 }).catch((e) => (toast(String(e)), { hits: [] }));
+  if (search !== mine) return;
+  search.local = res.hits;
+  drawResults();
+  if (server) moreFromTeams();
+}
+
+async function moreFromTeams() {
+  const s = search;
+  if (!s || s.busy || !LIVE) return;
+  s.busy = true;
+  drawResults();
+  try {
+    const res = await invoke("search", { q: s.q, conv: s.scope, server: true, from: s.server ? s.server.length : 0 });
+    if (search !== s) return;
+    s.server = (s.server || []).concat(res.hits);
+    s.serverTotal = res.total;
+  } catch (e) {
+    toast(`Teams' search: ${e}`);
+  } finally {
+    s.busy = false;
+    if (search === s) drawResults();
+  }
+}
+
+let behindResults = null; // what the results cover: "conv" or "empty"
+
+function showResults() {
+  if ($("results").hidden) {
+    behindResults = $("conv").hidden ? "empty" : "conv";
+    $("conv").hidden = true;
+    $("empty").hidden = true;
+    $("results").hidden = false;
+  }
+  drawResults();
+}
+
+function closeResults() {
+  search = null;
+  if ($("results").hidden) return;
+  $("results").hidden = true;
+  $(behindResults || "empty").hidden = false;
+}
+
+function marked(text, q) {
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  const span = el("span", "snip");
+  const lower = fold(text);
+  let at = 0;
+  // the first hit, with some text before it
+  let first = Math.min(...words.map((w) => lower.indexOf(fold(w))).filter((i) => i >= 0), text.length);
+  let start = Math.max(0, first - 60);
+  if (start > 0) span.append("…");
+  text = text.slice(start, start + 260);
+  const low = fold(text);
+  const re = new RegExp(words.map((w) => fold(w).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g");
+  let m;
+  while ((m = re.exec(low)) && m[0]) {
+    span.append(text.slice(at, m.index), el("mark", null, text.slice(m.index, m.index + m[0].length)));
+    at = m.index + m[0].length;
+  }
+  span.append(text.slice(at));
+  return span;
+}
+
+function hitRow(h) {
+  const li = el("li", "hit");
+  const when = new Date(h.row.ms);
+  const head = el("div", "hit-head");
+  head.append(el("b", null, h.title), el("span", "hit-who", h.row.mine ? "You" : h.row.sender), el("span", "hit-when", listTime(h.row.ms) + (sameDay(when, new Date()) ? "" : " " + when.getFullYear())));
+  li.append(avatar(h.title, "group"), head, marked(textOf(h.row).replace(/\s+/g, " "), search.q));
+  li.addEventListener("click", () => openHit(h));
+  return li;
+}
+
+function drawResults() {
+  const s = search;
+  if (!s) return;
+  const box = $("results");
+  const head = el("div", "res-head");
+  head.appendChild(el("h2", null, `Results for “${s.q}”`));
+  const chips = el("div", "chips");
+  const scoped = s.scope && chats.find((c) => c.id === s.scope);
+  for (const [label, scope] of [["All chats", null], ...(current || scoped ? [[`In ${(scoped || current).title}`, (scoped || current).id]] : [])]) {
+    const b = el("button", s.scope === scope ? "on" : "", label);
+    b.addEventListener("click", () => {
+      search.scope = scope;
+      runSearch(!!s.server);
+    });
+    chips.appendChild(b);
+  }
+  const x = el("button", "icon-btn", "×");
+  x.title = "Close (Esc)";
+  x.addEventListener("click", () => {
+    $("search").value = "";
+    closeResults();
+  });
+  head.append(chips, x);
+  const list = el("ul", "hits");
+  if (!s.local) list.appendChild(el("li", "nothing", "Searching…"));
+  else if (!s.local.length) list.appendChild(el("li", "nothing", "Nothing in the history here"));
+  else s.local.forEach((h) => list.appendChild(hitRow(h)));
+  const more = el("div", "res-more");
+  if (s.server) {
+    list.appendChild(el("li", "res-sep", `From Teams · ${s.serverTotal} in all`));
+    s.server.forEach((h) => list.appendChild(hitRow(h)));
+  }
+  if (LIVE && (!s.server || s.server.length < s.serverTotal)) {
+    const b = el("button", "btn", s.busy ? "Searching Teams…" : s.server ? "More from Teams" : "Search Teams too (Ctrl+Enter)");
+    b.disabled = s.busy;
+    b.addEventListener("click", moreFromTeams);
+    more.appendChild(b);
+  }
+  box.replaceChildren(head, list, more);
+}
+
+async function openHit(h) {
+  closeResults();
+  let c = chats.find((x) => x.id === h.conv);
+  if (!c) {
+    // not in the list (older, or hidden): opened all the same
+    c = { id: h.conv, title: h.title, real: h.title, kind: "group", preview: "", ms: h.row.ms, unread: false, muted: false, tags: [], hidden: true, read_ms: 0, key: h.conv, link: "" };
+    chats.push(c);
+  }
+  if (!current || current.id !== c.id || !atNewest) await openChat(c.id);
+  await jumpTo(h.row.id);
 }
 
 // ---- the Shared tab ------------------------------------------------------------
@@ -783,10 +952,12 @@ async function act(done, cmd, args, after) {
   }
 }
 
+// the text of a message, lines kept; parsed inert (no image loads)
 function textOf(m) {
-  const d = document.createElement("div");
-  d.innerHTML = m.html;
-  return d.innerText.trim();
+  const doc = new DOMParser().parseFromString(m.html, "text/html");
+  doc.querySelectorAll("br").forEach((b) => b.replaceWith("\n"));
+  doc.querySelectorAll("p, div, li, blockquote, pre, h1, h2, h3, tr").forEach((b) => b.append("\n"));
+  return doc.body.textContent.replace(/\n{3,}/g, "\n\n").trim();
 }
 
 function copy(text) {

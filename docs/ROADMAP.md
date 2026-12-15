@@ -676,7 +676,9 @@ there when the other needs it. Checked items are done in the GUI.
       chip's tooltip), the Shared tab (`shared.rs`, now in the core)
 - [x] Older history from the service when the cache runs out (the disk
       down to the chain's floor, then Teams' pages, which the cache keeps)
-- [ ] Search: local cache and Teams' server search
+- [x] Search: the cache as you type (all chats or the open one; Ctrl+E,
+      Ctrl+F), Teams' own search on demand (Ctrl+Enter, paged); a result
+      opens its chat at the message
 - [ ] Activity (mentions, replies, reactions to you)
 - [ ] Calendar: agenda, join, answer
 - [ ] Calls: call log

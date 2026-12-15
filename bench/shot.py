@@ -81,6 +81,12 @@ MOCK = """
         { file: false, name: "https://example.com/tema-escuro", url: "https://example.com/tema-escuro", who: "Ana Souza", time: new Date(Date.now() - 86400e3).toISOString(), msg: "30" },
       ];
       case "around": return [];
+      case "search": {
+        const all = Object.entries(data.messages).flatMap(([conv, ms]) => ms.map((row) => ({ conv, title: data.chats.find((c) => c.id === conv).title, row })));
+        const w = a.q.toLowerCase();
+        const hits = all.filter((h) => !h.row.event && h.row.html.toLowerCase().includes(w)).reverse();
+        return a.server ? { hits: hits.slice(0, 1), total: 7 } : { hits, total: hits.length };
+      }
       case "sections": return [
         { id: "fav", name: "Favorites", kind: "favorites", sort: "custom", items: ["19:ana_me@unq.gbl.spaces"] },
         { id: "proj", name: "Projeto Lume", kind: "user", sort: "recent", items: ["19:design@thread.v2", "19:meeting_x@thread.v2"] },
@@ -110,6 +116,16 @@ SCENES = {
   closeMention();
   document.getElementById("tab-shared").click();
   await new Promise((r) => setTimeout(r, 100));
+  return true;
+})()
+""",
+    "search": """
+(async () => {
+  closeMention();
+  const s = document.getElementById("search");
+  s.value = "memória";
+  s.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }));
+  await new Promise((r) => setTimeout(r, 200));
   return true;
 })()
 """,
