@@ -387,8 +387,23 @@ button.react { cursor: pointer; }
 .mention-pop .mi { display: flex; align-items: center; gap: 8px; }
 .mention-pop .mi.sel { background: var(--brand-bg); }
 .mention-pop .avatar { width: 24px; height: 24px; font-size: 10px; }
-.emoji-pop { width: 340px; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
-.emoji-grid { display: grid; grid-template-columns: repeat(9, 1fr); max-height: 240px; overflow-y: auto; }
+/* measured on Teams web: 318 px, a tab row, a search box with a line
+   under it, headed sections of 46 px cells, six to a row */
+.emoji-pop { width: 318px; max-height: 487px; padding: 0; gap: 0; }
+.emoji-tabs { display: flex; gap: 24px; height: 48px; padding: 0 20px; align-items: stretch; border-bottom: 1px solid var(--line); }
+.emoji-tabs span { display: flex; align-items: center; position: relative; font-weight: 600; }
+.emoji-tabs .on::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 3px; border-radius: 2px 2px 0 0; background: var(--brand); }
+.emoji-q {
+  display: flex; align-items: center; margin: 16px 16px 8px; height: 32px; padding: 0 8px 0 10px; border-radius: 4px;
+  background: var(--pane); box-shadow: inset 0 -2px 0 var(--brand);
+}
+.emoji-q input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; font: inherit; color: var(--fg); }
+.emoji-q .ico { width: 18px; height: 18px; color: var(--fg-icon); }
+.emoji-body { overflow-y: auto; padding: 0 16px 12px; }
+.emoji-h { margin: 10px 0 6px; font-weight: 600; }
+.emoji-grid { display: grid; grid-template-columns: repeat(6, 46px); }
+.emo { width: 46px; height: 46px; border-radius: 4px; font-size: 26px; line-height: 46px; text-align: center; }
+.emo:hover { background: var(--hover); }
 .prev .draft { color: var(--red); font-weight: 600; }
 
 /* ---- chat list: sections, chips, menu ---- */

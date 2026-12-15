@@ -2468,29 +2468,47 @@ function pickMention(i) {
 
 let emojiList = null;
 
+// Teams' picker, emoji only: a search box, the ones you used lately, then
+// all, six to a row
 async function emojiPicker(anchor, pick) {
   if (!emojiList) emojiList = await invoke("emoji").catch(() => QUICK);
   closeMenu();
   const pop = el("div", "menu emoji-pop");
   pop.id = "menu";
-  const q = el("input", "field");
+  const tab = el("div", "emoji-tabs");
+  tab.appendChild(el("span", "on", t("Emoji")));
+  const qbox = el("label", "emoji-q");
+  const q = el("input");
   q.placeholder = t("Search emoji");
-  const grid = el("div", "emoji-grid");
+  qbox.append(q, icon("magnifying-glass"));
+  const body = el("div", "emoji-body");
+  const recent = () => { try { return JSON.parse(localStorage.recentEmoji || "[]"); } catch { return []; } };
+  const cell = ([name, emoji]) => {
+    const b = el("button", "emo", emoji);
+    b.title = name;
+    b.addEventListener("mousedown", (e) => e.preventDefault());
+    b.addEventListener("click", () => {
+      closeMenu();
+      localStorage.recentEmoji = JSON.stringify([[name, emoji], ...recent().filter(([n]) => n !== name)].slice(0, 18));
+      pick(name, emoji);
+    });
+    return b;
+  };
+  const section = (title, list) => {
+    const grid = el("div", "emoji-grid");
+    grid.append(...list.map(cell));
+    return [el("div", "emoji-h", title), grid];
+  };
   const draw = () => {
     const f = q.value.trim().toLowerCase();
-    grid.replaceChildren(...emojiList.filter(([name]) => !f || name.includes(f)).slice(0, 240).map(([name, emoji]) => {
-      const b = el("button", "qr", emoji);
-      b.title = name;
-      b.addEventListener("mousedown", (e) => e.preventDefault());
-      b.addEventListener("click", () => {
-        closeMenu();
-        pick(name, emoji);
-      });
-      return b;
-    }));
+    if (f) body.replaceChildren(...section(t("Results"), emojiList.filter(([name]) => name.includes(f)).slice(0, 240)));
+    else {
+      const r = recent();
+      body.replaceChildren(...(r.length ? section(t("Recent"), r) : []), ...section(t("Emoji"), emojiList.slice(0, 240)));
+    }
   };
   q.addEventListener("input", draw);
-  pop.append(q, grid);
+  pop.append(tab, qbox, body);
   draw();
   document.body.appendChild(pop);
   const r = anchor.getBoundingClientRect();
