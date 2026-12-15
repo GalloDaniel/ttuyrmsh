@@ -21,6 +21,10 @@ enum Mode {
     Status,
     /// your status message, being typed
     Note(String),
+    /// your nickname for the chat (or the other person), being typed
+    Nick(String),
+    /// its tags, being typed
+    Tags(String),
 }
 
 /// The open menu: for which chat, which one, at which cell.
@@ -61,6 +65,10 @@ enum ChatAct {
     NoteEdit,
     NoteClear,
     NoteSave,
+    NickEdit,
+    NickSave,
+    TagsEdit,
+    TagsSave,
     /// ✦ a summary of the chat, by Claude
     Summarize,
 }
@@ -88,6 +96,8 @@ impl App {
         match mode {
             Mode::Status => return self.status_entries(),
             Mode::Note(text) => return vec![entry(format!("✎ {text}▏"), "Enter", ChatAct::NoteSave)],
+            Mode::Nick(text) => return vec![entry(format!("nickname: {text}▏"), "Enter", ChatAct::NickSave)],
+            Mode::Tags(text) => return vec![entry(format!("tags: {text}▏"), "Enter", ChatAct::TagsSave)],
             _ => {}
         }
         let Some(c) = self.conv(conv) else { return Vec::new() };
@@ -111,7 +121,7 @@ impl App {
                     })
                     .collect();
             }
-            Mode::Chat | Mode::Sections | Mode::Status | Mode::Note(_) => {}
+            Mode::Chat | Mode::Sections | Mode::Status | Mode::Note(_) | Mode::Nick(_) | Mode::Tags(_) => {}
         }
         if *mode == Mode::Sections {
             return self
@@ -138,6 +148,14 @@ impl App {
             v.push(if c.is_muted() { entry("Unmute", "N", ChatAct::Mute(false)) } else { entry("Mute", "N", ChatAct::Mute(true)) });
         }
         v.push(entry("Copy link", "C", ChatAct::CopyLink));
+        // our own layer: only here, never sent
+        if c.id != ttuyrmsh_core::chatsvc::NOTES_ID {
+            let key = self.own_key(conv);
+            let who = if key == *conv { "this chat" } else { "them" };
+            v.push(entry(if self.names.nick(&key).is_some() { format!("Nickname for {who} (change)") } else { format!("Nickname for {who}") }, "K", ChatAct::NickEdit));
+            let tags = self.tags_of(&key);
+            v.push(entry(if tags.is_empty() { format!("Tag {who}") } else { format!("Tags: {}", tags.iter().map(|t| format!("#{t}")).collect::<Vec<_>>().join(" ")) }, "T", ChatAct::TagsEdit));
+        }
         if !c.id.starts_with("48:") || c.id == ttuyrmsh_core::chatsvc::NOTES_ID {
             v.push(entry("✦ Summarize with Claude", "S", ChatAct::Summarize));
         }
@@ -260,14 +278,21 @@ impl App {
             return;
         }
         let sel = m.sel.min(items.len() - 1);
-        // typing the status message: keys are text
-        if let Mode::Note(text) = &mode {
+        // typing the status message, a nickname or tags: keys are text
+        if let Mode::Note(text) | Mode::Nick(text) | Mode::Tags(text) = &mode {
             let mut text = text.clone();
             match k.code {
-                KeyCode::Enter => return self.chat_act(&conv, ChatAct::NoteSave),
+                KeyCode::Enter => {
+                    let save = match mode {
+                        Mode::Nick(_) => ChatAct::NickSave,
+                        Mode::Tags(_) => ChatAct::TagsSave,
+                        _ => ChatAct::NoteSave,
+                    };
+                    return self.chat_act(&conv, save);
+                }
                 KeyCode::Esc => {
                     if let Some(m) = self.chat_menu.as_mut() {
-                        m.mode = Mode::Status;
+                        m.mode = if matches!(mode, Mode::Note(_)) { Mode::Status } else { Mode::Chat };
                     }
                     return;
                 }
@@ -278,7 +303,11 @@ impl App {
                 _ => return,
             }
             if let Some(m) = self.chat_menu.as_mut() {
-                m.mode = Mode::Note(text);
+                m.mode = match mode {
+                    Mode::Nick(_) => Mode::Nick(text),
+                    Mode::Tags(_) => Mode::Tags(text),
+                    _ => Mode::Note(text),
+                };
             }
             return;
         }
@@ -343,8 +372,21 @@ impl App {
             }
             return;
         }
+        if matches!(act, ChatAct::NickEdit | ChatAct::TagsEdit) {
+            let key = self.own_key(conv);
+            let mode = if act == ChatAct::NickEdit {
+                Mode::Nick(self.names.nick(&key).unwrap_or_default().to_string())
+            } else {
+                Mode::Tags(self.tags_of(&key).join(" "))
+            };
+            if let Some(m) = self.chat_menu.as_mut() {
+                m.mode = mode;
+                m.sel = 0;
+            }
+            return;
+        }
         let note = match self.chat_menu.as_ref().map(|m| &m.mode) {
-            Some(Mode::Note(t)) => t.trim().to_string(),
+            Some(Mode::Note(t) | Mode::Nick(t) | Mode::Tags(t)) => t.trim().to_string(),
             _ => String::new(),
         };
         self.chat_menu = None;
@@ -386,6 +428,14 @@ impl App {
             ChatAct::SetStatus(a) => self.set_my_status(a),
             ChatAct::NoteSave => self.set_my_note(note),
             ChatAct::NoteClear => self.set_my_note(String::new()),
+            ChatAct::NickSave => {
+                let key = self.own_key(conv);
+                self.set_nick(&key, &note);
+            }
+            ChatAct::TagsSave => {
+                let key = self.own_key(conv);
+                self.set_tags(&key, &note);
+            }
             ChatAct::Summarize => {
                 // its messages are needed: open it first
                 if self.open.as_deref() != Some(conv) {
@@ -396,7 +446,7 @@ impl App {
                     self.summarize(conv, crate::ai::Span::Messages(crate::ai::SUMMARY_MESSAGES));
                 }
             }
-            ChatAct::Sections | ChatAct::SeeAll | ChatAct::NoteEdit => {}
+            ChatAct::Sections | ChatAct::SeeAll | ChatAct::NoteEdit | ChatAct::NickEdit | ChatAct::TagsEdit => {}
         }
         self.select_id(keep.as_deref());
     }

@@ -28,6 +28,7 @@ mod reminders;
 mod calls;
 mod agenda;
 mod talkback;
+mod own;
 use msgbox::{Popup, Tool};
 use ttuyrmsh_core::profiles::Names;
 use ttuyrmsh_core::reqwest::Client;
@@ -260,6 +261,8 @@ enum MembersMode {
     Rename(String),
     /// a name being searched, and the pick among the matches
     Add(String, usize),
+    /// your nickname (false) or tags (true) for someone, being typed
+    Own(String, bool, String),
 }
 
 /// A row of the people panel.
@@ -458,6 +461,8 @@ struct App {
     agenda: agenda::Agenda,
     /// ✦ talking to Claude about the open chat, and what only you see
     talkback: talkback::Talkback,
+    /// nicknames are in `names`; tags here
+    own: own::Own,
     /// a call that started in a chat (chat id, when): Alt+J joins it
     ringing: Option<(String, std::time::Instant)>,
     reminders_loading: bool,
@@ -824,6 +829,7 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         ringing: None,
         agenda: Default::default(),
         talkback: Default::default(),
+        own: Default::default(),
         reminders_loading: false,
         reminders_filter: None,
         reminders_sel: 0,
@@ -855,6 +861,7 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
             app.status = "updating…".into();
         }
     }
+    app.load_own();
     app.load_convs();
     app.load_saved();
     app.load_reminders();
@@ -1695,10 +1702,10 @@ impl App {
             rows.push(ListRow::Calls);
         }
         if flat {
-            let f = self.filter.to_lowercase();
+            let f = self.filter.trim().to_lowercase();
             rows.extend(
                 (0..self.convs.len())
-                    .filter(|&i| f.is_empty() || self.title(&self.convs[i]).to_lowercase().contains(&f))
+                    .filter(|&i| self.filter_keeps(&self.convs[i], &f))
                     // hidden ones only when looked for
                     .filter(|&i| !f.is_empty() || !self.convs[i].is_hidden())
                     .filter(|&i| self.forwarding.is_some() || self.chat_filter_keeps(&self.convs[i]))
@@ -2279,7 +2286,9 @@ impl App {
                     merge(h, vec![*old]);
                 }
             }
-            Msg::Names(n) => {
+            Msg::Names(mut n) => {
+                // nicknames set while they were looked up stay
+                n.set_nicks(self.names.nicks().clone());
                 self.names = n;
                 self.names_pending = false;
                 let queued: Vec<String> = self.names_queued.drain().collect();
@@ -2672,6 +2681,10 @@ impl App {
     /// of the name (accents and case ignored).
     fn mention_matches(&self) -> Vec<html::Mention> {
         let Some((_, q)) = self.mention_query() else { return Vec::new() };
+        // @#tag: the tagged people in this chat, at once
+        if let Some(tag) = q.strip_prefix('#') {
+            return self.tag_mentions(&fold(tag));
+        }
         let words: Vec<String> = fold(&q).split_whitespace().map(str::to_string).collect();
         let fits = |name: &str| {
             let name_words: Vec<String> = fold(name).split_whitespace().map(str::to_string).collect();
@@ -2684,14 +2697,16 @@ impl App {
         // members are; your notes have no one else
         let known = open == ttuyrmsh_core::chatsvc::NOTES_ID || !members.is_empty();
         let mut out: Vec<html::Mention> = Vec::new();
+        // a nickname finds them too; the mention carries their own name
         let mut add = |mri: &str, name: &str| {
-            if mri != self.me && !name.is_empty() && fits(name) && !out.iter().any(|m| m.mri == mri) {
+            let nick = self.names.nick(mri);
+            if mri != self.me && !name.is_empty() && (fits(name) || nick.is_some_and(&fits)) && !out.iter().any(|m| m.mri == mri) {
                 let contact = known && !members.iter().any(|m| m == mri);
                 out.push(html::Mention { name: name.to_string(), mri: mri.to_string(), contact });
             }
         };
         for m in &members {
-            if let Some(n) = self.names.get(m) {
+            if let Some(n) = self.names.real(m) {
                 add(m, n);
             }
         }
@@ -2723,8 +2738,8 @@ impl App {
             (Some(n), _) if self.focus == Focus::NewChat => n.query.clone(),
             (_, Some(Members { mode: MembersMode::Add(q, _), .. })) if self.focus == Focus::Members => q.clone(),
             _ => match self.mention_query() {
-                Some((_, q)) => q,
-                None => return,
+                Some((_, q)) if !q.starts_with('#') => q,
+                _ => return,
             },
         };
         let fq = fold(q.trim());
@@ -2926,6 +2941,24 @@ impl App {
                 KeyCode::Char(c) if !ctrl => name.push(c),
                 _ => {}
             },
+            MembersMode::Own(mri, tags, text) => match k.code {
+                KeyCode::Esc => st.mode = MembersMode::Browse,
+                KeyCode::Enter => {
+                    let (mri, tags, text) = (mri.clone(), *tags, text.clone());
+                    st.mode = MembersMode::Browse;
+                    if tags {
+                        self.set_tags(&mri, &text);
+                    } else {
+                        self.set_nick(&mri, &text);
+                    }
+                }
+                KeyCode::Backspace => {
+                    text.pop();
+                }
+                KeyCode::Char('u') if ctrl => text.clear(),
+                KeyCode::Char(c) if !ctrl => text.push(c),
+                _ => {}
+            },
             MembersMode::Add(q, n) => {
                 let (q, n) = (q.clone(), *n);
                 match k.code {
@@ -2967,6 +3000,15 @@ impl App {
                     KeyCode::Enter | KeyCode::Delete | KeyCode::Char('x') => {
                         let sel = st.sel;
                         self.member_action(&conv, sel, row, armed == Some(sel), k.code != KeyCode::Enter);
+                    }
+                    // our own layer, on someone: a nickname, tags
+                    KeyCode::Char(c @ ('n' | '#')) => {
+                        if let Some(MemberRow::Person(m)) = row.filter(|r| !matches!(r, MemberRow::Person(m) if *m == self.me)) {
+                            let text = if c == '#' { self.tags_of(&m).join(" ") } else { self.names.nick(&m).unwrap_or_default().to_string() };
+                            if let Some(st) = self.members.as_mut() {
+                                st.mode = MembersMode::Own(m, c == '#', text);
+                            }
+                        }
                     }
                     _ => {}
                 }
@@ -3027,7 +3069,7 @@ impl App {
         let list_h = rows.len() as u16 + 3;
         let extra = match &st.mode {
             MembersMode::Add(..) => 8,
-            MembersMode::Rename(_) => 2,
+            MembersMode::Rename(_) | MembersMode::Own(..) => 2,
             MembersMode::Browse => 0,
         };
         let h = (list_h + extra).min(over.height);
@@ -3062,7 +3104,10 @@ impl App {
                     let dot = if me { Color::Rgb(90, 190, 90) } else { self.presences.get(m).and_then(presence_color).unwrap_or(Color::DarkGray) };
                     let tail = if armed { "  Delete again: remove" } else if on && !me { "  Enter chat · Del remove" } else { "" };
                     let base = if on { sel_style } else { Style::new() };
-                    let role = role_of(m).map(|r| format!(" · {r}")).unwrap_or_default();
+                    let mut role = role_of(m).map(|r| format!(" · {r}")).unwrap_or_default();
+                    for t in self.tags_of(m) {
+                        role.push_str(&format!(" #{t}"));
+                    }
                     let room = width.saturating_sub(3 + width_of(tail));
                     let name = format!("{}{}", fit(&name, room.saturating_sub(width_of(&role))).trim_end(), role);
                     Line::from(vec![
@@ -3087,6 +3132,13 @@ impl App {
                 (MembersMode::Rename(name), MemberRow::Rename) => {
                     lines.push(Line::from(vec![Span::styled("   name: ", Style::new().fg(Color::DarkGray)), Span::raw(name.clone()), Span::styled("▏", Style::new().fg(Color::White))]));
                     lines.push(Line::styled("   Enter save · empty: members' names · Esc", Style::new().fg(Color::DarkGray)));
+                    row_of_line.extend([None, None]);
+                }
+                (MembersMode::Own(who, tags, text), MemberRow::Person(m)) if who == m => {
+                    let label = if *tags { "   tags: " } else { "   nickname: " };
+                    lines.push(Line::from(vec![Span::styled(label, Style::new().fg(Color::DarkGray)), Span::raw(text.clone()), Span::styled("▏", Style::new().fg(Color::White))]));
+                    let help = if *tags { "   only here · e.g. billing backend · Enter · Esc" } else { "   only here · empty: their name · Enter · Esc" };
+                    lines.push(Line::styled(help, Style::new().fg(Color::DarkGray)));
                     row_of_line.extend([None, None]);
                 }
                 (MembersMode::Add(q, n), MemberRow::Add) => {
@@ -3368,8 +3420,17 @@ impl App {
         let found = self.mention_matches();
         let (Some((at, _)), false) = (self.mention_query(), found.is_empty()) else { return };
         let p = found[self.mention_sel % found.len()].clone();
-        self.compose.put_mention(at, p);
         self.mention_sel = 0;
+        if let Some(tag) = p.mri.strip_prefix('#') {
+            let people = self.tagged_here(tag);
+            let mut at = at;
+            for (mri, name) in people {
+                self.compose.put_mention(at, html::Mention { name, mri, contact: false });
+                at = self.compose.cursor;
+            }
+            return;
+        }
+        self.compose.put_mention(at, p);
     }
 
     /// Ctrl+C / Ctrl+X on a selection in the message box.
@@ -5032,8 +5093,8 @@ impl App {
                     "FORWARD · ↑↓ pick the chat · / filter · Enter send there · Esc cancel"
                 }
                 Focus::List => "↑↓/jk move · Enter open · / filter (Ctrl+Alt+G anywhere) · Alt+↑↓ previous/next chat · f unread/chats/meetings · m chat menu (or right-click) · s your status · Alt+J join a call that started · n new chat · o meeting/web · r reload · z compact · q quit",
-                Focus::Filter => "type to filter · Enter open · Esc clear",
-                Focus::Members => "↑↓ pick · Enter rename / add / chat with them / leave · Delete or x remove someone (twice) · Esc close",
+                Focus::Filter => "type to filter (a nickname or the real name) · #tag your tags · Enter open · Esc clear",
+                Focus::Members => "↑↓ pick · Enter rename / add / chat with them / leave · Delete or x remove someone (twice) · n nickname · # tags (only here) · Esc close",
                 Focus::Search => "type words · ↑↓ pick · Enter open the chat at that message · Ctrl+F (later) back to these results · Esc close",
                 Focus::NewChat => "type a name · ↑↓ pick · Enter/Tab add · Enter (nothing typed) open the chat · Backspace remove · Esc cancel",
                 Focus::Input if !self.mention_matches().is_empty() => "@ mention · Tab/↑↓ pick · Enter insert · Esc close · 🪪 not in this chat: sends their contact card",

@@ -76,6 +76,8 @@ pub struct Event {
     pub reminder: Option<i64>,
     pub web_link: Option<String>,
     pub attendees: usize,
+    /// the attendees' names, as the invitation has them
+    pub people: Vec<String>,
     pub preview: String,
 }
 
@@ -109,6 +111,7 @@ impl Event {
             reminder: if v["isReminderOn"].as_bool() == Some(true) { v["reminderMinutesBeforeStart"].as_i64() } else { None },
             web_link: v["webLink"].as_str().map(str::to_string),
             attendees: v["attendees"].as_array().map_or(0, Vec::len),
+            people: v["attendees"].as_array().into_iter().flatten().filter_map(|a| a["emailAddress"]["name"].as_str()).filter(|n| !n.is_empty()).map(str::to_string).collect(),
             preview: s("bodyPreview"),
         })
     }

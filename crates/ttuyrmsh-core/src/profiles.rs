@@ -12,6 +12,8 @@ use crate::session::{cache_dir, write_private, Session};
 #[derive(Default, Clone)]
 pub struct Names {
     map: HashMap<String, String>,
+    /// your own nicknames, by MRI or chat id (kept in the cache, not here)
+    nicks: HashMap<String, String>,
 }
 
 fn path() -> Result<PathBuf> {
@@ -25,15 +27,39 @@ impl Names {
             .and_then(|p| std::fs::read(p).ok())
             .and_then(|d| serde_json::from_slice(&d).ok())
             .unwrap_or_default();
-        Self { map }
+        Self { map, nicks: HashMap::new() }
     }
 
     pub fn save(&self) -> Result<()> {
         write_private(&path()?, &serde_json::to_vec(&self.map)?)
     }
 
+    /// The name to show: your nickname for them, else their name.
     pub fn get(&self, mri: &str) -> Option<&str> {
+        self.nicks.get(mri).or_else(|| self.map.get(mri)).map(String::as_str)
+    }
+
+    /// Their own name, whatever you call them (what a mention carries).
+    pub fn real(&self, mri: &str) -> Option<&str> {
         self.map.get(mri).map(String::as_str)
+    }
+
+    /// Your nickname for a person (MRI) or a chat (its id).
+    pub fn nick(&self, key: &str) -> Option<&str> {
+        self.nicks.get(key).map(String::as_str)
+    }
+
+    pub fn nicks(&self) -> &HashMap<String, String> {
+        &self.nicks
+    }
+
+    pub fn set_nicks(&mut self, nicks: HashMap<String, String>) {
+        self.nicks = nicks;
+    }
+
+    /// The same names without the nicknames.
+    pub fn without_nicks(&self) -> Names {
+        Names { map: self.map.clone(), nicks: HashMap::new() }
     }
 
     /// Every (MRI, name) known.

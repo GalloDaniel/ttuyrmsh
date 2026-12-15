@@ -265,15 +265,25 @@ impl Conversation {
             .map(|g| format!("8:orgid:{g}"))
     }
 
-    /// Best effort human title: topic, else the other person's name for 1:1s.
+    /// Best effort human title: topic, else the other person's name for
+    /// 1:1s; your nickname for the chat (or the other person) first.
     pub fn title(&self, me: &str, names: &Names) -> String {
+        let nick = names.nick(&self.id).or_else(|| self.other_member(me).and_then(|m| names.nick(&m)));
+        if let Some(n) = nick {
+            return n.to_string();
+        }
+        self.real_title(me, names)
+    }
+
+    /// Its title as Teams has it, the other person's own name for a 1:1.
+    pub fn real_title(&self, me: &str, names: &Names) -> String {
         if self.id == NOTES_ID {
             return "(you) Notes".into();
         }
         if let Some(t) = self.topic() {
             return t.to_string();
         }
-        if let Some(n) = self.other_member(me).and_then(|m| names.get(&m)) {
+        if let Some(n) = self.other_member(me).and_then(|m| names.real(&m)) {
             return n.to_string();
         }
         if let Some(m) = &self.last_message {
@@ -1201,6 +1211,22 @@ fn parse_horizons(v: &Value) -> Vec<(String, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nicknames_over_titles() {
+        let conv = |id: &str, topic: &str| -> Conversation {
+            serde_json::from_value(json!({ "id": id, "threadProperties": { "topic": topic } })).unwrap()
+        };
+        let me = "8:orgid:aaa";
+        let one = conv("19:aaa_bbb@unq.gbl.spaces", "");
+        let group = conv("19:g@thread.v2", "Billing squad");
+        let mut names = Names::default();
+        names.insert("8:orgid:bbb".into(), "Ana Souza".into());
+        names.set_nicks([("8:orgid:bbb".to_string(), "Aninha".to_string()), ("19:g@thread.v2".to_string(), "billing".to_string())].into());
+        assert_eq!((one.title(me, &names), one.real_title(me, &names)), ("Aninha".into(), "Ana Souza".into()));
+        assert_eq!((group.title(me, &names), group.real_title(me, &names)), ("billing".into(), "Billing squad".into()));
+        assert_eq!((names.get("8:orgid:bbb"), names.real("8:orgid:bbb")), (Some("Aninha"), Some("Ana Souza")));
+    }
 
     #[test]
     fn reminders_one_per_message() {

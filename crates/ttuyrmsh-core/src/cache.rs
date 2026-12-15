@@ -114,6 +114,18 @@ CREATE TABLE IF NOT EXISTS private (
 );
 CREATE INDEX IF NOT EXISTS private_conv ON private (conv, ts);";
 
+/// Our own layer on top of Teams, only here: a nickname ("nick") for a
+/// person (MRI) or a chat (id), tags ("tag", several a key) on them, a due
+/// date ("due", YYYY-MM-DD) on a saved message ("conv/id"). Made when
+/// missing.
+const OWN_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS own (
+    kind  TEXT NOT NULL,
+    key   TEXT NOT NULL,
+    value TEXT NOT NULL,
+    PRIMARY KEY (kind, key, value)
+) WITHOUT ROWID;";
+
 /// A line only you see (see `PRIVATE_SCHEMA`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Private {
@@ -274,6 +286,7 @@ impl Cache {
         conn.execute_batch(SEARCH_SCHEMA)?;
         conn.execute_batch(EVENTS_SCHEMA)?;
         conn.execute_batch(PRIVATE_SCHEMA)?;
+        conn.execute_batch(OWN_SCHEMA)?;
         Ok(Self { conn: Mutex::new(conn), nums: Mutex::new(HashMap::new()) })
     }
 
@@ -349,6 +362,26 @@ impl Cache {
         tx.execute("DELETE FROM events WHERE start < ?2 AND end > ?1", rusqlite::params![from, to])?;
         for (id, start, end, raw) in events {
             tx.execute("INSERT OR REPLACE INTO events (id, start, end, raw) VALUES (?1, ?2, ?3, ?4)", rusqlite::params![id, start, end, pack(raw)])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Every (key, value) of a kind of our own layer (see `OWN_SCHEMA`).
+    pub fn own(&self, kind: &str) -> Result<Vec<(String, String)>> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = conn.prepare("SELECT key, value FROM own WHERE kind = ?1 ORDER BY key, value")?;
+        let rows = st.query_map(params![kind], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// `key`'s values of a kind become `values` (none: it has none).
+    pub fn set_own(&self, kind: &str, key: &str, values: &[String]) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM own WHERE kind = ?1 AND key = ?2", params![kind, key])?;
+        for v in values.iter().map(|v| v.trim()).filter(|v| !v.is_empty()) {
+            tx.execute("INSERT OR IGNORE INTO own (kind, key, value) VALUES (?1, ?2, ?3)", params![kind, key, v])?;
         }
         tx.commit()?;
         Ok(())
@@ -710,6 +743,19 @@ pub fn packed_len(v: &Value) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn our_own_layer() {
+        let c = Cache::in_memory().unwrap();
+        c.set_own("nick", "8:orgid:ana", &["Aninha".into()]).unwrap();
+        c.set_own("tag", "8:orgid:ana", &["billing".into(), "backend".into(), " ".into()]).unwrap();
+        c.set_own("tag", "19:g", &["billing".into()]).unwrap();
+        assert_eq!(c.own("tag").unwrap().len(), 3);
+        c.set_own("tag", "8:orgid:ana", &["backend".into()]).unwrap();
+        assert_eq!(c.own("tag").unwrap(), [("19:g".to_string(), "billing".to_string()), ("8:orgid:ana".into(), "backend".into())]);
+        c.set_own("nick", "8:orgid:ana", &[]).unwrap();
+        assert!(c.own("nick").unwrap().is_empty());
+    }
 
     #[test]
     fn private_lines_by_chat() {

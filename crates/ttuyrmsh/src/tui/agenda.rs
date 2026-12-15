@@ -542,12 +542,17 @@ impl App {
                     };
                     let lead = if live { "▶" } else { " " };
                     let head = format!("{lead}{time:>7} ");
-                    let room = width.saturating_sub(width_of(&head) + 2);
+                    // your tags on it (or on who comes) at the end, highlighted
+                    let tags: String = self.event_tags(e).iter().map(|t| format!(" #{t}")).collect();
+                    let tags = fit(&tags, width.saturating_sub(width_of(&head) + 12) / 2).trim_end().to_string();
+                    let room = width.saturating_sub(width_of(&head) + 2 + width_of(&tags));
+                    let subject = if tags.is_empty() { fit(&e.subject, room) } else { fit(&e.subject, room).trim_end().to_string() };
                     lines.push((
                         Line::from(vec![
                             Span::styled(head, if live { st.fg(Color::Rgb(110, 200, 120)) } else { st }),
                             Span::styled(format!("{} ", e.response.mark()), st.fg(mark_color)),
-                            Span::styled(fit(&e.subject, room), st),
+                            Span::styled(subject, if tags.is_empty() { st } else { st.add_modifier(Modifier::BOLD) }),
+                            Span::styled(tags, st.fg(Color::Rgb(120, 180, 230))),
                         ]),
                         Some(e.id.clone()),
                     ));

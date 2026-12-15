@@ -590,6 +590,19 @@ to be confirmed with `inventory`):
       tagged or attended by tagged people. A tag also works as a mention
       group: `@#backend` mentions the tagged people who are in the chat;
       tagged people outside the chat are left out.
+    - Done, nicknames and tags (`tui/own.rs`, an `own` table in the
+      cache). A chat's ⋯ (or `m`) › "Nickname for them / this chat" and
+      "Tag them / this chat" (a 1:1 sets them on the person); in the
+      people panel, `n` and `#` on someone. The nickname lives in `Names`,
+      so the list, titles and bubbles show it; the filter finds the
+      nickname or the real name; a mention is found by either and carries
+      the real name. `/#billing` keeps the tagged chats and 1:1s with
+      tagged people; `@#billing` offers each tag with how many it reaches
+      in the chat and mentions them all; the people panel shows a
+      person's tags; the agenda shows a meeting's tags (its chat's, shared
+      by a series, and those of tagged attendees, matched by name) after
+      the subject. Left out: `@#tag` was checked only in code (typing in
+      a chat with others would show "typing…" to them).
     - **Saved with a due date**: a status with the date (due soon, due
       today, overdue) on each saved item, overdue items at the top of 🔖
       Saved, `ttuyrmsh saved --due` on the CLI. No notifications.
