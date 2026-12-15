@@ -291,7 +291,8 @@ def main():
     ap.add_argument("--theme", choices=["light", "dark"], default="light")
     ap.add_argument("--no-agenda", action="store_true", help="without the calendar pane (as Teams' chat)")
     ap.add_argument("--clip", help="x0,y0,x1,y1: only this part")
-    ap.add_argument("--js", help="more script to run after the scene (e.g. to hover)")
+    ap.add_argument("--js", help="more script to run after the scene")
+    ap.add_argument("--mouse", help="x,y: the mouse there (hover), or x,y,click")
     a = ap.parse_args()
 
     class Quiet(http.server.SimpleHTTPRequestHandler):
@@ -316,6 +317,13 @@ def main():
             if a.js:
                 ws.js(a.js)
                 time.sleep(0.3)
+            if a.mouse:
+                x, y, *click = a.mouse.split(",")
+                ws.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": float(x), "y": float(y)})
+                if click:
+                    for t in ("mousePressed", "mouseReleased"):
+                        ws.call("Input.dispatchMouseEvent", {"type": t, "x": float(x), "y": float(y), "button": "left", "clickCount": 1})
+                time.sleep(0.4)
             errs = ws.js("window.__errs")
             if errs:
                 print("page errors:", *errs, sep="\n  ", file=sys.stderr)

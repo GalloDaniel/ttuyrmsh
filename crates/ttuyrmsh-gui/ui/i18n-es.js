@@ -134,6 +134,7 @@ DICT.es = {
   "Favorites": "Favoritos",
   "Files": "Archivos",
   "Filter by name or #tag": "Filtrar por nombre o #etiqueta",
+  "Filter by person or chat name": "Filtrar por nombre de persona o chat",
   "First version": "Primera versión",
   "Focusing": "Concentrado",
   "Follow the system": "Seguir el sistema",

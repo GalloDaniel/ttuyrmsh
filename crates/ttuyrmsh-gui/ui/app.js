@@ -163,11 +163,12 @@ function drawChats() {
       else if (sec.sort === "alpha") list.sort((x, y) => x.title.localeCompare(y.title));
     }
     list.forEach((c) => placed.add(c.id));
-    const head = el("li", "sec" + (collapsed.has(sec.id) ? " shut" : ""));
+    // folded with unread chats: bold, with how many, as Teams
+    const unread = collapsed.has(sec.id) ? list.filter((c) => c.unread).length : 0;
+    const head = el("li", "sec" + (collapsed.has(sec.id) ? " shut" : "") + (unread ? " unread" : ""));
     head.dataset.sec = sec.id;
     head.append(icon("caret-down"), el("span", null, sec.kind === "user" ? sec.name : t(sec.name)));
-    const unread = list.filter((c) => c.unread).length;
-    if (unread && collapsed.has(sec.id)) head.appendChild(el("span", "count", String(unread)));
+    if (unread) head.appendChild(el("span", "count", String(unread)));
     frag.appendChild(head);
     if (!collapsed.has(sec.id)) for (const c of list) frag.appendChild(chatRow(c));
   }
@@ -202,6 +203,8 @@ $("filter").addEventListener("keydown", (e) => {
     drawChats();
   }
 });
+// the filter box shows and the button is lit while it does, as Teams'
+new MutationObserver(() => $("filter-btn").classList.toggle("on", !$("filters").hidden)).observe($("filters"), { attributes: true, attributeFilter: ["hidden"] });
 $("filter-btn").addEventListener("click", () => {
   const box = $("filters");
   box.hidden = !box.hidden;
@@ -1249,7 +1252,16 @@ function newChat() {
     return name;
   });
 }
-$("new-chat").addEventListener("click", newChat);
+$("new-chat").addEventListener("click", (e) => {
+  // the caret: a chat or a meeting, as Teams' menu
+  if (e.target.closest("#new-caret")) {
+    return showMenu([
+      { icon: "chat-circle-text", label: t("New chat"), hint: "Ctrl+N", act: newChat },
+      { icon: "calendar-blank", label: t("New meeting"), act: () => newMeeting() },
+    ], e.currentTarget);
+  }
+  newChat();
+});
 
 // Alt+↑↓: the previous or next chat in the list (headers skipped), and
 // Ctrl+Alt+G: go to a chat by name, as Teams web
