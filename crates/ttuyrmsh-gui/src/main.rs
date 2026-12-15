@@ -11,6 +11,7 @@
 
 mod find;
 mod list;
+mod panels;
 mod live;
 
 use std::collections::{HashMap, HashSet};
@@ -419,6 +420,8 @@ fn main() {
     let scroll: u32 = std::env::var("TTUYRMSH_GUI_SCROLL").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
     // ...and send this many messages from the composer (bench/gui.py: Notes only)
     let send: u32 = std::env::var("TTUYRMSH_GUI_SEND").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+    // ...and read every panel once (Saved, Reminders, calls, calendar)
+    let panels = u8::from(std::env::var_os("TTUYRMSH_GUI_PANELS").is_some());
 
     tauri::Builder::default()
         .manage(app)
@@ -450,6 +453,19 @@ fn main() {
             live::shared,
             live::around,
             find::search,
+            panels::saved_list,
+            panels::set_due,
+            panels::reminders_list,
+            panels::reminder_done,
+            panels::reminder_remove,
+            panels::scheduled_list,
+            panels::scheduled_cancel,
+            panels::scheduled_edit,
+            panels::calls_list,
+            panels::chat_with,
+            panels::agenda,
+            panels::respond,
+            panels::delete_event,
             list::sections,
             list::move_chat,
             list::mute,
@@ -473,7 +489,7 @@ fn main() {
             let url = if open.is_empty() {
                 "index.html".to_string()
             } else {
-                format!("index.html?scroll={scroll}&send={send}#{open}")
+                format!("index.html?scroll={scroll}&send={send}&panels={panels}#{open}")
             };
             WebviewWindowBuilder::new(a, "main", WebviewUrl::App(url.into()))
                 .title("ttuyrmsh")

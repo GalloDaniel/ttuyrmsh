@@ -81,6 +81,33 @@ MOCK = """
         { file: false, name: "https://example.com/tema-escuro", url: "https://example.com/tema-escuro", who: "Ana Souza", time: new Date(Date.now() - 86400e3).toISOString(), msg: "30" },
       ];
       case "around": return [];
+      case "saved_list": {
+        const d = data.messages["19:design@thread.v2"];
+        const day = (n) => new Date(Date.now() + n * 864e5).toISOString().slice(0, 10);
+        return [
+          { conv: "19:design@thread.v2", title: "Design review", id: String(d[2].id), saved_ms: Date.now() - 864e5, due: day(-1), row: d[2] },
+          { conv: "19:design@thread.v2", title: "Design review", id: String(d[1].id), saved_ms: Date.now() - 2 * 864e5, due: day(0), row: d[1] },
+          { conv: "19:design@thread.v2", title: "Design review", id: String(d[7].id), saved_ms: Date.now() - 3600e3, due: null, row: d[7] },
+        ];
+      }
+      case "reminders_list": return [
+        { item_id: "1", conv: "19:design@thread.v2", title: "Design review", id: "1", sender: "Bia Rocha", preview: "Ficou ótimo, só ajustaria o espaçamento entre as bolhas.", due_ms: Date.now() - 3600e3, done_ms: 0 },
+        { item_id: "2", conv: "19:ana_me@unq.gbl.spaces", title: "Ana Souza", id: "2", sender: "Ana Souza", preview: "Me lembra de revisar o contrato", due_ms: Date.now() + 864e5, done_ms: 0 },
+      ];
+      case "scheduled_list": return [{ id: "s1", conv: "19:design@thread.v2", at_ms: Date.now() + 864e5, html: "<p>Bom dia! Saiu a versão nova 🎉</p>" }];
+      case "calls_list": return [
+        { incoming: true, state: "missed", group: false, name: "Caio Lima", mri: "8:orgid:3", thread: null, start_ms: Date.now() - 1800e3, seconds: null },
+        { incoming: false, state: "accepted", group: false, name: "Ana Souza", mri: "8:orgid:1", thread: null, start_ms: Date.now() - 864e5, seconds: 754 },
+        { incoming: true, state: "accepted", group: true, name: "Weekly sync", mri: null, thread: "19:meeting_x@thread.v2", start_ms: Date.now() - 3 * 864e5, seconds: 2710 },
+      ];
+      case "agenda": {
+        const at = (d, h, m) => { const t = new Date(a.fromMs + d * 864e5); t.setHours(h, m, 0, 0); return t.getTime(); };
+        return [
+          { id: "e1", subject: "Weekly sync", start_ms: at(0, 10, 0), end_ms: at(0, 10, 30), all_day: false, cancelled: false, show_as: "busy", response: "accepted", organizer: "Caio Lima", location: "Microsoft Teams", join_url: "https://example.com/j", chat: "19:meeting_x@thread.v2", web_link: "https://example.com/o", attendees: 6, people: [], preview: "" },
+          { id: "e2", subject: "Design review", start_ms: at(1, 14, 0), end_ms: at(1, 15, 0), all_day: false, cancelled: false, show_as: "tentative", response: "none", organizer: "Ana Souza", location: "Sala 3", join_url: null, chat: null, web_link: null, attendees: 4, people: [], preview: "" },
+          { id: "e3", subject: "Planejamento Q1", start_ms: at(3, 9, 0), end_ms: at(3, 11, 0), all_day: false, cancelled: false, show_as: "busy", response: "organizer", organizer: "You", location: "Microsoft Teams", join_url: "https://example.com/j", chat: null, web_link: null, attendees: 9, people: [], preview: "" },
+        ];
+      }
       case "search": {
         const all = Object.entries(data.messages).flatMap(([conv, ms]) => ms.map((row) => ({ conv, title: data.chats.find((c) => c.id === conv).title, row })));
         const w = a.q.toLowerCase();
@@ -128,6 +155,18 @@ SCENES = {
   await new Promise((r) => setTimeout(r, 200));
   return true;
 })()
+""",
+    "saved": """
+(async () => { closeMention(); showPanel("saved"); await new Promise((r) => setTimeout(r, 150)); return true; })()
+""",
+    "reminders": """
+(async () => { closeMention(); showPanel("reminders"); await new Promise((r) => setTimeout(r, 150)); return true; })()
+""",
+    "calls": """
+(async () => { closeMention(); showPanel("calls"); await new Promise((r) => setTimeout(r, 150)); return true; })()
+""",
+    "calendar": """
+(async () => { closeMention(); showPanel("calendar"); await new Promise((r) => setTimeout(r, 150)); return true; })()
 """,
     "filter": """
 (async () => {

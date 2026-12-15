@@ -202,6 +202,13 @@ pub struct Quote {
     html: String,
 }
 
+/// The composer's HTML as sent: Teams' subset, its "@Name"s as mentions;
+/// (body, the `mentions` property).
+pub(crate) fn composed(html: &str, people: Vec<Person>) -> (String, String) {
+    let people: Vec<html::Mention> = people.into_iter().map(|p| html::Mention { name: p.name, mri: p.mri, contact: false }).collect();
+    html::with_mentions(&outgoing(html), &people)
+}
+
 /// Someone mentioned in the composer.
 #[derive(serde::Deserialize)]
 pub struct Person {
@@ -504,8 +511,7 @@ pub async fn react(h: AppHandle, conv: String, id: String, key: String, add: boo
 pub async fn edit(h: AppHandle, conv: String, id: String, html: String, people: Vec<Person>) -> Result<String, String> {
     let (b, c) = client_of(&h).await?;
     let name = b.session.lock().await.display_name.clone();
-    let people: Vec<html::Mention> = people.into_iter().map(|p| html::Mention { name: p.name, mri: p.mri, contact: false }).collect();
-    let (body, mentions) = html::with_mentions(&outgoing(&html), &people);
+    let (body, mentions) = composed(&html, people);
     c.edit(&conv, &id, &body, &name, &mentions).await.map_err(err)?;
     b.wake.notify_one();
     Ok(crate::sanitize(&body))
@@ -544,7 +550,7 @@ pub async fn remind(h: AppHandle, conv: String, id: String, at_ms: i64) -> Resul
     c.remind(&conv, &id, at_ms).await.map_err(err)
 }
 
-fn cached_message(app: &App, conv: &str, id: u64) -> Result<ttuyrmsh_core::chatsvc::Message, String> {
+pub(crate) fn cached_message(app: &App, conv: &str, id: u64) -> Result<ttuyrmsh_core::chatsvc::Message, String> {
     app.cache
         .messages_before(conv, Some(id + 1), 1)
         .map_err(err)?

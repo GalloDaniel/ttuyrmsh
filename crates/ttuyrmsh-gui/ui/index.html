@@ -16,10 +16,9 @@
 </header>
 
 <nav class="rail" aria-label="Apps">
-  <button class="app" title="Activity"><svg class="ico"><use href="icons.svg#bell"/></svg><span>Activity</span></button>
-  <button class="app on" title="Chat"><svg class="ico"><use href="icons.svg#chat-circle-text-fill"/></svg><span>Chat</span></button>
-  <button class="app" title="Calendar"><svg class="ico"><use href="icons.svg#calendar-blank"/></svg><span>Calendar</span></button>
-  <button class="app" title="Calls"><svg class="ico"><use href="icons.svg#phone"/></svg><span>Calls</span></button>
+  <button class="app on" id="app-chat" title="Chat"><svg class="ico"><use href="icons.svg#chat-circle-text-fill"/></svg><span>Chat</span></button>
+  <button class="app" id="app-calendar" title="Calendar"><svg class="ico"><use href="icons.svg#calendar-blank"/></svg><span>Calendar</span></button>
+  <button class="app" id="app-calls" title="Calls"><svg class="ico"><use href="icons.svg#phone"/></svg><span>Calls</span></button>
 </nav>
 
 <section class="list" aria-label="Chats">
@@ -30,6 +29,10 @@
   </div>
   <div class="filters" id="filters" hidden><input id="filter" class="field" placeholder="Filter by name or #tag" autocomplete="off"></div>
   <div class="chips" id="chips"><button data-f="unread">Unread</button><button data-f="chats">Chats</button><button data-f="meetings">Meetings</button></div>
+  <ul class="pinned-rows" id="pinned-rows">
+    <li class="prow" id="row-saved"><svg class="ico"><use href="icons.svg#bookmark-simple"/></svg><span>Saved</span><b class="n" id="n-saved"></b></li>
+    <li class="prow" id="row-reminders"><svg class="ico"><use href="icons.svg#clock"/></svg><span>Reminders</span><b class="n" id="n-reminders"></b></li>
+  </ul>
   <ul id="chats" role="listbox"></ul>
 </section>
 
@@ -46,7 +49,7 @@
     <button class="icon-btn" title="More"><svg class="ico"><use href="icons.svg#dots-three"/></svg></button>
   </div>
   <div class="messages" id="messages">
-      <div class="older" id="older" hidden>Loading older messages…</div><div id="msgs"></div></div>
+      <div class="older" id="older" hidden>Loading older messages…</div><div id="msgs"></div><div id="scheduled" class="scheduled" hidden></div></div>
   <section class="shared" id="shared" hidden>
     <div class="chips"><button id="sh-files" class="on">Files</button><button id="sh-links">Links</button></div>
     <ul id="sh-list"></ul>
@@ -73,5 +76,6 @@
 </main>
 <main class="empty" id="empty"><p>Pick a chat</p></main>
 <main class="results" id="results" hidden></main>
+<main class="results" id="panel" hidden></main>
 </body>
 </html>

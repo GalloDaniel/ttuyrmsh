@@ -679,12 +679,14 @@ there when the other needs it. Checked items are done in the GUI.
 - [x] Search: the cache as you type (all chats or the open one; Ctrl+E,
       Ctrl+F), Teams' own search on demand (Ctrl+Enter, paged); a result
       opens its chat at the message
-- [ ] Activity (mentions, replies, reactions to you)
-- [ ] Calendar: agenda, join, answer
-- [ ] Calls: call log
-- [ ] Saved messages, reminders, scheduled messages
+- [x] Calendar: the week from Outlook (the cache when offline), join, the
+      meeting's chat, answer (with a message), open in Outlook, delete
+- [x] Calls: the call log; a click opens the chat
+- [x] Saved (with our due dates), Reminders (done, later, remove), and
+      scheduled messages at the end of their chat (edit, cancel)
 - [ ] People: new chat or group, profile card, presence, your status
 - [ ] Desktop notifications
+- Activity is left out, as in the TUI (see Out for now)
 - [ ] AI: summarize, rewrite
 
 

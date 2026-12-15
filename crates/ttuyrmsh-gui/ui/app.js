@@ -310,6 +310,7 @@ async function openChat(id) {
   if (!c) return;
   if (current && current !== c) stashDraft(current);
   closeResults();
+  closePanel();
   current = c;
   msgs = [];
   info = { pinned: new Set(), members: [], meeting: false, horizons: [] };
@@ -377,6 +378,7 @@ setInterval(() => {
 
 // Teams' "Seen" under your last message, when it is the chat's newest
 function drawSeen() {
+  drawScheduled();
   const old = $("seen");
   if (old) old.remove();
   const last = [...msgs].reverse().find((m) => !m.event);
@@ -605,6 +607,415 @@ async function openHit(h) {
   }
   if (!current || current.id !== c.id || !atNewest) await openChat(c.id);
   await jumpTo(h.row.id);
+}
+
+// ---- panels: Saved, Reminders, Calls, Calendar ---------------------------------
+// In the conversation's place, as the TUI's; opening a chat closes them.
+
+let panel = null; // "saved" | "reminders" | "calls" | "calendar"
+
+function showPanel(kind) {
+  closeResults();
+  if (!panel) {
+    $("conv").hidden = true;
+    $("empty").hidden = true;
+  }
+  panel = kind;
+  $("panel").hidden = false;
+  for (const [id, k] of [["row-saved", "saved"], ["row-reminders", "reminders"]]) $(id).classList.toggle("on", k === kind);
+  for (const [id, k] of [["app-chat", null], ["app-calendar", "calendar"], ["app-calls", "calls"]]) {
+    $(id).classList.toggle("on", k === kind || (k === null && (kind === "saved" || kind === "reminders")));
+  }
+  $("panel").replaceChildren(panelHead(kind), el("p", "nothing", "Loading…"));
+  ({ saved: loadSaved, reminders: loadReminders, calls: loadCalls, calendar: loadCalendar })[kind]();
+}
+
+function closePanel() {
+  if (!panel) return;
+  panel = null;
+  $("panel").hidden = true;
+  for (const id of ["row-saved", "row-reminders", "app-calendar", "app-calls"]) $(id).classList.remove("on");
+  $("app-chat").classList.add("on");
+  if (current) $("conv").hidden = false;
+  else $("empty").hidden = false;
+}
+
+const TITLES = { saved: "Saved", reminders: "Reminders", calls: "Calls", calendar: "Calendar" };
+
+function panelHead(kind, ...extra) {
+  const head = el("div", "res-head");
+  head.appendChild(el("h2", null, TITLES[kind]));
+  head.append(...extra);
+  const x = el("button", "icon-btn", "×");
+  x.title = "Close";
+  x.addEventListener("click", closePanel);
+  head.appendChild(x);
+  return head;
+}
+
+function panelBody(kind, head, items, empty) {
+  if (panel !== kind) return;
+  const list = el("ul", "hits");
+  if (!items.length) list.appendChild(el("li", "nothing", empty));
+  else list.append(...items);
+  $("panel").replaceChildren(head || panelHead(kind), list);
+}
+
+// a chat, opened by id, even when the list doesn't have it
+async function openById(id, title, kind) {
+  if (!chats.find((c) => c.id === id)) {
+    chats.push({ id, title, real: title, kind: kind || "group", preview: "", ms: 0, unread: false, muted: false, tags: [], hidden: true, read_ms: 0, key: id, link: "" });
+  }
+  await openChat(id);
+}
+
+async function openAt(conv, title, id) {
+  await openById(conv, title);
+  if (id) await jumpTo(Number(id));
+}
+
+function itemButton(label, title, run) {
+  const b = el("button", "btn small", label);
+  b.title = title || label;
+  b.addEventListener("click", (e) => {
+    e.stopPropagation();
+    run(e);
+  });
+  return b;
+}
+
+const dateLabel = (ms) => new Date(ms).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+
+// -- saved
+async function loadSaved() {
+  let list;
+  try {
+    list = await invoke("saved_list");
+  } catch (e) {
+    return panelBody("saved", null, [], `Couldn't read them: ${e}`);
+  }
+  $("n-saved").textContent = list.length || "";
+  savedIds = new Set(list.map((s) => s.id));
+  const today = new Date().toISOString().slice(0, 10);
+  // with a due date first, soonest first; then newest saved
+  list.sort((a, b) => (a.due && b.due ? a.due.localeCompare(b.due) : a.due ? -1 : b.due ? 1 : b.saved_ms - a.saved_ms));
+  panelBody("saved", null, list.map((s) => {
+    const li = el("li", "hit");
+    const head = el("div", "hit-head");
+    head.append(el("b", null, s.title), el("span", "hit-who", s.row ? (s.row.mine ? "You" : s.row.sender) : ""), el("span", "hit-when", s.row ? listTime(s.row.ms) : ""));
+    const body = el("div", "hit-body");
+    body.appendChild(el("span", "snip", s.row ? textOf(s.row).replace(/\s+/g, " ").slice(0, 280) : "(not readable now)"));
+    const tools = el("div", "hit-tools");
+    if (s.due) tools.appendChild(el("span", "due" + (s.due < today ? " over" : s.due === today ? " today" : ""), s.due < today ? `Overdue · ${s.due}` : s.due === today ? "Due today" : `Due ${s.due}`));
+    tools.append(
+      itemButton(s.due ? "Change due" : "Due date…", "Only here: tomorrow, +3, fri, 20/12", () => dueDialog(s)),
+      itemButton("Unsave", "Remove from Saved", async () => {
+        try {
+          await invoke("save", { conv: s.conv, id: s.id, save: false });
+          loadSaved();
+        } catch (e) {
+          toast(`Couldn't: ${e}`);
+        }
+      }),
+    );
+    body.appendChild(tools);
+    li.append(avatar(s.title, "group"), head, body);
+    li.addEventListener("click", () => openAt(s.conv, s.title, s.id));
+    return li;
+  }), "Nothing saved. Save a message from its menu.");
+}
+
+function dueDialog(s) {
+  modal("Due date", (card, close) => {
+    card.appendChild(el("p", "hint", "Only here, on this computer: today, tomorrow, +3, +2w, fri, 20/12. Empty takes it away."));
+    const input = el("input", "field");
+    input.value = s.due || "";
+    card.appendChild(input);
+    buttons(card, close, "Save", async () => {
+      try {
+        await invoke("set_due", { conv: s.conv, id: s.id, date: input.value });
+        loadSaved();
+      } catch (e) {
+        toast(String(e));
+      }
+    });
+    setTimeout(() => input.focus(), 0);
+  });
+}
+
+// -- reminders
+async function loadReminders() {
+  let list;
+  try {
+    list = await invoke("reminders_list");
+  } catch (e) {
+    return panelBody("reminders", null, [], `Couldn't read them: ${e}`);
+  }
+  const now = Date.now();
+  const open = list.filter((r) => !r.done_ms).length;
+  $("n-reminders").textContent = open || "";
+  panelBody("reminders", null, list.map((r) => {
+    const li = el("li", "hit" + (r.done_ms ? " done" : ""));
+    const head = el("div", "hit-head");
+    const over = !r.done_ms && r.due_ms <= now;
+    head.append(el("b", null, r.title), el("span", "hit-who", r.sender), el("span", "hit-when" + (over ? " over" : ""), r.done_ms ? "Done" : dateLabel(r.due_ms)));
+    const body = el("div", "hit-body");
+    body.appendChild(el("span", "snip", r.preview));
+    const tools = el("div", "hit-tools");
+    const run = (cmd, args, done) => async () => {
+      try {
+        await invoke(cmd, args);
+        toast(done);
+        loadReminders();
+      } catch (e) {
+        toast(`Couldn't: ${e}`);
+      }
+    };
+    if (!r.done_ms) {
+      tools.append(
+        itemButton("Done", "Mark as completed", run("reminder_done", { conv: r.conv, id: r.id }, "Completed")),
+        itemButton("Later ▸", "Remind me later", (e) => showMenu(laterItems().map(([label, ms]) => ({
+          label,
+          act: run("remind", { conv: r.conv, id: r.id, atMs: ms }, `I'll remind you ${dateLabel(ms)}`),
+        })), e.currentTarget)),
+      );
+    }
+    tools.appendChild(itemButton("Remove", "Remove the reminder", run("reminder_remove", { conv: r.conv, id: r.id }, "Removed")));
+    body.appendChild(tools);
+    li.append(avatar(r.title, "group"), head, body);
+    li.addEventListener("click", () => openAt(r.conv, r.title, r.id));
+    return li;
+  }), "No reminders. Set one from a message's menu.");
+}
+
+function laterItems() {
+  const now = Date.now();
+  const day = (plus, h) => {
+    const d = new Date();
+    d.setDate(d.getDate() + plus);
+    d.setHours(h, 0, 0, 0);
+    return d.getTime();
+  };
+  return [["In 20 minutes", now + 20 * 60e3], ["In 1 hour", now + 60 * 60e3], ["In 3 hours", now + 3 * 60 * 60e3], ["Tomorrow at 9:00", day(1, 9)], ["Next week", day(7, 9)]];
+}
+
+// -- calls
+async function loadCalls() {
+  let list;
+  try {
+    list = await invoke("calls_list");
+  } catch (e) {
+    return panelBody("calls", null, [], `Couldn't read the call log: ${e}`);
+  }
+  const dur = (s) => (s >= 3600 ? `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m` : s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`);
+  panelBody("calls", null, list.map((c) => {
+    const li = el("li", "hit call");
+    const missed = c.state === "missed" || c.state === "declined";
+    const kind = missed ? "phone-x" : c.incoming ? "phone-incoming" : "phone-outgoing";
+    const head = el("div", "hit-head");
+    head.append(el("b", missed ? "over" : null, c.name), el("span", "hit-when", c.start_ms ? listTime(c.start_ms) : ""));
+    const what = `${c.incoming ? "Incoming" : "Outgoing"}${c.group ? " group" : ""} call · ${c.state}${c.seconds ? " · " + dur(c.seconds) : ""}`;
+    const body = el("div", "hit-body");
+    body.appendChild(el("span", "snip", what));
+    const ic = el("span", "call-ico" + (missed ? " over" : ""));
+    ic.appendChild(icon(kind));
+    li.append(ic, head, body);
+    li.title = "Open the chat";
+    li.addEventListener("click", async () => {
+      if (c.thread) return openById(c.thread, c.name);
+      if (!c.mri) return;
+      const [id, title] = await invoke("chat_with", { mri: c.mri });
+      openById(id, title, "one");
+    });
+    return li;
+  }), "No calls in the log.");
+}
+
+// -- calendar: a week at a time, from Outlook
+let weekStart = (() => {
+  const d = new Date();
+  d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); // Monday
+  return d;
+})();
+
+async function loadCalendar() {
+  const from = weekStart.getTime();
+  const to = from + 7 * 864e5;
+  const nav = el("div", "chips");
+  const step = (days) => () => {
+    weekStart = new Date(weekStart.getTime() + days * 864e5);
+    showPanel("calendar");
+  };
+  const today = itemButton("Today", "This week", () => {
+    const d = new Date();
+    d.setHours(0, 0, 0, 0);
+    d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+    weekStart = d;
+    showPanel("calendar");
+  });
+  const last = new Date(to - 864e5);
+  nav.append(itemButton("‹", "Previous week", step(-7)), today, itemButton("›", "Next week", step(7)),
+    el("span", "week", `${weekStart.toLocaleDateString([], { day: "numeric", month: "short" })} – ${last.toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" })}`));
+  const head = panelHead("calendar", nav);
+  let events;
+  try {
+    events = await invoke("agenda", { fromMs: from, toMs: to });
+  } catch (e) {
+    return panelBody("calendar", head, [], `Couldn't read the calendar: ${e}`);
+  }
+  const items = [];
+  let day = null;
+  const time = (ms) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  for (const ev of events) {
+    const d = new Date(ev.start_ms);
+    if (!day || !sameDay(day, d)) {
+      day = d;
+      const label = dayLabel(d);
+      const weekday = d.toLocaleDateString([], { weekday: "long" });
+      items.push(el("li", "res-sep", label.toLowerCase().includes(weekday.toLowerCase()) || sameDay(d, new Date()) ? label : `${label} · ${weekday}`));
+    }
+    items.push(eventRow(ev, ev.all_day ? "All day" : `${time(ev.start_ms)} – ${time(ev.end_ms)}`));
+  }
+  panelBody("calendar", head, items, "Nothing this week.");
+}
+
+const ANSWERS = { accepted: "Accepted", tentative: "Tentative", declined: "Declined", organizer: "Organizer", none: "Not answered" };
+
+function eventRow(ev, when) {
+  const li = el("li", "hit event-row" + (ev.cancelled ? " done" : ""));
+  const now = Date.now();
+  const on = ev.start_ms - 10 * 60e3 <= now && now < ev.end_ms;
+  const head = el("div", "hit-head");
+  head.append(el("b", null, ev.subject), el("span", "hit-when" + (on ? " now" : ""), ev.cancelled ? "Cancelled" : when));
+  const body = el("div", "hit-body");
+  const where = [ev.organizer && `by ${ev.organizer}`, ev.location, ev.attendees > 1 && `${ev.attendees} people`].filter(Boolean).join(" · ");
+  body.appendChild(el("span", "snip", where));
+  const tools = el("div", "hit-tools");
+  tools.appendChild(el("span", "due answer-" + ev.response, ANSWERS[ev.response]));
+  if (ev.join_url && !ev.cancelled) tools.appendChild(itemButton("Join", "Join in the browser", () => invoke("open_url", { url: ev.join_url }).catch((e) => toast(String(e)))));
+  if (ev.chat) tools.appendChild(itemButton("Chat", "The meeting's chat", () => openById(ev.chat, ev.subject, "meeting")));
+  if (ev.response !== "organizer" && !ev.cancelled) {
+    tools.appendChild(itemButton("Answer ▸", "Accept, tentative or decline", (e) => showMenu(["accepted", "tentative", "declined"].flatMap((a) => [
+      { label: ANSWERS[a].replace("Accepted", "Accept").replace("Declined", "Decline"), act: () => answer(ev, a, null) },
+      { label: `${ANSWERS[a].replace("Accepted", "Accept").replace("Declined", "Decline")}, with a message…`, act: () => answerDialog(ev, a) },
+    ]), e.currentTarget)));
+  }
+  if (ev.web_link) tools.appendChild(itemButton("Outlook", "Open in Outlook on the web", () => invoke("open_url", { url: ev.web_link }).catch(() => {})));
+  if (ev.response === "organizer" || ev.cancelled) {
+    tools.appendChild(itemButton("Delete", ev.cancelled ? "Remove from your calendar" : "Delete: Outlook tells the attendees", () =>
+      confirmDialog(ev.cancelled ? "Remove it from your calendar?" : "Delete this event? Outlook tells the attendees.", "Delete", async () => {
+        try {
+          await invoke("delete_event", { id: ev.id });
+          toast("Deleted");
+          showPanel("calendar");
+        } catch (e) {
+          toast(`Couldn't: ${e}`);
+        }
+      })));
+  }
+  body.appendChild(tools);
+  if (ev.preview) li.title = ev.preview;
+  const ic = el("span", "call-ico");
+  ic.appendChild(icon("calendar-blank"));
+  li.append(ic, head, body);
+  return li;
+}
+
+async function answer(ev, a, comment) {
+  try {
+    await invoke("respond", { id: ev.id, answer: a, comment });
+    toast(`${ANSWERS[a]}: the organizer is told`);
+    showPanel("calendar");
+  } catch (e) {
+    toast(`Couldn't answer: ${e}`);
+  }
+}
+
+function answerDialog(ev, a) {
+  modal(`${ANSWERS[a]}: a message to the organizer`, (card, close) => {
+    const input = el("textarea", "field");
+    input.rows = 3;
+    card.appendChild(input);
+    buttons(card, close, "Send", () => answer(ev, a, input.value));
+    setTimeout(() => input.focus(), 0);
+  });
+}
+
+$("row-saved").addEventListener("click", () => showPanel("saved"));
+$("row-reminders").addEventListener("click", () => showPanel("reminders"));
+$("app-calendar").addEventListener("click", () => showPanel("calendar"));
+$("app-calls").addEventListener("click", () => showPanel("calls"));
+$("app-chat").addEventListener("click", closePanel);
+
+// ---- scheduled messages ------------------------------------------------------
+// What waits to be sent shows at the end of its chat, as the TUI's: Edit
+// (text and time) or Cancel.
+
+let scheduledList = [];
+
+async function loadScheduled() {
+  if (!LIVE) return;
+  try {
+    scheduledList = await invoke("scheduled_list");
+  } catch {
+    return;
+  }
+  drawScheduled();
+}
+
+function drawScheduled() {
+  const box = $("scheduled");
+  const here = current ? scheduledList.filter((s) => s.conv === current.id) : [];
+  box.hidden = !here.length || !atNewest;
+  box.replaceChildren(...here.map((s) => {
+    const row = el("div", "msg mine first sched");
+    const b = el("div", "bubble");
+    const meta = el("div", "meta");
+    meta.append(icon("clock"), el("span", "time", `Scheduled for ${dateLabel(s.at_ms)}`));
+    const body = el("div", "body");
+    body.innerHTML = s.html; // sanitized in Rust
+    const tools = el("div", "hit-tools");
+    tools.append(
+      itemButton("Edit", "Change the text or the time", () => editScheduled(s)),
+      itemButton("Cancel", "It won't be sent", () => confirmDialog("Cancel this scheduled message? It won't be sent.", "Cancel it", async () => {
+        try {
+          await invoke("scheduled_cancel", { id: s.id });
+          toast("Cancelled");
+          loadScheduled();
+        } catch (e) {
+          toast(`Couldn't: ${e}`);
+        }
+      })),
+    );
+    b.append(meta, body, tools);
+    row.appendChild(b);
+    return row;
+  }));
+}
+
+function editScheduled(s) {
+  modal("Edit the scheduled message", (card, close) => {
+    const text = el("div", "editor field");
+    text.contentEditable = "true";
+    text.innerHTML = s.html;
+    const when = el("input", "field");
+    when.type = "datetime-local";
+    const d = new Date(s.at_ms);
+    when.value = new Date(d - d.getTimezoneOffset() * 60e3).toISOString().slice(0, 16);
+    card.append(text, when);
+    buttons(card, close, "Save", async () => {
+      const ms = new Date(when.value).getTime();
+      if (!(ms > Date.now())) return toast("That time has passed");
+      try {
+        await invoke("scheduled_edit", { id: s.id, html: text.innerHTML, people: [], atMs: ms });
+        toast("Changed");
+        loadScheduled();
+      } catch (e) {
+        toast(`Couldn't: ${e}`);
+      }
+    });
+  });
 }
 
 // ---- the Shared tab ------------------------------------------------------------
@@ -1701,6 +2112,7 @@ async function sendNow(atMs) {
     try {
       await invoke("send", { conv: chat.id, html: raw, people, cmid, reply, attachments: files, atMs });
       toast(`Scheduled for ${new Date(atMs).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })}`);
+      loadScheduled();
     } catch (e) {
       toast(`Couldn't schedule: ${e}`);
       setEditor(raw);
@@ -1760,10 +2172,26 @@ $("join").addEventListener("click", () => {
   chats = window.__TTUYRMSH_CHATS__ || (await invoke("chats"));
   delete window.__TTUYRMSH_CHATS__;
   drawChats();
-  if (LIVE) invoke("saved_ids").then((ids) => (savedIds = new Set(ids)), () => {});
+  if (LIVE) invoke("saved_ids").then((ids) => {
+    savedIds = new Set(ids);
+    $("n-saved").textContent = ids.length || "";
+  }, () => {});
   report("chat list");
   loadSections();
   setInterval(loadSections, 5 * 60e3); // moved in another client meanwhile
+  loadScheduled();
+  setInterval(loadScheduled, 60e3);
+  // benchmark: read every panel once, as a check against the real account
+  if (Number(new URLSearchParams(location.search).get("panels"))) {
+    for (const [cmd, args] of [["saved_list", {}], ["reminders_list", {}], ["calls_list", {}], ["scheduled_list", {}],
+      ["agenda", { fromMs: weekStart.getTime(), toMs: weekStart.getTime() + 7 * 864e5 }]]) {
+      const t = Date.now();
+      await invoke(cmd, args).then((l) => report(`${cmd}: ${l.length} in ${Date.now() - t} ms`), (e) => report(`${cmd} failed: ${e}`));
+    }
+  }
+  if (LIVE) {
+    invoke("reminders_list").then((l) => ($("n-reminders").textContent = l.filter((r) => !r.done_ms).length || ""), () => {});
+  }
   const want = decodeURIComponent(location.hash.slice(1));
   if (!want) return;
   await openChat(want);
