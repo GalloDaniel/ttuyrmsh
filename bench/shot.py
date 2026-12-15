@@ -289,6 +289,9 @@ def main():
     ap.add_argument("--scene", choices=sorted(SCENES))
     ap.add_argument("--lang", choices=["en", "pt", "es"], default="en")
     ap.add_argument("--theme", choices=["light", "dark"], default="light")
+    ap.add_argument("--no-agenda", action="store_true", help="without the calendar pane (as Teams' chat)")
+    ap.add_argument("--clip", help="x0,y0,x1,y1: only this part")
+    ap.add_argument("--js", help="more script to run after the scene (e.g. to hover)")
     a = ap.parse_args()
 
     class Quiet(http.server.SimpleHTTPRequestHandler):
@@ -302,7 +305,7 @@ def main():
     with tempfile.TemporaryDirectory() as profile:
         proc, ws = chrome(profile, a.width, a.height)
         try:
-            ws.call("Page.addScriptToEvaluateOnNewDocument", {"source": "window.__errs = []; addEventListener('error', (e) => __errs.push(e.message + ' at ' + e.lineno)); addEventListener('unhandledrejection', (e) => __errs.push(String(e.reason)));\n" + f"localStorage.setItem('lang', '{a.lang}'); localStorage.setItem('theme', '{a.theme}');\n" + MOCK.replace("__DATA__", json.dumps({"chats": chats, "messages": messages}))})
+            ws.call("Page.addScriptToEvaluateOnNewDocument", {"source": "window.__errs = []; addEventListener('error', (e) => __errs.push(e.message + ' at ' + e.lineno)); addEventListener('unhandledrejection', (e) => __errs.push(String(e.reason)));\n" + f"localStorage.setItem('agenda', '{0 if a.no_agenda else 1}'); localStorage.setItem('lang', '{a.lang}'); localStorage.setItem('theme', '{a.theme}');\n" + MOCK.replace("__DATA__", json.dumps({"chats": chats, "messages": messages}))})
             ws.call("Page.navigate", {"url": f"http://127.0.0.1:{server.server_port}/index.html"})
             time.sleep(1)
             ws.js(SCENE)
@@ -310,10 +313,17 @@ def main():
             if a.scene:
                 ws.js(SCENES[a.scene])
                 time.sleep(0.3)
+            if a.js:
+                ws.js(a.js)
+                time.sleep(0.3)
             errs = ws.js("window.__errs")
             if errs:
                 print("page errors:", *errs, sep="\n  ", file=sys.stderr)
-            shot = ws.call("Page.captureScreenshot", {"format": "png"})
+            p = {"format": "png"}
+            if a.clip:
+                x0, y0, x1, y1 = map(int, a.clip.split(","))
+                p["clip"] = {"x": x0, "y": y0, "width": x1 - x0, "height": y1 - y0, "scale": 1}
+            shot = ws.call("Page.captureScreenshot", p)
             open(a.out, "wb").write(base64.b64decode(shot["result"]["data"]))
             print(a.out)
         finally:

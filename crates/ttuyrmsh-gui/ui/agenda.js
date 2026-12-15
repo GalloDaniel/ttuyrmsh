@@ -8,7 +8,8 @@
 "use strict";
 
 const agenda = {
-  open: localStorage.getItem("agenda") !== "0",
+  // bench runs say (?agenda=0|1), else what you chose
+  open: new URLSearchParams(location.search).has("agenda") ? new URLSearchParams(location.search).get("agenda") === "1" : localStorage.getItem("agenda") !== "0",
   day: startOfDay(new Date()), // the day the strip and list are on
   from: 0, // what is loaded: [from, to)
   to: 0,
@@ -51,7 +52,7 @@ function setAgenda(open) {
 
 async function loadAgenda(force) {
   const from = sunday(agenda.day).getTime();
-  const to = addDays(new Date(from), 21).getTime();
+  const to = addDays(new Date(from), 14).getTime();
   if (!force && agenda.from <= from && to <= agenda.to && agenda.events.length) return drawAgenda();
   agenda.loading = true;
   drawAgenda();
@@ -112,10 +113,31 @@ function drawAgenda() {
   back.hidden = true;
   back.addEventListener("click", () => goDay(today));
   box.replaceChildren(head, strip, list, back);
-  list.addEventListener("scroll", todayButton);
-  const at = list.querySelector(`[data-day="${+agenda.day}"]`);
-  if (at) list.scrollTop = at.offsetTop - list.offsetTop;
+  list.addEventListener("scroll", () => {
+    todayButton();
+    if (list.scrollTop + list.clientHeight >= list.scrollHeight - 80) moreDays(list);
+  });
   todayButton();
+}
+
+async function moreDays(list) {
+  if (list.busy || !list.shownTo) return;
+  list.busy = true;
+  const from = list.shownTo;
+  if (from + 7 * 864e5 > agenda.to) {
+    // the next two weeks from Outlook
+    try {
+      const more = await invoke("agenda", { fromMs: agenda.to, toMs: agenda.to + 14 * 864e5 });
+      const have = new Set(agenda.events.map((e) => e.id + e.start_ms));
+      agenda.events.push(...more.filter((e) => !have.has(e.id + e.start_ms)));
+      agenda.to += 14 * 864e5;
+    } catch {
+      list.busy = false;
+      return;
+    }
+  }
+  if ($("ag-list") === list) drawDays(list, new Date(from), 7);
+  list.busy = false;
 }
 
 function todayButton() {
@@ -131,13 +153,18 @@ function goDay(d) {
   loadAgenda();
 }
 
-function drawDays(list) {
+// From the chosen day, a week at a time: more as the list is scrolled to
+// its end (fewer rows than the three weeks loaded: they cost memory)
+function drawDays(list, from, days) {
   const now = Date.now();
   const today = startOfDay(new Date());
+  from = from || agenda.day;
+  days = days || 7;
+  list.shownTo = +addDays(from, days);
   // the meeting going on, or the next one within 15 minutes: a card
   const live = agenda.events.find((e) => busy(e) && !e.all_day && e.start_ms - 15 * 60e3 <= now && now < e.end_ms);
-  for (let i = 0; i < 21; i++) {
-    const d = addDays(new Date(agenda.from), i);
+  for (let i = 0; i < days; i++) {
+    const d = addDays(from, i);
     const evs = agenda.events.filter((e) => +evDay(e) === +d).sort((a, b) => b.all_day - a.all_day || a.start_ms - b.start_ms);
     if (!evs.length && +d !== +today) continue;
     const head = el("div", "ag-date");

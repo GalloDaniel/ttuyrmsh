@@ -438,6 +438,8 @@ fn main() {
     let send: u32 = std::env::var("TTUYRMSH_GUI_SEND").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
     // ...and read every panel once (Saved, Reminders, calls, calendar)
     let panels = u8::from(std::env::var_os("TTUYRMSH_GUI_PANELS").is_some());
+    // ...and without the calendar pane (to weigh it)
+    let agenda = u8::from(std::env::var_os("TTUYRMSH_GUI_NO_AGENDA").is_none());
 
     tauri::Builder::default()
         .manage(app)
@@ -524,7 +526,7 @@ fn main() {
             let url = if open.is_empty() {
                 "index.html".to_string()
             } else {
-                format!("index.html?scroll={scroll}&send={send}&panels={panels}#{open}")
+                format!("index.html?scroll={scroll}&send={send}&panels={panels}&agenda={agenda}#{open}")
             };
             WebviewWindowBuilder::new(a, "main", WebviewUrl::App(url.into()))
                 .title("ttuyrmsh")

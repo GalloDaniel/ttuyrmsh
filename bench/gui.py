@@ -73,6 +73,10 @@ def main():
     ap.add_argument("--tui", default=os.path.join(here, "..", "target", "release", "ttuyrmsh"), help="for --incoming: the ttuyrmsh that sends")
     ap.add_argument("--visible", action="store_true", help="real windows on the desktop (default: an offscreen Broadway display)")
     ap.add_argument("--json")
+    ap.add_argument("--no-agenda", action="store_true", help="without the calendar pane")
+    a0 = ap.parse_known_args()[0]
+    if a0.no_agenda:
+        os.environ["TTUYRMSH_GUI_NO_AGENDA"] = "1"
     a = ap.parse_args()
     display = None if a.visible else offscreen()
     try:
