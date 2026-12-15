@@ -73,9 +73,9 @@
 html, body { margin: 0; height: 100%; overflow: hidden; }
 body {
   display: grid;
-  grid-template-columns: 68px 320px 1fr;
+  grid-template-columns: 320px 1fr;
   grid-template-rows: 48px 1fr;
-  grid-template-areas: "top top top" "rail list conv";
+  grid-template-areas: "top top" "list conv";
   background: var(--rail);
 }
 button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
@@ -110,7 +110,7 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 
 .list {
   grid-area: list; display: flex; flex-direction: column; min-height: 0;
-  background: var(--pane); border-top-left-radius: 8px; border-right: 1px solid var(--line);
+  background: var(--pane); border-right: 1px solid var(--line);
 }
 .list-head { display: flex; align-items: center; gap: 4px; padding: 14px 12px 8px 20px; }
 .list-head h1 { flex: 1; margin: 0; font-size: 18px; font-weight: 700; }
@@ -269,7 +269,14 @@ button.react { cursor: pointer; }
   position: fixed; z-index: 20; min-width: 200px; padding: 4px 0; background: var(--card);
   border-radius: 6px; box-shadow: 0 4px 16px rgba(0,0,0,calc(.2 * var(--shadow)));
 }
-.mi { display: block; width: 100%; text-align: left; padding: 7px 14px; }
+.mi { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; padding: 7px 14px; white-space: nowrap; }
+.mi > .ico { width: 18px; height: 18px; color: var(--fg2); flex: none; }
+.mi.danger > .ico { color: var(--red); }
+.mi .lbl { flex: 1; }
+.mi .hint { margin-left: 24px; font-size: 12px; color: var(--fg3); }
+.mi .chev { width: 14px; height: 14px; color: var(--fg2); margin-left: 16px; }
+.mi.open { background: var(--hover); }
+.menu.sub { z-index: 21; }
 .mi:hover { background: var(--hover); }
 .mi.danger { color: var(--red); }
 .sep { height: 1px; background: var(--line); margin: 4px 0; }
@@ -495,8 +502,8 @@ blockquote.quote[data-mid]:hover { border-left-color: var(--brand); }
 
 /* ---- layout with the calendar on the right ---- */
 body.with-agenda {
-  grid-template-columns: 68px 320px 1fr 340px;
-  grid-template-areas: "top top top top" "rail list conv agenda";
+  grid-template-columns: 320px 1fr 340px;
+  grid-template-areas: "top top top" "list conv agenda";
 }
 .agenda { display: none; }
 body.with-agenda .agenda {
@@ -667,3 +674,20 @@ body.compact .chat .avatar { width: 28px; height: 28px; }
 /* the people button with how many */
 .people-btn { display: inline-flex; align-items: center; gap: 4px; width: auto; padding: 0 8px; font-size: 13px; }
 .people-btn span:empty { display: none; }
+
+/* your profile card (the avatar at the top right), as Teams' */
+.me-card { width: 320px; padding: 0 0 6px; }
+.me-card .mc-org { display: flex; align-items: center; padding: 14px 16px 6px; font-size: 13px; font-weight: 600; }
+.me-card .mc-id { display: flex; gap: 14px; align-items: center; padding: 8px 16px 12px; }
+.me-card .mc-id .avatar { width: 56px; height: 56px; font-size: 20px; }
+.me-card .mc-id .badge { width: 14px; height: 14px; box-shadow: 0 0 0 2px var(--card); }
+.me-card .mc-name { font-weight: 700; font-size: 15px; }
+.me-card .mc-mail { font-size: 12px; color: var(--fg2); }
+.me-card .mc-acct { font-size: 12px; color: var(--fg2); display: inline-flex; gap: 4px; align-items: center; margin-top: 4px; }
+.me-card .mc-acct:hover { color: var(--brand); text-decoration: underline; }
+.me-card .mc-acct .ico { width: 12px; height: 12px; }
+.me-card .mi { padding: 9px 16px 9px 64px; position: relative; }
+.me-card .mi > .ico:not(.chev) { position: absolute; left: 32px; }
+.me-card .mi > .badge { position: absolute; left: 34px; top: 50%; transform: translateY(-50%); }
+.mi > .badge { position: relative; right: auto; bottom: auto; flex: none; width: 12px; height: 12px; margin: 0 3px; box-shadow: none; }
+.mi > .badge.Offline, .mi > .badge.PresenceUnknown { box-shadow: inset 0 0 0 1.5px #8a8886; background: transparent; }

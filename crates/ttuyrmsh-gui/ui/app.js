@@ -142,11 +142,7 @@ function sectionOf(id) {
 }
 
 function drawChats() {
-  // the Chat app's count, as Teams': unread chats that are not muted
-  const n = chats.filter((c) => c.unread && !c.muted && !c.hidden).length;
-  $("chat-badge").textContent = n > 99 ? "99+" : String(n);
-  $("chat-badge").hidden = !n;
-  const f = fold($("filter").value.trim());
+    const f = fold($("filter").value.trim());
   const ul = $("chats");
   const frag = document.createDocumentFragment();
   if (f || chip || !sections.length) {
@@ -229,21 +225,21 @@ function chatMenu(c, anchor) {
   const targets = sections.filter((s) => s.kind !== "recent" && s !== here);
   showMenu([
     c.unread
-      ? { label: t("Mark as read"), act: () => chatAct(c, () => { c.unread = false; }, "mark_read", { conv: c.id }) }
-      : { label: t("Mark as unread"), act: () => chatAct(c, () => { c.unread = true; }, "chat_unread", { conv: c.id }) },
-    LIVE && targets.length && { label: t("Move to ▸"), keep: true, act: () => showMenu(targets.map((s) => ({
-      label: s.name,
+      ? { icon: "eye", label: t("Mark as read"), act: () => chatAct(c, () => { c.unread = false; }, "mark_read", { conv: c.id }) }
+      : { icon: "eye-slash", label: t("Mark as unread"), act: () => chatAct(c, () => { c.unread = true; }, "chat_unread", { conv: c.id }) },
+    LIVE && targets.length && { icon: "star", label: t("Move to section"), sub: () => targets.map((s) => ({
+      label: s.kind === "user" ? s.name : t(s.name),
       act: () => moveChat(c, here, s),
-    })), anchor) },
-    LIVE && here && { label: t("Remove from {0}", { 0: here.name }), act: () => moveChat(c, here, null) },
-    c.kind !== "notes" && { label: c.muted ? t("Unmute") : t("Mute"), act: () => chatAct(c, () => { c.muted = !c.muted; }, "mute", { conv: c.id, on: !c.muted }) },
-    { label: c.hidden ? t("Show") : t("Hide"), act: () => chatAct(c, () => { c.hidden = !c.hidden; }, "hide", { conv: c.id, on: !c.hidden }) },
+    })) },
+    LIVE && here && { icon: "minus-square", label: t("Remove from section"), act: () => moveChat(c, here, null) },
+    c.kind !== "notes" && { icon: c.muted ? "bell" : "bell-slash", label: c.muted ? t("Unmute") : t("Mute"), act: () => chatAct(c, () => { c.muted = !c.muted; }, "mute", { conv: c.id, on: !c.muted }) },
+    { icon: "link", label: t("Copy link"), act: () => { copy(c.link); toast(t("Link copied")); } },
     "-",
-    { label: t("Nickname…"), act: () => ownDialog(c, t("Nickname"), t("Only you see it, only here. Empty takes it away."), c.title !== c.real ? c.title : "", "set_nick", "nick") },
-    { label: t("Tags…"), act: () => ownDialog(c, t("Tags"), t("Only here: #tag filters the list. Separate with spaces or commas."), c.tags.map((t) => "#" + t).join(" "), "set_tags", "tags") },
-    { label: t("Copy link"), act: () => { copy(c.link); toast(t("Link copied")); } },
+    { icon: c.hidden ? "eye" : "eye-slash", label: c.hidden ? t("Show") : t("Hide"), act: () => chatAct(c, () => { c.hidden = !c.hidden; }, "hide", { conv: c.id, on: !c.hidden }) },
     "-",
-    { label: t("Summarize with Claude ▸"), keep: true, act: () => showMenu(summarizeItems(c), anchor) },
+    { icon: "pencil-simple", label: t("Nickname…"), act: () => ownDialog(c, t("Nickname"), t("Only you see it, only here. Empty takes it away."), c.title !== c.real ? c.title : "", "set_nick", "nick") },
+    { icon: "hash", label: t("Tags…"), act: () => ownDialog(c, t("Tags"), t("Only here: #tag filters the list. Separate with spaces or commas."), c.tags.map((t) => "#" + t).join(" "), "set_tags", "tags") },
+    { icon: "sparkle", label: t("Summarize with Claude"), sub: () => summarizeItems(c) },
   ].filter(Boolean), anchor);
 }
 
@@ -828,7 +824,6 @@ $("quick-head").addEventListener("click", () => {
 });
 quickShut();
 $("row-reminders").addEventListener("click", () => showPanel("reminders"));
-$("app-chat").addEventListener("click", closePanel);
 
 // ---- scheduled messages ------------------------------------------------------
 // What waits to be sent shows at the end of its chat, as the TUI's: Edit
@@ -1290,51 +1285,132 @@ async function loadMe() {
   $("me").hidden = false;
   $("me-avatar").replaceWith(Object.assign(avatar(window.__TTUYRMSH_MYNAME__ || t("Me"), "one"), { id: "me-avatar" }));
   myPresence = (await invoke("presence", { mris: [me] }).catch(() => ({})))[me] || null;
-  sendNotifyPrefs();
+  if (typeof sendNotifyPrefs === "function") sendNotifyPrefs(); // settings.js, once loaded
   const d = $("me-dot");
   d.style.background = availOf(myPresence)[1];
   $("me").title = availOf(myPresence)[0] + (myPresence && myPresence.note ? " · " + myPresence.note.replace(/<[^>]*>/g, "") : "") + " — " + t("change your status");
 }
 
+// your card, as Teams': who you are, your status, pausing notifications,
+// your status message (signing out stays with the terminal app)
+const STATUS_ICON = { Available: "Available", Busy: "Busy", DoNotDisturb: "DoNotDisturb", BeRightBack: "BeRightBack", Away: "Away", Offline: "Offline" };
+let myCard = null;
+
 $("me").addEventListener("click", async (e) => {
+  if ($("menu")) return closeMenu();
   const anchor = e.currentTarget;
+  const me = window.__TTUYRMSH_ME__;
   const list = await invoke("statuses").catch(() => []);
+  if (!myCard) myCard = await invoke("profile", { mri: me }).catch(() => null);
   const now = myPresence && myPresence.availability;
   const set = (a) => async () => {
     try {
       await invoke("set_status", { availability: a });
-      toast(a ? t("Status: {0}", { 0: list.find((s) => s[1] === a)[0] }) : t("Status reset"));
+      toast(a ? t("Status: {0}", { 0: t(list.find((s) => s[1] === a)[0]) }) : t("Status reset"));
     } catch (err) {
       toast(t("Couldn't: {0}", { 0: err }));
     }
     setTimeout(loadMe, 1500);
   };
   const note = myPresence && myPresence.note;
-  showMenu([
-    ...list.map(([label, a]) => ({ label: `${now === a ? "✓ " : ""}${label}`, act: set(a) })),
-    { label: t("Reset status"), act: set(null) },
-    "-",
-    { label: note ? t("Edit status message…") : t("Set status message…"), act: () => modal(t("Status message"), (card, close) => {
-      const input = el("textarea", "field");
-      input.rows = 3;
-      input.value = note ? note.replace(/<[^>]*>/g, "") : "";
-      card.appendChild(input);
-      buttons(card, close, t("Save"), async () => {
-        try {
-          await invoke("set_note", { note: input.value });
-          toast(input.value.trim() ? t("Status message set") : t("Status message cleared"));
-        } catch (err) {
-          toast(t("Couldn't: {0}", { 0: err }));
-        }
-        setTimeout(loadMe, 1500);
-      });
-      setTimeout(() => input.focus(), 0);
-    }) },
-    note && { label: t("Clear status message"), act: async () => {
-      await invoke("set_note", { note: "" }).catch((err) => toast(String(err)));
+  const noteDialog = () => modal(t("Status message"), (card, close) => {
+    const input = el("textarea", "field");
+    input.rows = 3;
+    input.value = note ? note.replace(/<[^>]*>/g, "") : "";
+    card.appendChild(input);
+    buttons(card, close, t("Save"), async () => {
+      try {
+        await invoke("set_note", { note: input.value });
+        toast(input.value.trim() ? t("Status message set") : t("Status message cleared"));
+      } catch (err) {
+        toast(t("Couldn't: {0}", { 0: err }));
+      }
       setTimeout(loadMe, 1500);
-    } },
-  ].filter(Boolean), anchor);
+    });
+    setTimeout(() => input.focus(), 0);
+  });
+  const paused = pausedUntil();
+  const pauseFor = (ms) => () => {
+    localStorage.setItem("pausedUntil", String(ms));
+    if (typeof sendNotifyPrefs === "function") sendNotifyPrefs();
+    toast(ms ? t("Notifications paused until {0}", { 0: new Date(ms).toLocaleString(LOCALE, { weekday: "short", hour: HOUR, minute: "2-digit" }) }) : t("Notifications back on"));
+  };
+  const in_ = (min) => Date.now() + min * 60e3;
+  const tomorrow = new Date();
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  tomorrow.setHours(8, 0, 0, 0);
+
+  closeMenu();
+  const menu = el("div", "menu me-card");
+  menu.id = "menu";
+  const org = el("div", "mc-org", (myCard && myCard.company) || "");
+  const id = el("div", "mc-id");
+  const av = avatar(window.__TTUYRMSH_MYNAME__ || t("Me"), "one");
+  av.appendChild(badge(myPresence));
+  const who = el("div");
+  who.append(el("div", "mc-name", window.__TTUYRMSH_MYNAME__ || ""), el("div", "mc-mail", (myCard && myCard.email) || ""));
+  const acct = el("button", "mc-acct");
+  acct.append(el("span", null, t("View account")), icon("arrow-square-out"));
+  acct.addEventListener("click", () => invoke("open_url", { url: "https://myaccount.microsoft.com/" }).catch(() => {}));
+  who.appendChild(acct);
+  id.append(av, who);
+  menu.append(org, id);
+  const items = [
+    { icon: badge(myPresence), label: availOf(myPresence)[0], sub: () => [
+      ...list.map(([label, a]) => ({ icon: badge({ availability: a }), label: (now === a || (now || "").startsWith(a) ? "✓ " : "") + t(label), act: set(a) })),
+      "-",
+      { icon: "arrows-clockwise", label: t("Reset status"), act: set(null) },
+    ] },
+    { icon: paused ? "bell-slash" : "bell", label: paused ? t("Notifications paused") : t("Pause notifications"), sub: () => [
+      ...(paused ? [{ icon: "bell", label: t("Resume notifications"), act: pauseFor(0) }, "-"] : []),
+      { label: t("30 minutes"), act: pauseFor(in_(30)) },
+      { label: t("1 hour"), act: pauseFor(in_(60)) },
+      { label: t("2 hours"), act: pauseFor(in_(120)) },
+      { label: t("Until tomorrow"), act: pauseFor(tomorrow.getTime()) },
+    ] },
+    { icon: "pencil-line", label: note ? t("Edit status message") : t("Set status message"), sub: () => [
+      { icon: "pencil-simple", label: note ? t("Edit…") : t("Set…"), act: noteDialog },
+      ...(note ? [{ icon: "x", label: t("Clear status message"), act: async () => {
+        await invoke("set_note", { note: "" }).catch((err) => toast(String(err)));
+        setTimeout(loadMe, 1500);
+      } }] : []),
+    ] },
+  ];
+  for (const it of items) menu.appendChild(menuItem(it, menu));
+  document.body.appendChild(menu);
+  const r = anchor.getBoundingClientRect();
+  menu.style.left = Math.max(8, r.right - menu.offsetWidth) + "px";
+  menu.style.top = r.bottom + 4 + "px";
+});
+
+function pausedUntil() {
+  const ms = Number(localStorage.getItem("pausedUntil") || 0);
+  return ms > Date.now() ? ms : 0;
+}
+
+// the list's ⋯, as Teams': read everything, fold the sections, settings
+function markAllRead() {
+  for (const c of chats.filter((c) => c.unread)) chatAct(c, () => { c.unread = false; }, "mark_read", { conv: c.id });
+}
+function foldAll() {
+  for (const sec of sections) collapsed.add(sec.id);
+  localStorage.setItem("collapsed", JSON.stringify([...collapsed]));
+  drawChats();
+}
+$("list-more").addEventListener("click", (e) => showMenu([
+  { icon: "eyeglasses", label: t("Mark all as read"), hint: "Shift+Esc", act: markAllRead },
+  { icon: "arrows-in-line-vertical", label: t("Collapse all sections"), hint: "Alt+Q", act: foldAll },
+  "-",
+  { icon: "gear-six", label: t("Settings"), hint: "Ctrl+,", act: () => openSettings() },
+], e.currentTarget));
+document.addEventListener("keydown", (e) => {
+  if (e.shiftKey && e.key === "Escape" && !e.ctrlKey && !e.altKey) {
+    e.preventDefault();
+    markAllRead();
+  } else if (e.altKey && !e.ctrlKey && (e.key === "q" || e.key === "Q")) {
+    e.preventDefault();
+    foldAll();
+  }
 });
 
 // ---- the Shared tab ------------------------------------------------------------
@@ -1744,13 +1820,7 @@ function showMenu(items, anchor) {
       menu.appendChild(el("div", "sep"));
       continue;
     }
-    const b = el("button", "mi" + (it.danger ? " danger" : ""), it.label);
-    b.addEventListener("click", (e) => {
-      e.stopPropagation();
-      if (!it.keep) closeMenu();
-      it.act();
-    });
-    menu.appendChild(b);
+    menu.appendChild(menuItem(it, menu));
   }
   document.body.appendChild(menu);
   // an element, or the point where the mouse was (a right click)
@@ -1761,13 +1831,44 @@ function showMenu(items, anchor) {
   menu.style.top = (r.bottom + h + 8 > innerHeight ? Math.max(8, r.top - h - 4) : r.bottom + 4) + "px";
 }
 
+// a menu's row: an icon (or a presence badge), the text, a shortcut, and a
+// chevron when it opens a submenu beside it (it.sub: () => items), as Teams'
+function menuItem(it, menu) {
+  const b = el("button", "mi" + (it.danger ? " danger" : ""));
+  if (it.icon) b.appendChild(typeof it.icon === "string" ? icon(it.icon) : it.icon);
+  b.appendChild(el("span", "lbl", it.label));
+  if (it.hint) b.appendChild(el("span", "hint", it.hint));
+  if (it.sub) b.appendChild(Object.assign(icon("caret-right"), { classList: "ico chev" }));
+  const open = () => {
+    $("submenu")?.remove();
+    for (const o of menu.querySelectorAll(".mi.open")) o.classList.remove("open");
+    if (!it.sub) return;
+    b.classList.add("open");
+    const sub = el("div", "menu sub");
+    sub.id = "submenu";
+    for (const s of it.sub()) sub.appendChild(s === "-" ? el("div", "sep") : menuItem(s, sub));
+    document.body.appendChild(sub);
+    const r = b.getBoundingClientRect(), w = sub.offsetWidth, h = sub.offsetHeight;
+    sub.style.left = (r.right + w + 4 > innerWidth ? r.left - w - 4 : r.right + 4) + "px";
+    sub.style.top = Math.max(8, Math.min(r.top - 4, innerHeight - h - 8)) + "px";
+  };
+  if (menu.id === "menu") b.addEventListener("mouseenter", open);
+  b.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (it.sub) return open();
+    closeMenu();
+    it.act();
+  });
+  return b;
+}
+
 function closeMenu() {
-  const m = $("menu");
-  if (m) m.remove();
+  $("menu")?.remove();
+  $("submenu")?.remove();
 }
 
 document.addEventListener("mousedown", (e) => {
-  if (!e.target.closest("#menu")) closeMenu();
+  if (!e.target.closest("#menu, #submenu, #me")) closeMenu();
 });
 
 function modal(title, build) {

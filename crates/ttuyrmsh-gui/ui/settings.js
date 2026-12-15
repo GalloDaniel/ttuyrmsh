@@ -19,7 +19,7 @@ function applyLook() {
 }
 
 function sendNotifyPrefs() {
-  const dnd = !!myPresence && /^(DoNotDisturb|Presenting|Focusing)$/.test(myPresence.availability);
+  const dnd = (!!myPresence && /^(DoNotDisturb|Presenting|Focusing)$/.test(myPresence.availability)) || pausedUntil() > 0;
   invoke("notify_prefs", {
     chats: PREF.get("notify", "all"),
     meetings: PREF.get("notifyMeetings", "1") === "1",
@@ -236,4 +236,3 @@ const SECTION_BODY = {
   },
 };
 
-$("settings").addEventListener("click", () => openSettings());

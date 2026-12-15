@@ -182,6 +182,15 @@ SCENES = {
     "notify": """
 (async () => { closeMention(); openSettings("notify"); return true; })()
 """,
+    "me": """
+(async () => { closeMention(); window.__TTUYRMSH_MYNAME__ = "Mia Prado"; $("me").click(); await new Promise((r) => setTimeout(r, 200)); document.querySelector("#menu .mi").dispatchEvent(new MouseEvent("mouseenter")); return true; })()
+""",
+    "listmore": """
+(async () => { closeMention(); $("list-more").click(); return true; })()
+""",
+    "rowmenu": """
+(async () => { closeMention(); chatMenu(chats.find((c) => c.kind === "notes"), document.querySelector(".chat .more") || $("list-more")); await new Promise((r) => setTimeout(r, 100)); [...document.querySelectorAll("#menu .mi")].find((b) => b.querySelector(".chev")).dispatchEvent(new MouseEvent("mouseenter")); return true; })()
+""",
     "top": """
 (async () => { closeMention(); $("msgs").parentElement.scrollTop = 0; return true; })()
 """,
@@ -293,7 +302,7 @@ def main():
     with tempfile.TemporaryDirectory() as profile:
         proc, ws = chrome(profile, a.width, a.height)
         try:
-            ws.call("Page.addScriptToEvaluateOnNewDocument", {"source": f"localStorage.setItem('lang', '{a.lang}'); localStorage.setItem('theme', '{a.theme}');\n" + MOCK.replace("__DATA__", json.dumps({"chats": chats, "messages": messages}))})
+            ws.call("Page.addScriptToEvaluateOnNewDocument", {"source": "window.__errs = []; addEventListener('error', (e) => __errs.push(e.message + ' at ' + e.lineno)); addEventListener('unhandledrejection', (e) => __errs.push(String(e.reason)));\n" + f"localStorage.setItem('lang', '{a.lang}'); localStorage.setItem('theme', '{a.theme}');\n" + MOCK.replace("__DATA__", json.dumps({"chats": chats, "messages": messages}))})
             ws.call("Page.navigate", {"url": f"http://127.0.0.1:{server.server_port}/index.html"})
             time.sleep(1)
             ws.js(SCENE)
@@ -301,6 +310,9 @@ def main():
             if a.scene:
                 ws.js(SCENES[a.scene])
                 time.sleep(0.3)
+            errs = ws.js("window.__errs")
+            if errs:
+                print("page errors:", *errs, sep="\n  ", file=sys.stderr)
             shot = ws.call("Page.captureScreenshot", {"format": "png"})
             open(a.out, "wb").write(base64.b64decode(shot["result"]["data"]))
             print(a.out)
