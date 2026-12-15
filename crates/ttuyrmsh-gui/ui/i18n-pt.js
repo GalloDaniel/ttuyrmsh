@@ -306,6 +306,7 @@ DICT.pt = {
   "Send (Enter)": "Enviar (Enter)",
   "Send invitation": "Enviar convite",
   "Sending…": "Enviando…",
+  "Sent": "Enviada",
   "Set status message": "Definir mensagem de status",
   "Set status message…": "Definir mensagem de status…",
   "Settings": "Configurações",

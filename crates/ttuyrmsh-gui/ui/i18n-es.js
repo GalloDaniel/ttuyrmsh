@@ -306,6 +306,7 @@ DICT.es = {
   "Send (Enter)": "Enviar (Enter)",
   "Send invitation": "Enviar invitación",
   "Sending…": "Enviando…",
+  "Sent": "Enviado",
   "Set status message": "Establecer mensaje de estado",
   "Set status message…": "Establecer mensaje de estado…",
   "Settings": "Configuración",

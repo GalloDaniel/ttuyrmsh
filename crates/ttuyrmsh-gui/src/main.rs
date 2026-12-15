@@ -91,6 +91,24 @@ pub(crate) struct MessageRow {
     event: Option<String>,
     /// its link (a recording)
     event_url: Option<String>,
+    /// the icon Teams puts by it
+    event_icon: Option<&'static str>,
+}
+
+/// The icon Teams shows by an event line.
+fn event_icon(a: &ttuyrmsh_core::activity::Activity) -> &'static str {
+    use ttuyrmsh_core::activity::Activity::*;
+    match a {
+        Added { .. } | Joined { .. } => "user-plus",
+        Removed { .. } | Left { .. } => "users-three",
+        Topic { .. } => "pencil-simple",
+        Picture { .. } => "paint-brush",
+        Pinned { .. } => "push-pin",
+        App { .. } => "plus",
+        MeetingSettings { .. } => "gear-six",
+        CallMissed { .. } => "phone-x",
+        CallStarted { .. } | CallEnded { .. } | Recording { .. } | Transcript => "video-camera",
+    }
 }
 
 #[derive(Serialize, Clone)]
@@ -261,6 +279,7 @@ pub(crate) fn row(app: &App, m: &Message) -> Option<MessageRow> {
         files: if deleted { Vec::new() } else { m.files().into_iter().map(|f| FileRow { name: f.name, kind: f.kind, url: f.url }).collect() },
         event,
         event_url,
+        event_icon: activity.as_ref().map(event_icon),
     })
 }
 

@@ -26,6 +26,7 @@
   --toast-bg: #333333;
   --toast-fg: #ffffff;
   --mine: #e8ebfa;
+  --quote-line: #f0f0f0;
   --chip-line: #d1d1d1;
   --fg-icon: #424242;
   --bubble: #f5f5f5;
@@ -65,6 +66,7 @@
   --toast-bg: #e0e0e0;
   --toast-fg: #1f1f1f;
   --mine: #2f2f4a;
+  --quote-line: #3d3d3d;
   --chip-line: #666666;
   --fg-icon: #d6d6d6;
   --bubble: #292929;
@@ -186,11 +188,12 @@ body.previews .chat .prev { display: block; }
 
 .messages { flex: 1; overflow-y: auto; padding: 16px 0 8px; overflow-anchor: none; }
 #msgs > .item { display: block; }
-#msgs { max-width: 1100px; margin: 0 auto; padding: 0 24px; }
+#msgs { max-width: 1180px; margin: 0 auto; padding: 0 80px 0 40px; }
+#msgs .msg.mine .col { max-width: min(80%, 760px); }
 .day { margin: 20px 0 8px; text-align: center; font-size: 12px; color: var(--fg2); }
 .msg { display: flex; gap: 8px; margin-top: 2px; }
-.msg.first { margin-top: 14px; }
-.msg .avatar { visibility: hidden; margin-top: 2px; }
+.msg.first { margin-top: 12px; }
+.msg .avatar { visibility: hidden; margin-top: 20px; width: 32px; height: 32px; }
 .msg.first .avatar { visibility: visible; }
 .msg.mine { justify-content: flex-end; }
 .msg.mine .avatar { display: none; }
@@ -198,17 +201,25 @@ body.previews .chat .prev { display: block; }
   max-width: 100%; padding: 6px 15px 8px; border-radius: 0 6px 6px 6px;
   background: var(--bubble); overflow-wrap: anywhere;
 }
-.msg.mine .bubble { background: var(--mine); border-radius: 6px 0 6px 6px; }
-.msg:not(.first) .bubble { border-radius: 6px; }
+/* Teams' corners: square where a run's bubbles meet and on the side of
+   the avatar (left for others, right for mine) */
+.msg .bubble { border-radius: 0 6px 6px 0; }
+.msg.first .bubble { border-radius: 6px 6px 6px 0; }
+.msg.last .bubble { border-radius: 0 6px 6px 6px; }
+.msg.first.last .bubble { border-radius: 6px; }
+.msg.mine .bubble { background: var(--mine); border-radius: 6px 0 0 6px; }
+.msg.mine.first .bubble { border-radius: 6px 6px 0 6px; }
+.msg.mine.last .bubble { border-radius: 6px 0 6px 6px; }
+.msg.mine.first.last .bubble { border-radius: 6px; }
 .meta { display: flex; gap: 8px; align-items: baseline; font-size: 12px; color: var(--fg2); margin-bottom: 2px; }
 .meta .who { font-weight: 400; color: var(--fg2); }
 .msg:not(.first) .meta .who { display: none; }
 .msg .col { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; max-width: min(80%, 760px); }
 .msg.mine .col { align-items: flex-end; }
-.msg .col > .meta { margin: 0 2px 3px; }
-.msg .col > .reacts { margin: -6px 0 0 10px; position: relative; z-index: 1; }
-.msg.mine .col > .reacts { margin: -6px 10px 0 0; }
-.meta .ed { color: var(--fg3); }
+.msg .col > .meta { margin: 0 0 2px; line-height: 16px; }
+.msg .col > .reacts { margin: -5px 0 0 16px; position: relative; z-index: 1; }
+.msg.mine .col > .reacts { margin: -5px 16px 0 0; }
+.meta .ed { color: var(--fg2); }
 .body { line-height: 1.43; }
 .body p { margin: 0; }
 .body p + p { margin-top: 6px; }
@@ -217,6 +228,14 @@ body.previews .chat .prev { display: block; }
   margin: 6px 0 8px; padding: 6px 12px 8px; border: 1px solid var(--line); border-left: 3px solid var(--fg3);
   background: var(--quote-bg); border-radius: 4px; color: var(--fg);
 }
+/* a reply's quote, measured on Teams: a white-ish card with a faint
+   shadow, a grey bar inside it, the name and time 12 px grey */
+.body blockquote.quote {
+  display: table; margin: 4px 0 6px; padding: 3px 7px 5px 16px; position: relative;
+  border: 1px solid var(--quote-line); border-radius: 4px; background: var(--quote-bg);
+  box-shadow: 0 0 2px rgba(0,0,0,calc(.12 * var(--shadow))), 0 1px 2px rgba(0,0,0,calc(.14 * var(--shadow)));
+}
+.body blockquote.quote::before { content: ""; position: absolute; left: 4px; top: 4px; bottom: 4px; width: 3px; border-radius: 2px; background: var(--chip-line); }
 /* a reply's quote: the name and time small and grey, as Teams' */
 .body blockquote.quote > b:first-child, .body blockquote.quote > strong:first-child { display: inline-block; margin-bottom: 2px; font-size: 12px; font-weight: 400; color: var(--fg2); }
 .body pre, .body code { font-family: monospace; font-size: 13px; }
@@ -233,14 +252,16 @@ body.previews .chat .prev { display: block; }
 .msg.failed .bubble { box-shadow: inset 0 0 0 1px var(--red); }
 .meta .fail { color: var(--red); }
 .meta .retry { color: var(--brand); cursor: pointer; text-decoration: underline; }
-.reacts { display: flex; gap: 4px; margin-top: 6px; }
+.reacts { display: flex; gap: 2px; margin-top: 6px; }
 .react {
-  font-size: 12px; padding: 1px 8px; border-radius: 12px; background: var(--card);
-  border: 1px solid var(--line);
+  display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 6px; border-radius: 999px;
+  background: var(--card); border: 1px solid var(--line); font-size: 12px; line-height: 16px; color: var(--fg2);
 }
+.react.add { width: 34px; justify-content: center; }
+.react.add .ico { width: 16px; height: 16px; }
 .msg.mine .react { background: var(--card); }
 
-.typing { height: 18px; padding: 0 24px; max-width: 1100px; width: 100%; margin: 0 auto; font-size: 12px; color: var(--fg2); }
+.typing { height: 18px; padding: 0 80px 0 40px; max-width: 1180px; width: 100%; margin: 0 auto; font-size: 12px; color: var(--fg2); }
 .composer { padding: 2px 24px 20px; }
 .composer .box {
   max-width: 1052px; margin: 0 auto; display: flex; flex-direction: column; gap: 4px;
@@ -256,7 +277,9 @@ body.previews .chat .prev { display: block; }
 .composer .send { color: var(--brand); }
 
 /* ---- message extras ---- */
-.event { margin: 12px 0; padding-left: 40px; font-size: 12px; color: var(--fg2); }
+.event { display: flex; align-items: center; min-height: 20px; margin: 8px 0; font-size: 12px; color: var(--fg2); }
+.event .ico { width: 20px; height: 20px; margin: 0 20px 0 6px; flex: none; }
+.event .at { margin-right: 12px; }
 .event a { color: var(--brand); }
 .bubble { position: relative; }
 .body img.pic {
@@ -412,10 +435,10 @@ button.react { cursor: pointer; }
 .newline::before, .newline::after { content: ""; flex: 1; height: 1px; background: var(--red); }
 .seen span { display: none; }
 .seen {
-  max-width: 1100px; margin: -18px auto 0; padding: 0 24px; display: flex; justify-content: flex-end; align-items: center;
-  gap: 4px; font-size: 11px; color: var(--fg3);
+  max-width: 1180px; margin: -16px auto 0; padding: 0 80px 0 40px; display: flex; justify-content: flex-end; align-items: center;
+  height: 16px; font-size: 11px; color: var(--fg3);
 }
-.seen .ico { width: 14px; height: 14px; color: var(--brand); position: relative; right: -18px; }
+.seen .ico { width: 16px; height: 16px; color: var(--brand); position: relative; right: -20px; }
 blockquote.quote[data-mid] { cursor: pointer; }
 blockquote.quote[data-mid]:hover { border-left-color: var(--brand); }
 @keyframes flash { from { background: var(--brand-bg); } to { background: transparent; } }
@@ -479,7 +502,7 @@ blockquote.quote[data-mid]:hover { border-left-color: var(--brand); }
 .call-ico.over { background: var(--red-bg); }
 .call-ico .ico { width: 16px; height: 16px; }
 .week { font-size: 13px; font-weight: 600; color: var(--fg2); margin-left: 6px; }
-.scheduled { max-width: 1100px; margin: 0 auto; padding: 0 24px; }
+.scheduled { max-width: 1180px; margin: 0 auto; padding: 0 80px 0 40px; }
 .sched .bubble { border: 1px dashed var(--brand); background: var(--card); }
 .sched .meta .ico { width: 13px; height: 13px; color: var(--brand); }
 .modal .editor.field { min-height: 60px; margin-bottom: 8px; display: block; }
@@ -517,7 +540,7 @@ blockquote.quote[data-mid]:hover { border-left-color: var(--brand); }
 .modal .field { width: 100%; box-sizing: border-box; margin-bottom: 8px; }
 
 /* ---- Claude ---- */
-.privates { max-width: 1100px; margin: 12px auto 0; padding: 0 24px; display: flex; flex-direction: column; gap: 6px; }
+.privates { max-width: 1180px; margin: 12px auto 0; padding: 0 80px 0 80px; display: flex; flex-direction: column; gap: 6px; }
 .priv-head { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--fg3); }
 .priv-head .ico { width: 13px; height: 13px; color: var(--ai); }
 .priv { border-left: 3px solid var(--ai); background: var(--ai-bg); border-radius: 6px; padding: 8px 12px; }

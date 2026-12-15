@@ -403,11 +403,12 @@ function drawSeen() {
   const me = window.__TTUYRMSH_ME__;
   const others = info.horizons.filter(([mri]) => mri !== me);
   const read = others.filter(([, ms]) => ms >= last.id).length;
-  if (!read) return;
-  const label = read === others.length ? t("Seen") : t("Seen by {0} of {1}", { 0: read, 1: others.length });
+  // Teams' marks by your last message: a tick while nobody read it
+  const label = !read ? t("Sent") : read === others.length ? t("Seen") : t("Seen by {0} of {1}", { 0: read, 1: others.length });
   const seen = el("div", "seen");
   seen.id = "seen";
-  seen.append(icon("eye"), el("span", null, label));
+  seen.title = label;
+  seen.append(icon(read ? "eye" : "check-circle"), el("span", null, label));
   $("msgs").after(seen);
 }
 
@@ -1514,15 +1515,26 @@ async function reloadNewest() {
 }
 
 // one message, with the day line above it when the day changes
+// does message i start a run (a new day, sender, or 5 minutes later)?
+function startsRun(i) {
+  const m = msgs[i], prev = i > 0 ? msgs[i - 1] : null;
+  return !prev || !sameDay(new Date(prev.ms), new Date(m.ms)) || !!prev.event || !!m.event || prev.sender !== m.sender || prev.mine !== m.mine || m.ms - prev.ms > 5 * 60e3;
+}
+
 function item(i) {
   const m = msgs[i], prev = i > 0 ? msgs[i - 1] : null;
   const d = new Date(m.ms);
   const newDay = !prev || !sameDay(new Date(prev.ms), d);
-  const first = newDay || !!prev.event || prev.sender !== m.sender || prev.mine !== m.mine || m.ms - prev.ms > 5 * 60e3;
+  const first = startsRun(i) || m.id === newLineId;
+  // the run's last bubble gets Teams' round lower corner
+  const last = i + 1 >= msgs.length || startsRun(i + 1) || msgs[i + 1].id === newLineId;
+  if (!first) $("msgs").children[i - 1]?.querySelector(".msg")?.classList.remove("last");
   const wrap = el("div", "item");
   if (newDay) wrap.appendChild(el("div", "day", dayLabel(d)));
   if (m.id === newLineId) wrap.appendChild(el("div", "newline", t("New messages")));
-  wrap.appendChild(m.event ? drawEvent(m) : drawMessage(m, first));
+  const row = m.event ? drawEvent(m) : drawMessage(m, first);
+  if (last) row.classList.add("last");
+  wrap.appendChild(row);
   return wrap;
 }
 
@@ -1607,11 +1619,12 @@ const QUICK = [["like", "👍"], ["heart", "❤️"], ["laugh", "😆"], ["surpr
 const clock = (ms) => new Date(ms).toLocaleTimeString(LOCALE, { hour: HOUR, minute: "2-digit" });
 
 // a thread or call event: a quiet line
+// as Teams': its icon where the avatar goes, the time, then the line
 function drawEvent(m) {
   const line = el("div", "event");
-  const text = el(m.event_url ? "a" : "span", null, `${m.event} · ${clock(m.ms)}`);
+  const text = el(m.event_url ? "a" : "span", "what", m.event);
   if (m.event_url) text.href = m.event_url;
-  line.appendChild(text);
+  line.append(icon(m.event_icon || "info"), el("span", "at", clock(m.ms)), text);
   return line;
 }
 
@@ -1669,6 +1682,14 @@ function drawMessage(m, first) {
       chip.title = (x.who && x.who.length ? x.who.join(", ") + "\n" : "") + (x.mine ? t("Click to remove yours") : t("Click to react"));
       chip.addEventListener("click", () => toggleReaction(m, x.key));
       r.appendChild(chip);
+    }
+    // and a pill to add one, as Teams'
+    if (LIVE && !m.pending && !m.failed) {
+      const add = el("button", "react add");
+      add.title = t("More reactions");
+      add.appendChild(icon("smiley"));
+      add.addEventListener("click", (e) => emojiPicker(e.currentTarget, (key) => toggleReaction(m, key)));
+      r.appendChild(add);
     }
     reacts = r;
   }
