@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ttuyrmsh</title>
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<header class="topbar">
+  <div class="search">
+    <svg class="ico"><use href="icons.svg#magnifying-glass"/></svg>
+    <input id="search" type="search" placeholder="Search" autocomplete="off" spellcheck="false">
+  </div>
+</header>
+
+<nav class="rail" aria-label="Apps">
+  <button class="app" title="Activity"><svg class="ico"><use href="icons.svg#bell"/></svg><span>Activity</span></button>
+  <button class="app on" title="Chat"><svg class="ico"><use href="icons.svg#chat-circle-text-fill"/></svg><span>Chat</span></button>
+  <button class="app" title="Calendar"><svg class="ico"><use href="icons.svg#calendar-blank"/></svg><span>Calendar</span></button>
+  <button class="app" title="Calls"><svg class="ico"><use href="icons.svg#phone"/></svg><span>Calls</span></button>
+</nav>
+
+<section class="list" aria-label="Chats">
+  <div class="list-head">
+    <h1>Chat</h1>
+    <button class="icon-btn" title="Filter"><svg class="ico"><use href="icons.svg#funnel-simple"/></svg></button>
+    <button class="icon-btn" title="New chat"><svg class="ico"><use href="icons.svg#note-pencil"/></svg></button>
+  </div>
+  <div class="list-section">Recent</div>
+  <ul id="chats" role="listbox"></ul>
+</section>
+
+<main class="conv" id="conv" hidden>
+  <div class="conv-head">
+    <div class="avatar" id="conv-avatar"></div>
+    <h2 id="conv-title"></h2>
+    <nav class="tabs"><a class="tab on">Chat</a><a class="tab">Shared</a></nav>
+    <div class="spacer"></div>
+    <button class="icon-btn" title="Video call"><svg class="ico"><use href="icons.svg#video-camera"/></svg></button>
+    <button class="icon-btn" title="Audio call"><svg class="ico"><use href="icons.svg#phone"/></svg></button>
+    <button class="icon-btn" title="People"><svg class="ico"><use href="icons.svg#users-three"/></svg></button>
+    <button class="icon-btn" title="More"><svg class="ico"><use href="icons.svg#dots-three"/></svg></button>
+  </div>
+  <div class="messages" id="messages"><div id="msgs"></div></div>
+  <div class="composer">
+    <div class="box">
+      <input id="compose" placeholder="Type a message (read-only spike)" disabled>
+      <div class="tools">
+        <button class="icon-btn" title="Format" disabled><svg class="ico"><use href="icons.svg#text-aa"/></svg></button>
+        <button class="icon-btn" title="Emoji" disabled><svg class="ico"><use href="icons.svg#smiley"/></svg></button>
+        <button class="icon-btn" title="Attach" disabled><svg class="ico"><use href="icons.svg#paperclip"/></svg></button>
+        <button class="icon-btn" title="More" disabled><svg class="ico"><use href="icons.svg#plus"/></svg></button>
+        <button class="icon-btn send" title="Send" disabled><svg class="ico"><use href="icons.svg#paper-plane-right"/></svg></button>
+      </div>
+    </div>
+  </div>
+</main>
+<main class="empty" id="empty"><p>Pick a chat</p></main>
+</body>
+</html>

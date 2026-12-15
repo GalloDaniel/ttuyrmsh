@@ -1,6 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["crates/ttuyrmsh-core", "crates/ttuyrmsh"]
+members = ["crates/ttuyrmsh-core", "crates/ttuyrmsh", "crates/ttuyrmsh-gui"]
+# the GUI spike needs WebKitGTK's headers: built only when asked for
+# (`cargo build -p ttuyrmsh-gui`)
+default-members = ["crates/ttuyrmsh-core", "crates/ttuyrmsh"]
 # its own project: the inline image previews experiment
 exclude = ["bench/image_preview"]
 

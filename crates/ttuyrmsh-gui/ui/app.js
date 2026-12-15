@@ -1,0 +1,287 @@
+// ttuyrmsh-gui spike: the page draws, Rust keeps the data. Messages come in
+// pages from the disk cache; message HTML arrives already sanitized.
+"use strict";
+
+const invoke = window.__TAURI__.core.invoke;
+const $ = (id) => document.getElementById(id);
+const PAGE = 40;
+
+let chats = [];
+let current = null;   // chat row
+let msgs = [];        // rows of the open chat, oldest first
+let loading = false;
+let reported = new Set();
+
+// ---- helpers ---------------------------------------------------------------
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+}
+
+function icon(name) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("class", "ico");
+  const use = document.createElementNS(ns, "use");
+  use.setAttribute("href", "icons.svg#" + name);
+  svg.appendChild(use);
+  return svg;
+}
+
+const COLORS = [
+  ["#fde7e9", "#a4262c"], ["#e8ebfa", "#4f52b2"], ["#dff6dd", "#0b6a0b"], ["#fff4ce", "#8a5e00"],
+  ["#e0f2f7", "#036c70"], ["#f4e7f6", "#7c3b8a"], ["#fbe9df", "#a43d0d"], ["#e6f2fb", "#0f548c"],
+];
+
+function hash(s) {
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
+  return Math.abs(h);
+}
+
+function initials(name) {
+  const words = name.replace(/\(.*?\)/g, "").trim().split(/\s+/).filter(Boolean);
+  if (!words.length) return "?";
+  const a = words[0][0], b = words.length > 1 ? words[words.length - 1][0] : "";
+  return (a + b).toUpperCase();
+}
+
+function avatar(name, kind) {
+  const a = el("div", "avatar");
+  const [bg, fg] = COLORS[hash(name) % COLORS.length];
+  a.style.background = bg;
+  a.style.color = fg;
+  if (kind === "group") a.appendChild(icon("users-three"));
+  else if (kind === "meeting") a.appendChild(icon("calendar-blank"));
+  else if (kind === "notes") a.appendChild(icon("note-pencil"));
+  else a.textContent = initials(name);
+  return a;
+}
+
+const sameDay = (a, b) => a.toDateString() === b.toDateString();
+
+function listTime(ms) {
+  if (!ms) return "";
+  const d = new Date(ms), now = new Date();
+  if (sameDay(d, now)) return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  if (now - d < 6 * 864e5) return d.toLocaleDateString([], { weekday: "short" });
+  return d.toLocaleDateString([], { day: "2-digit", month: "2-digit" });
+}
+
+function dayLabel(d) {
+  const now = new Date();
+  if (sameDay(d, now)) return "Today";
+  if (sameDay(d, new Date(now - 864e5))) return "Yesterday";
+  return d.toLocaleDateString([], { weekday: "long", day: "numeric", month: "long", year: d.getFullYear() === now.getFullYear() ? undefined : "numeric" });
+}
+
+function report(what) {
+  if (reported.has(what)) return;
+  reported.add(what);
+  // after the frame that shows it is painted
+  requestAnimationFrame(() => setTimeout(() => invoke("ready", { what, at: Date.now() }), 0));
+}
+
+// ---- chat list ---------------------------------------------------------------
+
+function drawChats() {
+  const q = $("search").value.trim().toLowerCase();
+  const ul = $("chats");
+  const frag = document.createDocumentFragment();
+  for (const c of chats) {
+    if (q && !c.title.toLowerCase().includes(q)) continue;
+    const li = el("li", "chat" + (c.unread ? " unread" : "") + (current && current.id === c.id ? " on" : ""));
+    li.setAttribute("role", "option");
+    li.dataset.id = c.id;
+    li.append(avatar(c.title, c.kind), el("span", "name", c.title), el("span", "when", listTime(c.ms)), el("span", "prev", c.preview));
+    frag.appendChild(li);
+  }
+  ul.replaceChildren(frag);
+}
+
+$("chats").addEventListener("click", (e) => {
+  const li = e.target.closest(".chat");
+  if (li) openChat(li.dataset.id);
+});
+$("search").addEventListener("input", drawChats);
+
+// ---- conversation ----------------------------------------------------------
+// A window of at most WINDOW messages is in the page; what scrolls far away
+// is let go and read back from the disk cache when scrolled to again.
+
+const WINDOW = 300;
+let atOldest = false;   // msgs[0] is the chat's first stored message
+let atNewest = true;    // msgs ends at its newest
+let loadedTotal = 0;    // messages read so far (benchmark)
+
+async function openChat(id) {
+  const c = chats.find((x) => x.id === id);
+  if (!c) return;
+  current = c;
+  msgs = [];
+  atOldest = false;
+  atNewest = true;
+  for (const li of $("chats").children) li.classList.toggle("on", li.dataset.id === id);
+  $("empty").hidden = true;
+  $("conv").hidden = false;
+  $("conv-title").textContent = c.title;
+  $("conv-avatar").replaceWith(Object.assign(avatar(c.title, c.kind), { id: "conv-avatar" }));
+  $("msgs").replaceChildren();
+  const page = await invoke("messages", { conv: id, before: null, after: null, limit: PAGE });
+  if (current !== c) return;
+  atOldest = page.length < PAGE;
+  loadedTotal = page.length;
+  msgs = page;
+  const frag = document.createDocumentFragment();
+  msgs.forEach((m, i) => frag.appendChild(item(i)));
+  $("msgs").replaceChildren(frag);
+  const box = $("messages");
+  box.scrollTop = box.scrollHeight;
+  report("chat open");
+}
+
+// one message, with the day line above it when the day changes
+function item(i) {
+  const m = msgs[i], prev = i > 0 ? msgs[i - 1] : null;
+  const d = new Date(m.ms);
+  const newDay = !prev || !sameDay(new Date(prev.ms), d);
+  const first = newDay || prev.sender !== m.sender || prev.mine !== m.mine || m.ms - prev.ms > 5 * 60e3;
+  const wrap = el("div", "item");
+  if (newDay) wrap.appendChild(el("div", "day", dayLabel(d)));
+  wrap.appendChild(drawMessage(m, first));
+  return wrap;
+}
+
+function redraw(i) {
+  const node = $("msgs").children[i];
+  if (node) node.replaceWith(item(i));
+}
+
+// keeps what the reader looks at in place while nodes come and go
+function anchored(change) {
+  const box = $("messages");
+  const top = box.getBoundingClientRect().top;
+  const anchor = [...$("msgs").children].find((n) => n.getBoundingClientRect().bottom > top);
+  const before = anchor ? anchor.getBoundingClientRect().top : 0;
+  change();
+  if (anchor && anchor.isConnected) box.scrollTop += anchor.getBoundingClientRect().top - before;
+}
+
+async function loadOlder() {
+  if (loading || atOldest || !current || !msgs.length) return;
+  loading = true;
+  const chat = current;
+  try {
+    const page = await invoke("messages", { conv: chat.id, before: msgs[0].id, after: null, limit: PAGE });
+    if (chat !== current) return;
+    if (page.length < PAGE) atOldest = true;
+    if (!page.length) return;
+    loadedTotal += page.length;
+    anchored(() => {
+      msgs = page.concat(msgs);
+      const frag = document.createDocumentFragment();
+      page.forEach((m, i) => frag.appendChild(item(i)));
+      $("msgs").prepend(frag);
+      redraw(page.length); // its predecessor changed
+      const extra = msgs.length - WINDOW;
+      if (extra > 0) {
+        msgs.splice(WINDOW);
+        for (let k = 0; k < extra; k++) $("msgs").lastElementChild.remove();
+        atNewest = false;
+      }
+    });
+  } finally {
+    loading = false;
+  }
+}
+
+async function loadNewer() {
+  if (loading || atNewest || !current || !msgs.length) return;
+  loading = true;
+  const chat = current;
+  try {
+    const page = await invoke("messages", { conv: chat.id, before: null, after: msgs[msgs.length - 1].id, limit: PAGE });
+    if (chat !== current) return;
+    if (page.length < PAGE) atNewest = true;
+    if (!page.length) return;
+    loadedTotal += page.length;
+    anchored(() => {
+      const from = msgs.length;
+      msgs = msgs.concat(page);
+      const frag = document.createDocumentFragment();
+      for (let i = from; i < msgs.length; i++) frag.appendChild(item(i));
+      $("msgs").appendChild(frag);
+      const extra = msgs.length - WINDOW;
+      if (extra > 0) {
+        msgs.splice(0, extra);
+        for (let k = 0; k < extra; k++) $("msgs").firstElementChild.remove();
+        redraw(0); // the first one shows its day and sender again
+        atOldest = false;
+      }
+    });
+  } finally {
+    loading = false;
+  }
+}
+
+function drawMessage(m, first) {
+  const row = el("div", "msg" + (m.mine ? " mine" : "") + (first ? " first" : ""));
+  row.appendChild(avatar(m.sender || "?", "one"));
+  const b = el("div", "bubble");
+  const meta = el("div", "meta");
+  if (!m.mine) meta.appendChild(el("span", "who", m.sender));
+  meta.appendChild(el("span", "at", new Date(m.ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })));
+  if (m.edited) meta.appendChild(el("span", "ed", "Edited"));
+  b.appendChild(meta);
+  const body = el("div", "body");
+  if (m.deleted) body.appendChild(el("span", "deleted", "This message has been deleted."));
+  else body.innerHTML = m.html; // sanitized in Rust (ammonia); CSP forbids inline script
+  b.appendChild(body);
+  if (m.reactions.length) {
+    const r = el("div", "reacts");
+    for (const [emoji, n] of m.reactions) r.appendChild(el("span", "react", n > 1 ? `${emoji} ${n}` : emoji));
+    b.appendChild(r);
+  }
+  row.appendChild(b);
+  return row;
+}
+
+$("messages").addEventListener("scroll", (e) => {
+  const box = e.target;
+  if (box.scrollTop < 600) loadOlder();
+  else if (box.scrollHeight - box.scrollTop - box.clientHeight < 600) loadNewer();
+});
+
+// links in messages open in the system browser, never in this window
+document.addEventListener("click", (e) => {
+  const a = e.target.closest("a[href]");
+  if (!a) return;
+  e.preventDefault();
+  invoke("open_url", { url: a.href }).catch(() => {});
+});
+
+// ---- start -----------------------------------------------------------------
+
+(async () => {
+  invoke("ready", { what: "script start", at: Date.now() });
+  // the first screen's chats come with the page (no IPC round trip while
+  // WebKit is still busy loading it); later refreshes ask for them
+  chats = window.__TTUYRMSH_CHATS__ || (await invoke("chats"));
+  delete window.__TTUYRMSH_CHATS__;
+  drawChats();
+  report("chat list");
+  const want = decodeURIComponent(location.hash.slice(1));
+  if (!want) return;
+  await openChat(want);
+  // benchmark: page up through the history, as a reader would
+  const pages = Number(new URLSearchParams(location.search).get("scroll") || 0);
+  for (let i = 0; i < pages && !atOldest; i++) {
+    $("messages").scrollTop = 0;
+    await loadOlder();
+    await new Promise((r) => setTimeout(r, 500)); // a reader's pace
+  }
+  if (pages) report(`scrolled ${loadedTotal} messages, ${$("msgs").children.length} in the page`);
+})();

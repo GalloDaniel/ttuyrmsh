@@ -54,3 +54,49 @@ messages.
 
 Roughly 25× less memory and 40× less CPU at rest. Notes' history is
 short: the scroll numbers say little about long chats.
+
+## The GUI spike
+
+`gui.py` measures `crates/ttuyrmsh-gui`, a Teams-like window in a system
+webview (Tauri; WebKitGTK on Linux), on the same meters. The spike is
+read-only and offline (chats from the disk cache), so it measures what an
+HTML/CSS front-end costs, not the network.
+
+```
+cargo build --release -p ttuyrmsh-gui     # needs libwebkit2gtk-4.1-dev
+python3 -I bench/gui.py [--runs 5] [--idle 30] [--chat 48:notes] [--scroll 15]
+```
+
+2026-12-15, same machine (under load: start-up varies 0.45–1.0 s with it),
+release build, Wayland:
+
+|                                    | TUI      | GUI spike                  | Teams web    |
+|------------------------------------|----------|----------------------------|--------------|
+| start-up to a usable chat list     | 0.09 s   | 0.9 s (median 1.1)         | 3.5 s        |
+| memory at rest (PSS)               | 43 MB    | 213 MB                     | 1027 MB      |
+| idle CPU, after the first 10 s     | 0.2%     | 0.03%                      | 8.5%         |
+| 1,239 messages of a long chat read | –        | 238 MB, 300 in the page    | –            |
+| CPU paging up, one page per 0.5 s  | 0.7%     | 14–18%                     | 14.9%        |
+| binary                             | 10 MB    | 9.5 MB                     | –            |
+
+Where the 213 MB go: WebKit's web process ~115 MB (its own code ~55 MB,
+Mesa's LLVM 21 MB, heap and JS ~35 MB), the app's process ~75 MB (GTK,
+WebKit's UI side, Mesa's LLVM again), the network process 16 MB. WebKit
+loads Mesa (EGL) even with GPU compositing off; no setting found keeps it
+out.
+
+What moved the numbers:
+
+- GPU compositing off: -40 MB, no visible cost for a list of text.
+- JSC's JIT off: -8 MB at rest, -16 MB in long chats; paging costs ~4
+  points more CPU.
+- The first chat list comes with the page (an initialization script)
+  instead of over IPC: the first IPC call waits 200–330 ms while WebKit is
+  still loading the page.
+- Font names the system lacks ("Segoe UI Variable", "-apple-system", ...)
+  cost ~0.3 s of fontconfig fallback at the first layout: the stack is now
+  `"Segoe UI", system-ui, sans-serif`.
+- A window of at most 300 messages in the page, the rest let go and read
+  back from the cache: without it a long chat grew ~78 KB per message.
+- WebKit stays busy for ~10 s after the first paint (8–10% CPU); the idle
+  measure starts after that.
