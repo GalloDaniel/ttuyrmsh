@@ -107,6 +107,62 @@ pub struct Ask {
 static RUNNING: std::sync::Mutex<Vec<(String, u32)>> = std::sync::Mutex::new(Vec::new());
 static STOPPED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
+/// What an ask under a tag has done so far: the tools Claude used, in
+/// order, while it works (see `progress`).
+static STEPS: std::sync::Mutex<Vec<(String, Vec<Step>)>> = std::sync::Mutex::new(Vec::new());
+
+/// One thing Claude did while answering: a tool, and what it was about
+/// (a file's name, a search, a command), short.
+#[derive(Debug, Clone, serde::Serialize, PartialEq)]
+pub struct Step {
+    pub tool: String,
+    pub detail: String,
+}
+
+/// The steps of the ask running under `tag`, so far.
+pub fn progress(tag: &str) -> Vec<Step> {
+    STEPS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(t, _)| t == tag).map(|(_, s)| s.clone()).unwrap_or_default()
+}
+
+/// A step out of a line of `--output-format stream-json`, when it is a
+/// tool Claude calls.
+fn steps_of(line: &[u8]) -> Vec<Step> {
+    let Ok(v) = serde_json::from_slice::<Value>(line) else { return Vec::new() };
+    if v["type"] != "assistant" {
+        return Vec::new();
+    }
+    let short = |s: &str, n: usize| {
+        let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+        if s.chars().count() > n { format!("{}…", s.chars().take(n).collect::<String>()) } else { s }
+    };
+    let file = |p: &str| p.rsplit('/').next().unwrap_or(p).to_string();
+    let mut out = Vec::new();
+    for c in v["message"]["content"].as_array().into_iter().flatten() {
+        if c["type"] != "tool_use" {
+            continue;
+        }
+        let tool = c["name"].as_str().unwrap_or("?").to_string();
+        let i = &c["input"];
+        let s = |k: &str| i[k].as_str().unwrap_or("");
+        let detail = match tool.as_str() {
+            "Read" | "Edit" | "Write" | "NotebookEdit" => file(s("file_path")),
+            "Grep" | "Glob" => short(s("pattern"), 60),
+            "Bash" => short(if s("description").is_empty() { s("command") } else { s("description") }, 70),
+            "WebFetch" => short(s("url"), 70),
+            "WebSearch" => short(s("query"), 60),
+            "Agent" | "Task" => short(s("description"), 60),
+            "TodoWrite" => String::new(),
+            _ => {
+                // an MCP tool: its first text argument says what it is about
+                let first = i.as_object().and_then(|o| o.values().find_map(Value::as_str)).unwrap_or("");
+                short(first, 60)
+            }
+        };
+        out.push(Step { tool, detail });
+    }
+    out
+}
+
 /// An ask `stop` ended.
 #[derive(Debug)]
 pub struct Stopped;
@@ -136,7 +192,12 @@ pub fn stop(tag: &str) -> bool {
 }
 
 fn args(a: &Ask) -> Vec<String> {
-    let mut v: Vec<String> = vec!["-p".into(), "--output-format".into(), "json".into()];
+    // a tagged ask streams what it does (see `progress`)
+    let format = if a.tag.is_some() { "stream-json" } else { "json" };
+    let mut v: Vec<String> = vec!["-p".into(), "--output-format".into(), format.into()];
+    if a.tag.is_some() {
+        v.push("--verbose".into());
+    }
     match &a.session {
         Some((id, true)) => v.extend(["--resume".into(), id.clone()]),
         Some((id, false)) => v.extend(["--session-id".into(), id.clone()]),
@@ -170,28 +231,67 @@ pub async fn ask(prompt: &str, a: &Ask) -> Result<Answer> {
         let mut child = cmd.spawn().with_context(|| format!("running {} (Claude Code; TTUYRMSH_CLAUDE names another command)", claude()))?;
         if let Some(tag) = &tag {
             RUNNING.lock().unwrap_or_else(|e| e.into_inner()).push((tag.clone(), child.id()));
+            let mut steps = STEPS.lock().unwrap_or_else(|e| e.into_inner());
+            steps.retain(|(t, _)| t != tag);
+            steps.push((tag.clone(), Vec::new()));
         }
         if let Some(mut stdin) = child.stdin.take() {
             let _ = stdin.write_all(prompt.as_bytes());
         }
-        let out = child.wait_with_output();
+        // stdout line by line (the steps as they come), stderr beside it
+        let out = (|| -> std::io::Result<(Vec<u8>, Vec<u8>, bool)> {
+            use std::io::{BufRead, Read};
+            let mut err = child.stderr.take();
+            let errs = std::thread::spawn(move || {
+                let mut b = Vec::new();
+                if let Some(e) = err.as_mut() {
+                    let _ = e.read_to_end(&mut b);
+                }
+                b
+            });
+            let mut stdout = Vec::new();
+            if let Some(o) = child.stdout.take() {
+                let mut r = std::io::BufReader::new(o);
+                let mut line = Vec::new();
+                while r.read_until(b'\n', &mut line)? > 0 {
+                    if let Some(tag) = &tag {
+                        let new = steps_of(&line);
+                        if !new.is_empty() {
+                            let mut steps = STEPS.lock().unwrap_or_else(|e| e.into_inner());
+                            if let Some((_, s)) = steps.iter_mut().find(|(t, _)| t == tag) {
+                                s.extend(new);
+                            }
+                        }
+                    }
+                    stdout.append(&mut line);
+                }
+            }
+            let ok = child.wait()?.success();
+            Ok((stdout, errs.join().unwrap_or_default(), ok))
+        })();
         if let Some(tag) = &tag {
             RUNNING.lock().unwrap_or_else(|e| e.into_inner()).retain(|(t, _)| t != tag);
+            STEPS.lock().unwrap_or_else(|e| e.into_inner()).retain(|(t, _)| t != tag);
             let mut stopped = STOPPED.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(i) = stopped.iter().position(|t| t == tag) {
                 stopped.remove(i);
                 return Err(Stopped.into());
             }
         }
-        let out = out?;
-        parse(&out.stdout, &out.stderr, out.status.success())
+        let (stdout, stderr, ok) = out?;
+        parse(&stdout, &stderr, ok)
     })
     .await?
 }
 
 fn parse(stdout: &[u8], stderr: &[u8], ok: bool) -> Result<Answer> {
-    // the shell may say something first: the answer is the last line
-    let line = stdout.split(|&b| b == b'\n').rev().find(|l| l.trim_ascii_start().starts_with(b"{")).unwrap_or(stdout);
+    // the shell may say something first: the answer is the last line (in
+    // a stream, the result's)
+    let lines = || stdout.split(|&b| b == b'\n').rev().filter(|l| l.trim_ascii_start().starts_with(b"{"));
+    let line = lines()
+        .find(|l| serde_json::from_slice::<Value>(l).is_ok_and(|v| v["type"] == "result"))
+        .or_else(|| lines().next())
+        .unwrap_or(stdout);
     let v: Value = match serde_json::from_slice(line) {
         Ok(v) => v,
         Err(_) if !ok => bail!("Claude Code: {}", String::from_utf8_lossy(stderr).lines().last().unwrap_or("failed")),
@@ -469,7 +569,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let fake = dir.join("claude");
         // it answers with its folder, arguments and how many lines it got
-        std::fs::write(&fake, "#!/bin/sh\nn=$(wc -l)\nprintf '{\"result\":\"in %s: %s (%s)\\\\n<reply>Oi, Ana!</reply>\",\"session_id\":\"s-9\"}' \"$(pwd)\" \"$1 $4 $5\" $n\n").unwrap();
+        std::fs::write(&fake, "#!/bin/sh\nn=$(wc -l)\nprintf '{\"type\":\"result\",\"result\":\"in %s: %s (%s)\\\\n<reply>Oi, Ana!</reply>\",\"session_id\":\"s-9\"}\\n{\"type\":\"rate_limit_event\"}\\n' \"$(pwd)\" \"$1 $5 $6\" $n\n").unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::env::set_var("TTUYRMSH_CLAUDE", &fake);
         let cache = Cache::in_memory().unwrap();
@@ -496,15 +596,17 @@ mod tests {
         // stopped: a Claude that hangs, and what it started, go at once
         let hang = dir.join("hang");
         let mark = dir.join("child.pid");
-        std::fs::write(&hang, format!("#!/bin/sh\nsleep 60 &\necho $! > {}\nwait\n", mark.display())).unwrap();
+        // it says what it does first: the steps show while it works
+        let step = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"/w/src/app.rs"}}]}}"#;
+        std::fs::write(&hang, format!("#!/bin/sh\necho '{step}'\nsleep 60 &\necho $! > {}\nwait\n", mark.display())).unwrap();
         std::fs::set_permissions(&hang, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::env::set_var("TTUYRMSH_CLAUDE", &hang);
         let tag = frame_tag(f.id);
         let stopper = std::thread::spawn(move || {
             for _ in 0..50 {
                 std::thread::sleep(std::time::Duration::from_millis(100));
-                if stop(&tag) {
-                    return true;
+                if progress(&tag) == [Step { tool: "Read".into(), detail: "app.rs".into() }] {
+                    return stop(&tag);
                 }
             }
             false
@@ -518,7 +620,7 @@ mod tests {
         let child = std::fs::read_to_string(&mark).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(300));
         assert!(!Path::new(&format!("/proc/{}", child.trim())).exists(), "the child of a stopped ask still runs");
-        assert!(!stop(&frame_tag(f.id)));
+        assert!(!stop(&frame_tag(f.id)) && progress(&frame_tag(f.id)).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -532,6 +634,9 @@ mod tests {
         assert!(allowed.contains("mcp__ttuyrmsh__read_chat") && !allowed.contains("send_message"));
         assert!(turn[turn.iter().position(|a| a == "--disallowedTools").unwrap() + 1].contains("mcp__ttuyrmsh__send_message"));
 
+        let mcp = steps_of(br#"{"type":"assistant","message":{"content":[{"type":"text","text":"x"},{"type":"tool_use","name":"Bash","input":{"command":"ls -la","description":"List   files"}},{"type":"tool_use","name":"mcp__metabase__run","input":{"limit":3,"query":"select 1"}}]}}"#);
+        assert_eq!(mcp, [Step { tool: "Bash".into(), detail: "List files".into() }, Step { tool: "mcp__metabase__run".into(), detail: "select 1".into() }]);
+        assert!(args(&Ask { tag: Some("frame:1".into()), ..Ask::default() })[..4] == ["-p", "--output-format", "stream-json", "--verbose"]);
         let a = parse(br#"{"type":"result","is_error":false,"result":" done ","session_id":"s1"}"#, b"", true).unwrap();
         assert_eq!((a.text.as_str(), a.session.as_deref()), ("done", Some("s1")));
         assert!(parse(br#"{"is_error":true,"result":"no credit"}"#, b"", true).is_err());

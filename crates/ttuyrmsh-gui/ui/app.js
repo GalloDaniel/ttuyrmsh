@@ -149,6 +149,13 @@ function sectionOf(id) {
 }
 
 function drawChats() {
+  // your own chat, as Teams calls it: "Your Name (You)"
+  for (const c of chats) {
+    if (c.kind !== "notes") continue;
+    const mine = `${window.__TTUYRMSH_MYNAME__ || t("Notes")} (${t("You")})`;
+    if (c.title === "(you) Notes") c.title = mine;
+    if (c.real === "(you) Notes") c.real = mine;
+  }
     const f = fold($("filter").value.trim());
   const ul = $("chats");
   const frag = document.createDocumentFragment();
@@ -234,6 +241,7 @@ function chatMenu(c, anchor) {
   const here = sectionOf(c.id);
   const targets = sections.filter((s) => s.kind !== "recent" && s !== here);
   showMenu([
+    c.claude && { icon: "sparkle", label: t("End conversations with Claude"), act: () => endClaude(c) },
     c.unread
       ? { icon: "eye", label: t("Mark as read"), act: () => chatAct(c, () => { c.unread = false; }, "mark_read", { conv: c.id }) }
       : { icon: "eye-slash", label: t("Mark as unread"), act: () => chatAct(c, () => { c.unread = true; }, "chat_unread", { conv: c.id }) },
@@ -1061,6 +1069,7 @@ let frames = [];               // the open chat's
 const feet = new Map();        // frame id -> its foot (lines and box), kept across redraws
 const handles = new Map();     // frame id -> [top, bottom]
 const frameBusy = new Set();   // frames Claude is answering in
+const frameWork = new Map();   // frame id -> { start, steps }: what Claude did so far
 
 async function loadFrames(c) {
   const got = await invoke("frames", { conv: c.id }).catch(() => []);
@@ -1151,9 +1160,9 @@ function buildFoot(f) {
   const foot = el("div", "frame-foot");
   foot.frame = f;
   const head = el("div", "ff-head");
-  const close = el("button", "icon-btn");
-  close.title = t("Close this conversation");
-  close.appendChild(icon("x"));
+  const close = el("button", "ff-end");
+  close.title = t("End this conversation with Claude: it and its lines go");
+  close.append(icon("x"), el("span", null, t("End")));
   close.addEventListener("click", () => closeFrame(f));
   head.append(icon("sparkle"), el("b", null, "Claude"), el("span", "ff-count"), el("span", "ff-only", t("· only you see this")), close);
   const lines = el("div", "ff-lines");
@@ -1194,9 +1203,8 @@ function fillFoot(foot) {
   if (!mine.length && !frameBusy.has(f.id)) lines.appendChild(el("div", "ff-hint", t("Drag the frame's edges to take in the messages Claude should look at, then ask.")));
   if (frameBusy.has(f.id)) {
     const wait = el("div", "fl by-claude wait");
-    const dots = el("span", "dots");
-    dots.append(el("i"), el("i"), el("i"));
-    wait.append(sparkleAvatar(), dots, el("span", null, t("Claude is reading…")));
+    wait.append(sparkleAvatar(), el("div", "fw"));
+    drawWork(wait, f.id);
     lines.appendChild(wait);
   }
   // while it answers the send button stops it
@@ -1206,6 +1214,40 @@ function fillFoot(foot) {
   send.title = busy ? t("Stop Claude") : t("Ask Claude (Enter)");
   send.replaceChildren(icon(busy ? "stop" : "paper-plane-right"));
   countFoot(foot);
+}
+
+// what Claude does while it answers: how long, and the tools it used
+const STEP_NAMES = () => ({
+  Read: t("Read"), Grep: t("Searched"), Glob: t("Looked for files"), Bash: t("Ran"), Edit: t("Edited"), Write: t("Wrote"),
+  WebFetch: t("Opened"), WebSearch: t("Searched the web"), Agent: t("Agent"), Task: t("Agent"), TodoWrite: t("Planned"), Skill: t("Skill"),
+});
+
+function stepLabel(tool) {
+  const m = /^mcp__(.+?)__(.+)$/.exec(tool);
+  if (m) return `${m[1] === "ttuyrmsh" ? "Teams" : m[1]} · ${m[2].replace(/_/g, " ")}`;
+  return STEP_NAMES()[tool] || tool;
+}
+
+function drawWork(wait, id) {
+  const box = wait.querySelector(".fw");
+  if (!box) return;
+  const w = frameWork.get(id) || { start: Date.now(), steps: [] };
+  const secs = Math.max(0, Math.round((Date.now() - w.start) / 1000));
+  const head = el("div", "fw-head");
+  const dots = el("span", "dots");
+  dots.append(el("i"), el("i"), el("i"));
+  const last = w.steps[w.steps.length - 1];
+  head.append(dots, el("span", null, last ? t("Claude is working…") : t("Claude is reading…")), el("span", "fw-time", secs < 60 ? `${secs}s` : `${Math.floor(secs / 60)}m${String(secs % 60).padStart(2, "0")}s`));
+  const list = el("div", "fw-steps");
+  const shown = w.steps.slice(-6);
+  if (w.steps.length > shown.length) list.appendChild(el("div", "fw-more", t("+{0} earlier steps", { 0: w.steps.length - shown.length })));
+  shown.forEach((st, i) => {
+    const row = el("div", "fw-step" + (i === shown.length - 1 ? " fw-cur" : ""));
+    row.append(el("span", "fw-tool", stepLabel(st.tool)));
+    if (st.detail) row.appendChild(el("span", "fw-detail", st.detail));
+    list.appendChild(row);
+  });
+  box.replaceChildren(head, list);
 }
 
 function sparkleAvatar() {
@@ -1257,6 +1299,30 @@ async function openFrame(m) {
   }
 }
 
+// all of a chat's conversations with Claude, ended: frames, lines, its mark
+function endClaude(c) {
+  confirmDialog(t("End all conversations with Claude in {0}? Their lines go with them.", { 0: c.title }), t("End"), async () => {
+    try {
+      await invoke("claude_end", { conv: c.id });
+    } catch (e) {
+      return toast(String(e));
+    }
+    c.claude = 0;
+    if (current === c) {
+      for (const f of frames) {
+        feet.delete(f.id);
+        handles.delete(f.id);
+        frameBusy.delete(f.id);
+      }
+      frames = [];
+      privates = [];
+      refreshFrames();
+      drawPrivates();
+    }
+    drawChats();
+  });
+}
+
 function closeFrame(f) {
   const go = async () => {
     await invoke("frame_close", { id: f.id }).catch((e) => toast(String(e)));
@@ -1268,7 +1334,7 @@ function closeFrame(f) {
     if (current) markClaude(current);
   };
   if (!privates.some((p) => p.frame === f.id)) return go();
-  confirmDialog(t("Close this conversation with Claude? Its lines go with it."), t("Close it"), go);
+  confirmDialog(t("End this conversation with Claude? Its lines go with it."), t("End"), go);
 }
 
 async function frameAsk(f, foot) {
@@ -1289,9 +1355,19 @@ async function frameAsk(f, foot) {
   if (said.kind === "dirall") return toast(t("✦ Talkbacks without a folder of their own run in {0}", { 0: said.note }));
   if (said.kind === "new") return toast(t("✦ The next question starts a new conversation with Claude"));
   frameBusy.add(f.id);
+  frameWork.set(f.id, { start: Date.now(), steps: [] });
   privates.push(said.row);
   fillFoot(foot);
   markClaude(c);
+  // what it does, every moment, until it answers
+  const watch = setInterval(async () => {
+    const steps = await invoke("frame_progress", { id: f.id }).catch(() => null);
+    const w = frameWork.get(f.id);
+    if (!w || !frameBusy.has(f.id)) return;
+    if (steps) w.steps = steps;
+    const wait = feet.get(f.id)?.querySelector(".fl.wait");
+    if (wait) drawWork(wait, f.id);
+  }, 700);
   try {
     const rows = await invoke("frame_answer", { id: f.id, text });
     if (current === c) privates = rows;
@@ -1303,12 +1379,22 @@ async function frameAsk(f, foot) {
   } catch (e) {
     toast(String(e) === "stopped" ? t("✦ Claude stopped") : `✦ ${e}`);
   }
+  clearInterval(watch);
   frameBusy.delete(f.id);
+  frameWork.delete(f.id);
   if (current === c) {
     fillFoot(foot);
     markClaude(c);
   }
 }
+
+// WebKit lets scrollIntoView and focus() scroll a box whose overflow is
+// hidden sideways (the whole window slid left, the chat list out of
+// sight, after a wide answer of Claude's): such a box goes back at once
+document.addEventListener("scroll", (e) => {
+  const b = e.target === document ? document.scrollingElement : e.target;
+  if (b && b.scrollLeft && getComputedStyle(b).overflowX === "hidden") b.scrollLeft = 0;
+}, true);
 
 // Ctrl+T: a frame on the last message (or the box of one already there)
 document.addEventListener("keydown", (e) => {

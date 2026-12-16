@@ -513,6 +513,16 @@ impl Cache {
         Ok(())
     }
 
+    /// Ends every conversation with Claude in chat `conv`: its frames and
+    /// all its private lines (summaries, drafts) go. The frames it had.
+    pub fn end_claude(&self, conv: &str) -> Result<Vec<i64>> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let ids: Vec<i64> = conn.prepare("SELECT id FROM frames WHERE conv = ?1")?.query_map(params![conv], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?;
+        conn.execute("DELETE FROM private WHERE conv = ?1", params![conv])?;
+        conn.execute("DELETE FROM frames WHERE conv = ?1", params![conv])?;
+        Ok(ids)
+    }
+
     pub fn remove_private(&self, id: i64) -> Result<()> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.execute("DELETE FROM private WHERE id = ?1", params![id])?;

@@ -106,13 +106,30 @@ pub fn frame_span(h: AppHandle, id: i64, first: u64, last: u64) -> Result<(), St
 /// Closes frame `id`, its conversation with it.
 #[tauri::command]
 pub fn frame_close(h: AppHandle, id: i64) -> Result<(), String> {
+    ai::stop(&ai::frame_tag(id));
     h.state::<App>().cache.close_frame(id).map_err(err)
+}
+
+/// Ends all of chat `conv`'s conversations with Claude (stopping what
+/// still runs): its mark leaves the chat list.
+#[tauri::command]
+pub fn claude_end(h: AppHandle, conv: String) -> Result<(), String> {
+    for id in h.state::<App>().cache.end_claude(&conv).map_err(err)? {
+        ai::stop(&ai::frame_tag(id));
+    }
+    Ok(())
 }
 
 /// Stops Claude answering in frame `id`: whether it was.
 #[tauri::command]
 pub fn frame_stop(id: i64) -> bool {
     ai::stop(&ai::frame_tag(id))
+}
+
+/// What Claude did so far, answering in frame `id`.
+#[tauri::command]
+pub fn frame_progress(id: i64) -> Vec<ai::Step> {
+    ai::progress(&ai::frame_tag(id))
 }
 
 /// What a frame's line did: "say" (your line, kept: now ask for the

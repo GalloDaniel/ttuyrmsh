@@ -103,6 +103,8 @@ MOCK = """
       case "frame_span": case "frame_close": return null;
       case "frame_say": return { kind: "say", row: { id: 20, frame: a.id, ts: Date.now(), role: "me", markdown: a.text, html: "<p>" + a.text + "</p>" } };
       case "frame_answer": return new Promise(() => {});  // stays "reading" in the picture
+      case "frame_stop": return true;
+      case "frame_progress": return [{tool: "Read", detail: "billing.rb"}, {tool: "Grep", detail: "leitura_anterior"}, {tool: "Bash", detail: "Run the invoice specs"}, {tool: "mcp__metabase__run_query", detail: "select id from faturas limit 5"}];
       case "rewrites": return [[0, "Rewrite, clearer"], [1, "Shorten"], [2, "More formal"], [3, "More casual"], [4, "Translate to English"], [5, "Translate to Portuguese"]];
       case "presence": return Object.fromEntries(a.mris.map((m, i) => [m, { availability: ["Available", "Busy", "Away"][i % 3], activity: ["Available", "InAMeeting", "Away"][i % 3], note: i === 0 ? "De férias até 5/1 🌴" : null, out_of_office: false }]));
       case "profile": return { mri: a.mri, name: "Ana Souza", email: "ana@example.com", job: "Product designer", department: "Design", company: "Lume", guest: false, presence: { availability: "Available", activity: "Available", note: "De férias até 5/1 🌴", out_of_office: false } };

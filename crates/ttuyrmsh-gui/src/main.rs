@@ -553,6 +553,8 @@ fn main() {
             claude::frame_say,
             claude::frame_answer,
             claude::frame_stop,
+            claude::frame_progress,
+            claude::claude_end,
             list::sections,
             list::move_chat,
             list::mute,

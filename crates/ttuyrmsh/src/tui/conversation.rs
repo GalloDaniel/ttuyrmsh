@@ -808,7 +808,8 @@ impl App {
         };
         let typing = self.typing_now(&id);
         let reminded: HashSet<String> = self.reminders.iter().filter(|r| !r.is_done() && r.conversation == id).map(|r| r.message_id.clone()).collect();
-        self.animating.store(!typing.is_empty(), std::sync::atomic::Ordering::Relaxed);
+        // the dots of who types, and what Claude does, move
+        self.animating.store(!typing.is_empty() || !self.talkback.asking.is_empty(), std::sync::atomic::Ordering::Relaxed);
         let seen = self.seen_label(&id);
         let frames = self.frame_marks(&id);
         let opts = bubbles::Opts {

@@ -27,6 +27,24 @@ pub(super) struct Talkback {
     pub(super) busy: HashSet<String>,
     /// frames Claude is answering in
     pub(super) asking: HashSet<i64>,
+    /// since when Claude answers in each of them
+    pub(super) since: HashMap<i64, std::time::Instant>,
+}
+
+/// What Claude is doing in frame `id`, for the box's title: how long, how
+/// many steps, the last one ("12s · 3 steps · Read app.rs").
+pub(super) fn work_label(id: i64, since: Option<std::time::Instant>) -> String {
+    let steps = ai::progress(&ai::frame_tag(id));
+    let secs = since.map_or(0, |s| s.elapsed().as_secs());
+    let time = if secs < 60 { format!("{secs}s") } else { format!("{}m{:02}s", secs / 60, secs % 60) };
+    let Some(last) = steps.last() else { return format!("Claude is reading… {time}") };
+    let tool = match last.tool.strip_prefix("mcp__").and_then(|t| t.split_once("__")) {
+        Some(("ttuyrmsh", t)) => format!("Teams · {}", t.replace('_', " ")),
+        Some((server, t)) => format!("{server} · {}", t.replace('_', " ")),
+        None => last.tool.clone(),
+    };
+    let detail = crate::util::fit(&last.detail, 40);
+    format!("Claude is working… {time} · step {}: {tool} {}", steps.len(), detail.trim_end())
 }
 
 /// A private line as a message: its time is its id, so it sits in place
@@ -278,6 +296,7 @@ impl App {
         let title = self.conv(&conv).map(|c| self.title(c)).unwrap_or_default();
         let system = ai::talk_system(&self.display_name, &title, &conv);
         self.talkback.asking.insert(frame.id);
+        self.talkback.since.insert(frame.id, std::time::Instant::now());
         self.status = "✦ Claude is reading…".into();
         let tx = self.tx.clone();
         let id = frame.id;
@@ -293,6 +312,7 @@ impl App {
 
     pub(super) fn frame_done(&mut self, conv: String, id: i64, res: Result<String>) {
         self.talkback.asking.remove(&id);
+        self.talkback.since.remove(&id);
         let res = match res {
             Err(e) if e.downcast_ref::<ai::Stopped>().is_some() => Ok("✦ Claude stopped".to_string()),
             r => r,

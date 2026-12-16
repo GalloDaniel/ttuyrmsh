@@ -748,6 +748,13 @@ there when the other needs it. Checked items are done in the GUI.
       leaves, `/close` closes it). Cache: a `frames` table and a `frame`
       column on the private lines; lines in no frame (summaries, an agent's
       drafts, the older talkback) stay at their time
+    - [x] Stop and watch it: each ask runs in a process group of its own
+      (setsid), stopped as a whole (the stop button, Esc). A frame's ask
+      streams (`--output-format stream-json --verbose`): the tools Claude
+      calls show as they come (GUI: the steps and the time under the
+      question; TUI: the last step in the box's title). End: a frame's
+      "End", or the chat's menu "End conversations with Claude" (all its
+      frames and lines go, and the mark in the chat list).
 
 
 - **Benchmark against Teams web**, same machine, same chats: start-up

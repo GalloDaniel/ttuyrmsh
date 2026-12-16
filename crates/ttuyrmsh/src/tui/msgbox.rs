@@ -961,7 +961,10 @@ impl App {
                 format!(" ✎ ⏱ changing it: Enter saves · sends {} · Alt+W another time · Esc cancels ", self.sched.at.map(schedule::when_label).unwrap_or_default())
             }
             _ if self.sched.at.is_some() => format!(" ⏱ Enter schedules it for {} · Alt+W changes it ", self.sched.at.map(schedule::when_label).unwrap_or_default()),
-            _ if self.talkback.active.is_some_and(|a| self.talkback.asking.contains(&a)) => " ✦ → Claude, about the framed messages · only you see this · Claude is answering… · Esc stops it ".to_string(),
+            _ if self.talkback.active.is_some_and(|a| self.talkback.asking.contains(&a)) => {
+                let a = self.talkback.active.unwrap_or_default();
+                format!(" ✦ {} · Esc stops it ", super::talkback::work_label(a, self.talkback.since.get(&a).copied()))
+            }
             _ if self.talkback.active.is_some() => " ✦ → Claude, about the framed messages · only you see this · Enter asks · Esc back to the chat ".to_string(),
             _ if self.editing.is_some() => {
                 let save = if self.formatting { "Alt+Enter" } else { "Enter" };
