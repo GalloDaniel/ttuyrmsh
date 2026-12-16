@@ -603,10 +603,14 @@ impl App {
                 }
                 self.focus = Focus::List;
             }
+            KeyCode::Esc if self.talkback.active.is_some() => {
+                self.talkback.active = None;
+                self.status = "back to the chat".into();
+            }
             KeyCode::Esc => self.focus = Focus::List,
             KeyCode::Up if self.compose.is_empty() => self.select_last_message(),
-            // talkback: to Claude, never to the chat
-            KeyCode::Enter if send_key && self.talkback.on => self.send_talkback(),
+            // a frame: to Claude, never to the chat
+            KeyCode::Enter if send_key && self.talkback.active.is_some() => self.send_talkback(),
             KeyCode::Enter if send_key => self.send(),
             KeyCode::Char('t') if ctrl => self.toggle_talkback(),
             KeyCode::Char('r') if alt => self.tool(Tool::Claude),
@@ -950,8 +954,8 @@ impl App {
                 format!(" ✎ ⏱ changing it: Enter saves · sends {} · Alt+W another time · Esc cancels ", self.sched.at.map(schedule::when_label).unwrap_or_default())
             }
             _ if self.sched.at.is_some() => format!(" ⏱ Enter schedules it for {} · Alt+W changes it ", self.sched.at.map(schedule::when_label).unwrap_or_default()),
-            _ if self.talkback.on && self.talkback.busy.contains(conv_id) => " ✦ → Claude · only you see this · Claude is answering… ".to_string(),
-            _ if self.talkback.on => " ✦ → Claude · only you see this · Enter asks · /summary · /dir <folder> · /new · Ctrl+T back ".to_string(),
+            _ if self.talkback.active.is_some_and(|a| self.talkback.asking.contains(&a)) => " ✦ → Claude, about the framed messages · only you see this · Claude is answering… ".to_string(),
+            _ if self.talkback.active.is_some() => " ✦ → Claude, about the framed messages · only you see this · Enter asks · Esc back to the chat ".to_string(),
             _ if self.editing.is_some() => {
                 let save = if self.formatting { "Alt+Enter" } else { "Enter" };
                 format!(" ✎ editing your message · {save} saves · Esc cancels ")
@@ -971,7 +975,7 @@ impl App {
         };
         let border = if self.sched.at.is_some() {
             Style::new().fg(Color::Rgb(120, 170, 230)).add_modifier(Modifier::BOLD)
-        } else if self.talkback.on { Style::new().fg(Color::Rgb(190, 150, 230)).add_modifier(Modifier::BOLD) } else { self.border(focused) };
+        } else if self.talkback.active.is_some() { Style::new().fg(Color::Rgb(190, 150, 230)).add_modifier(Modifier::BOLD) } else { self.border(focused) };
         let mut block = Block::bordered().title(title).border_style(border);
         if !self.attachments.is_empty() {
             let names: Vec<String> = self
@@ -1517,7 +1521,7 @@ impl App {
         let here = self
             .open
             .clone()
-            .filter(|c| !is_panel(c) && !self.fresh.contains_key(c) && self.editing.is_none() && !self.talkback.on);
+            .filter(|c| !is_panel(c) && !self.fresh.contains_key(c) && self.editing.is_none() && self.talkback.active.is_none());
         let draft = self.compose.text().iter().find(|c| !c.is_whitespace()).is_some_and(|&c| c != '/');
         let changed = before.is_some_and(|b| b != self.compose.text());
         if let Some((conv, at)) = self.my_typing.clone() {

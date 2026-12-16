@@ -59,6 +59,19 @@ pub struct Opts<'a> {
     pub seen: Option<&'a str>,
     /// room under each image for its preview (`--previews`)
     pub previews: bool,
+    /// conversations with Claude about some of the messages: a bar along
+    /// them (the width above leaves it 2 columns)
+    pub frames: &'a [FrameMark],
+}
+
+/// A frame to draw: the messages it takes in (ids), whether the message
+/// box talks to it, whether Claude is answering in it.
+pub struct FrameMark {
+    pub id: i64,
+    pub first: u64,
+    pub last: u64,
+    pub active: bool,
+    pub busy: bool,
 }
 
 /// The most rows and columns a preview takes.
@@ -1420,6 +1433,10 @@ pub fn render(history: &[Message], o: &Opts) -> Rendered {
             format!("{}{}", clock_time(first.time()), marks(first, o))
         };
         let dim = Style::new().fg(DIM);
+        // the header is its first message's (a frame takes it in); the
+        // name's link stays on top
+        let (head_line, head_hits) = (out.lines.len(), out.hits.len());
+        out.hits.insert(head_hits, Hit { line: head_line, x0: 0, x1: o.width, target: Target::Message(key(first)) });
         if mine {
             let pad = o.width.saturating_sub(width_of(&time) + 1);
             out.lines.push(Line::from(vec![Span::raw(" ".repeat(pad)), Span::styled(time, dim)]));
@@ -1450,6 +1467,7 @@ pub fn render(history: &[Message], o: &Opts) -> Rendered {
             if i > 0 && !mk.is_empty() {
                 let t = format!("{}{mk}", clock_time(m.time()));
                 let pad = if mine { o.width.saturating_sub(width_of(&t) + 1) } else { 1 };
+                out.hits.push(Hit { line: out.lines.len(), x0: 0, x1: o.width, target: Target::Message(key(m)) });
                 out.lines.push(Line::from(vec![Span::raw(" ".repeat(pad)), Span::styled(t, dim)]));
             }
             let selected = Some(i) == sel_idx;
@@ -1485,7 +1503,83 @@ pub fn render(history: &[Message], o: &Opts) -> Rendered {
         typing_bubble(&mut out, who, last_sender.as_deref() == Some(who.as_str()), o);
         last_sender = Some(who.clone());
     }
+    if !o.frames.is_empty() {
+        frame_bars(&mut out, history, o);
+    }
     out
+}
+
+/// Each frame as a bar in two columns along its messages and its own lines
+/// (which sit under its last message), a head line above and a foot below;
+/// every other line moves two columns right.
+fn frame_bars(out: &mut Rendered, history: &[Message], o: &Opts) {
+    // a message's key: its id, and its frame when it is a frame's line
+    let mut of_key: std::collections::HashMap<String, (u64, Option<i64>)> = std::collections::HashMap::new();
+    for m in history {
+        let frame = m.properties.get("frame").and_then(|v| v.as_i64());
+        // a line in no frame is no message of any
+        if is_private(m) && frame.is_none() {
+            continue;
+        }
+        of_key.insert(key(m), (m.sort_key().0, frame));
+    }
+    let mut owner: Vec<Option<(u64, Option<i64>)>> = vec![None; out.lines.len()];
+    for h in &out.hits {
+        if let (Target::Message(k), Some(slot)) = (&h.target, owner.get_mut(h.line)) {
+            if let Some(v) = of_key.get(k) {
+                *slot = Some(*v);
+            }
+        }
+    }
+    // (first line, last line, frame, messages in it)
+    let mut ranges: Vec<(usize, usize, &FrameMark, usize)> = Vec::new();
+    for f in o.frames {
+        let inside = |&(id, fr): &(u64, Option<i64>)| fr.map_or((f.first..=f.last).contains(&id), |x| x == f.id);
+        let mut lines = owner.iter().enumerate().filter(|(_, v)| v.as_ref().is_some_and(inside)).map(|(i, _)| i);
+        let Some(a) = lines.next() else { continue };
+        let b = lines.last().unwrap_or(a);
+        let n = history.iter().filter(|m| !is_private(m) && shown(m, o.me) && (f.first..=f.last).contains(&m.sort_key().0)).count();
+        ranges.push((a, b, f, n));
+    }
+    let color = |f: &FrameMark| Style::new().fg(if f.active { PRIVATE_FG } else { Color::Rgb(125, 100, 155) });
+    let width = o.width + 2;
+    let edge = |f: &FrameMark, corner: &str, text: String| {
+        let text = crate::util::fit(&text, width.saturating_sub(3)).trim_end().to_string();
+        let rule = "─".repeat(width.saturating_sub(3 + width_of(&text)));
+        Line::from(vec![Span::styled(format!("{corner}─"), color(f)), Span::styled(text, color(f).add_modifier(Modifier::ITALIC)), Span::styled(rule, color(f))])
+    };
+    let mut map = Vec::with_capacity(out.lines.len());
+    let mut lines = Vec::with_capacity(out.lines.len() + 2 * ranges.len());
+    for (i, line) in std::mem::take(&mut out.lines).into_iter().enumerate() {
+        for r in ranges.iter().filter(|r| r.0 == i) {
+            let what = if r.3 == 1 { "1 message".to_string() } else { format!("{} messages", r.3) };
+            let how = if r.2.active { "the box talks here · [ ] on a message pull the edges" } else { "t on one of them to ask" };
+            lines.push(edge(r.2, "╭", format!(" ✦ Claude, about {what} · {how} ")));
+        }
+        map.push(lines.len());
+        let bar = match ranges.iter().find(|r| (r.0..=r.1).contains(&i)) {
+            Some(r) => Span::styled("┃ ", color(r.2)),
+            None => Span::raw("  "),
+        };
+        let style = line.style;
+        let mut spans = vec![bar];
+        spans.extend(line.spans);
+        lines.push(Line::from(spans).style(style));
+        for r in ranges.iter().filter(|r| r.1 == i) {
+            let text = if r.2.busy { " Claude is reading… ".to_string() } else if r.2.active { " Esc back to the chat ".to_string() } else { String::new() };
+            lines.push(edge(r.2, "╰", text));
+        }
+    }
+    let end = lines.len();
+    out.lines = lines;
+    let at = |l: usize| map.get(l).copied().unwrap_or(end);
+    for h in &mut out.hits {
+        h.line = at(h.line);
+        h.x0 += 2;
+        h.x1 += 2;
+    }
+    out.selected = out.selected.map(|(a, b)| (at(a), at(b)));
+    out.new_line = out.new_line.map(at);
 }
 
 /// Someone typing, as Teams shows it: their name (in a group, unless their
@@ -1754,9 +1848,52 @@ mod tests {
                 saved: &saved,
                 reminded: &reminded,
                 previews: false,
+                frames: &[],
             };
             out.push_str(&format!("── selected: {selected:?}{}\n", if seen.is_some() { ", up to my reply, seen" } else { "" }));
             for l in render(msgs, &o).lines {
+                let t: String = l.spans.iter().map(|s| s.content.as_ref()).collect();
+                out.push_str(t.trim_end());
+                out.push('\n');
+            }
+        }
+        // a frame around Ana's second message to Caio's, active, its lines
+        // under Caio's (they take its id)
+        {
+            let in_frame = |role: &str, content: &str| -> Message {
+                let mut m = private("4", role, content);
+                m.properties["frame"] = serde_json::json!(1);
+                m
+            };
+            let mut framed: Vec<Message> = msgs[..4].to_vec();
+            framed.push(in_frame("me", "<p>o que a Ana pede?</p>"));
+            framed.push(in_frame("claude", "<p>Que alguém confirme o deploy.</p>"));
+            framed.push(msgs[4].clone());
+            let frames = [FrameMark { id: 1, first: 2, last: 4, active: true, busy: false }];
+            let o = Opts {
+                me,
+                me_name: "Eu",
+                names: &names,
+                width: 62,
+                selected: None,
+                group: true,
+                compact: false,
+                picker: None,
+                history: None,
+                picked: None,
+                pinned: &pinned,
+                typing: &[],
+                frame: 2,
+                today: chrono::NaiveDate::from_ymd_opt(2026, 12, 14).unwrap(),
+                read_up_to: None,
+                seen: None,
+                saved: &saved,
+                reminded: &reminded,
+                previews: false,
+                frames: &frames,
+            };
+            out.push_str("── a frame on the 2nd to the 4th, active\n");
+            for l in render(&framed, &o).lines {
                 let t: String = l.spans.iter().map(|s| s.content.as_ref()).collect();
                 out.push_str(t.trim_end());
                 out.push('\n');
@@ -1847,6 +1984,7 @@ mod tests {
                     saved: &marked,
                     reminded: &marked,
                     previews: true,
+                    frames: &[],
                     // someone typing, at different steps of the dots
                     typing: &typing,
                     frame: width,

@@ -1,12 +1,15 @@
 //! AI help through Claude Code (`claude -p`, the user's own login), as the
 //! TUI's: a summary of the chat, kept as a private line (only here, in the
-//! cache, which the TUI shows too), rewrites of the composer, and the
-//! talkback: the composer talking to Claude about the chat, never to it.
+//! cache, which the TUI shows too), rewrites of the composer, and frames:
+//! a conversation with Claude about some of the chat's messages, never
+//! sent to it.
 
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 use std::path::PathBuf;
 use ttuyrmsh_core::ai::{self, Rewrite, Span, Talk};
+use ttuyrmsh_core::cache::Frame;
+use ttuyrmsh_core::chatsvc::Message;
 use ttuyrmsh_core::{html, tomd};
 
 use crate::live::err;
@@ -18,13 +21,15 @@ pub struct PrivateRow {
     ts: i64,
     /// "me", "claude" or "draft"
     role: String,
+    /// its frame, if any
+    frame: Option<i64>,
     html: String,
     /// as written (a draft goes to the composer from it)
     markdown: String,
 }
 
 fn private_row(p: ttuyrmsh_core::cache::Private) -> PrivateRow {
-    PrivateRow { html: crate::sanitize(&html::from_markdown(&p.text)), id: p.id, ts: p.ts, role: p.role, markdown: p.text }
+    PrivateRow { html: crate::sanitize(&html::from_markdown(&p.text)), id: p.id, ts: p.ts, role: p.role, frame: p.frame, markdown: p.text }
 }
 
 /// The chat's private lines: summaries, the TUI's talkback and drafts.
@@ -53,18 +58,7 @@ pub async fn summarize(h: AppHandle, conv: String, span: Option<String>) -> Resu
     }
     let (transcript, title) = {
         let names = app.names.read().map_err(|_| "names")?;
-        let lines = msgs.iter().map(|m| {
-            let who = m.sender_mri().and_then(|s| names.get(s)).map(str::to_string).or_else(|| m.imdisplayname.clone()).unwrap_or_default();
-            let when = m
-                .time()
-                .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
-                .map(|t| t.with_timezone(&chrono::Local).format("%d/%m %H:%M").to_string())
-                .unwrap_or_default();
-            let body = m.card_html().or_else(|| m.content.clone()).unwrap_or_default();
-            (when, who, html::to_plain(&body))
-        });
-        let transcript = ai::transcript(lines);
-        (transcript, title(&app, &conv, &names))
+        (transcript(msgs, &names), title(&app, &conv, &names))
     };
     let mut what = span.label(msgs.len());
     let answer = ai::ask(&ai::summary_prompt(&title, &transcript), &ai::Ask::default()).await.map_err(err)?;
@@ -77,8 +71,46 @@ fn title(app: &App, conv: &str, names: &ttuyrmsh_core::profiles::Names) -> Strin
     app.cache.conversations(5000).ok().and_then(|cs| cs.into_iter().find(|c| c.id == conv)).map(|c| c.title(&app.me, names)).unwrap_or_default()
 }
 
-/// What a talkback line did: "say" (your line, kept: now ask for the
-/// answer), "summary" (the page asks for one), or a note ("dir", "new").
+/// "[time] Name: text" lines of `msgs`.
+fn transcript(msgs: &[Message], names: &ttuyrmsh_core::profiles::Names) -> String {
+    ai::transcript(msgs.iter().map(|m| {
+        let who = m.sender_mri().and_then(|s| names.get(s)).map(str::to_string).or_else(|| m.imdisplayname.clone()).unwrap_or_default();
+        let when = m
+            .time()
+            .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+            .map(|t| t.with_timezone(&chrono::Local).format("%d/%m %H:%M").to_string())
+            .unwrap_or_default();
+        let body = m.card_html().or_else(|| m.content.clone()).unwrap_or_default();
+        (when, who, html::to_plain(&body))
+    }))
+}
+
+/// The chat's frames: conversations with Claude about some of its messages.
+#[tauri::command]
+pub fn frames(h: AppHandle, conv: String) -> Result<Vec<Frame>, String> {
+    h.state::<App>().cache.frames(&conv).map_err(err)
+}
+
+/// A new frame around message `msg` alone (you pull it wider).
+#[tauri::command]
+pub fn frame_open(h: AppHandle, conv: String, msg: u64) -> Result<Frame, String> {
+    h.state::<App>().cache.open_frame(&conv, msg).map_err(err)
+}
+
+/// The messages frame `id` takes in.
+#[tauri::command]
+pub fn frame_span(h: AppHandle, id: i64, first: u64, last: u64) -> Result<(), String> {
+    h.state::<App>().cache.set_frame_span(id, first, last).map_err(err)
+}
+
+/// Closes frame `id`, its conversation with it.
+#[tauri::command]
+pub fn frame_close(h: AppHandle, id: i64) -> Result<(), String> {
+    h.state::<App>().cache.close_frame(id).map_err(err)
+}
+
+/// What a frame's line did: "say" (your line, kept: now ask for the
+/// answer), or a note ("dir", "dirall", "new").
 #[derive(Serialize)]
 pub struct Said {
     kind: &'static str,
@@ -86,15 +118,16 @@ pub struct Said {
     note: Option<String>,
 }
 
-/// A talkback line: its own commands (`/dir`, `/new`, `/summary`), or
-/// your line to Claude, kept as a private line.
+/// A line in frame `id`: its own commands (`/dir`, `/dir all`, `/new`), or
+/// your line to Claude, kept in the frame.
 #[tauri::command]
-pub fn talk_say(h: AppHandle, conv: String, text: String) -> Result<Said, String> {
+pub fn frame_say(h: AppHandle, id: i64, text: String) -> Result<Said, String> {
     let app = h.state::<App>();
+    let frame = app.cache.frame(id).map_err(err)?.ok_or("that conversation with Claude was closed")?;
     let said = |kind, row, note: Option<String>| Ok(Said { kind, row, note });
     match Talk::parse(&text).map_err(err)? {
         Talk::Dir(dir) => {
-            app.cache.set_meta(&ai::dir_key(&conv), &dir.display().to_string()).map_err(err)?;
+            app.cache.set_meta(&ai::dir_key(&frame.conv), &dir.display().to_string()).map_err(err)?;
             said("dir", None, Some(dir.display().to_string()))
         }
         Talk::DirAll(dir) => {
@@ -102,28 +135,31 @@ pub fn talk_say(h: AppHandle, conv: String, text: String) -> Result<Said, String
             said("dirall", None, Some(dir.display().to_string()))
         }
         Talk::New => {
-            app.cache.set_meta(&ai::session_key(&conv), "").map_err(err)?;
+            app.cache.set_frame_session(id, "", "").map_err(err)?;
             said("new", None, None)
         }
-        Talk::Summary(_) => said("summary", None, None),
-        Talk::Say => said("say", Some(private_row(app.cache.add_private(&conv, "me", text.trim()).map_err(err)?)), None),
+        Talk::Summary(_) | Talk::Say => said("say", Some(private_row(app.cache.add_frame_line(&frame, "me", text.trim()).map_err(err)?)), None),
     }
 }
 
-/// Claude's answer to your last talkback line: the chat's private lines
-/// after it.
+/// Claude's answer to your last line in frame `id`: the chat's private
+/// lines after it.
 #[tauri::command]
-pub async fn talk_answer(h: AppHandle, conv: String, text: String) -> Result<Vec<PrivateRow>, String> {
+pub async fn frame_answer(h: AppHandle, id: i64, text: String) -> Result<Vec<PrivateRow>, String> {
     let app = h.state::<App>();
-    let system = {
+    let frame = app.cache.frame(id).map_err(err)?.ok_or("that conversation with Claude was closed")?;
+    // the framed messages, as Claude reads them
+    let mut msgs = app.cache.messages_after(&frame.conv, frame.first.saturating_sub(1), 400).map_err(err)?;
+    msgs.retain(|m| m.is_chat() && m.sort_key().0 <= frame.last);
+    let (system, transcript) = {
         let names = app.names.read().map_err(|_| "names")?;
         let me = names.get(&app.me).map(str::to_string).unwrap_or_else(|| "the user".into());
-        ai::talk_system(&me, &title(&app, &conv, &names), &conv)
+        (ai::talk_system(&me, &title(&app, &frame.conv, &names), &frame.conv), transcript(&msgs, &names))
     };
-    let exe = tui_exe().ok_or("the talkback reads the chat through the ttuyrmsh program: put it next to ttuyrmsh-gui or on the PATH")?;
+    let exe = tui_exe().ok_or("Claude reads the chat through the ttuyrmsh program: put it next to ttuyrmsh-gui or on the PATH")?;
     let mcp = ai::mcp_config(&ttuyrmsh_core::session::config_dir().map_err(err)?, &exe, "talkback-mcp-gui.json").map_err(err)?;
-    ai::talk(&app.cache, &conv, text.trim(), system, mcp, std::env::var_os("HOME").map(PathBuf::from)).await.map_err(err)?;
-    privates(h.clone(), conv)
+    ai::talk_frame(&app.cache, id, text.trim(), &transcript, system, mcp, std::env::var_os("HOME").map(PathBuf::from)).await.map_err(err)?;
+    privates(h.clone(), frame.conv)
 }
 
 /// The TUI's program (its `mcp` serves the chat to Claude): next to this

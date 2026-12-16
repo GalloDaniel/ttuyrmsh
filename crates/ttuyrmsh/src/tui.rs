@@ -148,6 +148,8 @@ enum Msg {
     Agenda(chrono::NaiveDate, chrono::NaiveDate, Result<Vec<ttuyrmsh_core::calendar::Event>>),
     /// Claude answered (or summarized) about a chat: its private lines changed
     Private(String, Result<String>),
+    /// Claude answered in a frame (chat, frame)
+    FrameDone(String, i64, Result<String>),
     /// the message box rewritten by Claude
     Rewritten(Result<String>),
     /// the messages waiting in Teams' scheduled send
@@ -1014,7 +1016,7 @@ impl App {
         if self.open.as_deref() != Some(id.as_str()) {
             self.swap_draft(&id);
             // the box talks to the chat again in another chat, and sends now
-            self.talkback.on = false;
+            self.talkback.active = None;
             self.sched.at = None;
         }
         self.open = Some(id.clone());
@@ -1283,6 +1285,7 @@ impl App {
             Msg::Agenda(from, to, res) => self.agenda_loaded(from, to, res),
             Msg::AgendaReload(from, to) => self.load_agenda(from, to),
             Msg::Private(conv, res) => self.private_done(conv, res),
+            Msg::FrameDone(conv, id, res) => self.frame_done(conv, id, res),
             Msg::Rewritten(res) => self.rewritten(res),
             Msg::ScheduledList(res) => self.scheduled_loaded(res),
             Msg::ScheduleChanged(res) => self.schedule_changed(res),
@@ -1866,7 +1869,7 @@ impl App {
                 Focus::Input if !self.mention_matches().is_empty() => "@ mention · Tab/↑↓ pick · Enter insert · Esc close · 🪪 not in this chat: sends their contact card",
                 Focus::Input if self.editing.is_some() && self.formatting => "Alt+Enter save the edit · Enter new line · Alt+X close the toolbar · Esc cancel the edit",
                 Focus::Input if self.editing.is_some() => "Enter save the edit · Alt+Enter new line · Alt+X format · Esc cancel the edit",
-                Focus::Input if self.talkback.on => "✦ TALKBACK: Enter asks Claude (never sent to the chat) · /summary [50 | 6h | 3d] · /dir <folder> the project · /new a new conversation · F4 hide private lines · Ctrl+T back to the chat",
+                Focus::Input if self.talkback.active.is_some() => "✦ CLAUDE, about the framed messages: Enter asks (never sent to the chat) · ↑ then [ ] on a message pulls the frame's edges · /dir <folder> the project · /new starts over · /close closes it · F4 hide private lines · Esc back to the chat",
                 Focus::Input if self.reply_to.is_some() => "Enter send reply · Alt+Enter newline · Esc cancel reply",
                 Focus::Input if self.compose.selection().is_some() => "selected: Ctrl+B bold · Alt+I/U/S italic/underline/strike · Ctrl+E code · Alt+C/H color/highlight · Alt+L/N/Q list/numbered/quote · Alt+K link · Ctrl+C copy · Ctrl+X cut · typing replaces · Esc unselect",
                 Focus::Input if self.formatting => "Enter new line · Alt+Enter send · Ctrl+B bold · Alt+I/U/S italic/underline/strike · Ctrl+E code · Alt+L/N/Q list/numbered/quote · Tab indent · Alt+K link · Alt+C/H color/highlight · Alt+T table · Alt+M more · Alt+X close · Ctrl+Z/Y undo",

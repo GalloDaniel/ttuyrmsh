@@ -183,7 +183,7 @@ impl App {
     /// Alt+W (or ⏱): the times to pick from, as a menu by the button.
     pub(super) fn open_when(&mut self, x: u16) {
         let editing_one = self.editing.as_ref().is_some_and(bubbles::is_scheduled);
-        if (self.editing.is_some() && !editing_one) || self.talkback.on || self.open.as_deref().is_none_or(is_panel) {
+        if (self.editing.is_some() && !editing_one) || self.talkback.active.is_some() || self.open.as_deref().is_none_or(is_panel) {
             self.status = "scheduling is for a new message in a chat".into();
             return;
         }

@@ -86,12 +86,21 @@ MOCK = """
       ];
       case "around": return [];
       case "privates": return a.conv === "19:design@thread.v2" ? [{ id: 1, ts: Date.now() - 600e3, role: "claude", markdown: "", html: "<p><strong>Summary: The last 8 messages</strong></p><ul><li>A nova tela de chats saiu; a lista ficou mais leve.</li><li>Limite de memória combinado: 250 MB com tudo ligado.</li><li>Em aberto: ajustar o espaçamento entre as bolhas (Bia).</li></ul>" }] : [];
-      case "talk_say": return { kind: "say", row: { id: 2, ts: Date.now() - 1000, role: "me", markdown: a.text, html: "<p>" + a.text + "</p>" } };
-      case "talk_answer": return new Promise((ok) => setTimeout(() => ok([
-        { id: 2, ts: Date.now() - 60e3, role: "me", markdown: "", html: "<p>O que a Bia está pedindo aqui?</p>" },
-        { id: 3, ts: Date.now() - 50e3, role: "claude", markdown: "", html: "<p>Ela pede para <strong>ajustar o espaçamento entre as bolhas</strong> antes de fechar a versão. Proponho responder assim:</p>" },
-        { id: 4, ts: Date.now() - 50e3, role: "draft", markdown: "", html: "<p>Boa, Bia! Ajusto o espaçamento hoje e te aviso.</p>" },
-      ]), a.conv === "wait" ? 0 : 60e3));
+      // frames: none at first; the "frame" scene asks for its demo
+      case "frames": {
+        if (!a.demo) return [];
+        const d = data.messages["19:design@thread.v2"];
+        return [{ id: 1, conv: a.conv, first: d[8].id, last: d[10].id, session: "s", sent: "", created: 0 }];
+      }
+      case "frame_lines": return [
+        { id: 2, frame: 1, ts: Date.now() - 50e3, role: "me", markdown: "", html: "<p>O que a Bia está pedindo aqui?</p>" },
+        { id: 3, frame: 1, ts: Date.now() - 40e3, role: "claude", markdown: "", html: "<p>Ela responde que o limite combinado é <strong>250 MB com tudo ligado</strong> e pede para <strong>ajustar o espaçamento entre as bolhas</strong>. Proponho responder assim:</p>" },
+        { id: 4, frame: 1, ts: Date.now() - 40e3, role: "draft", markdown: "", html: "<p>Valeu, Bia! Ajusto o espaçamento hoje e te aviso.</p>" },
+      ];
+      case "frame_open": return { id: 9, conv: a.conv, first: a.msg, last: a.msg, session: "", sent: "", created: Date.now() };
+      case "frame_span": case "frame_close": return null;
+      case "frame_say": return { kind: "say", row: { id: 20, frame: a.id, ts: Date.now(), role: "me", markdown: a.text, html: "<p>" + a.text + "</p>" } };
+      case "frame_answer": return new Promise(() => {});  // stays "reading" in the picture
       case "rewrites": return [[0, "Rewrite, clearer"], [1, "Shorten"], [2, "More formal"], [3, "More casual"], [4, "Translate to English"], [5, "Translate to Portuguese"]];
       case "presence": return Object.fromEntries(a.mris.map((m, i) => [m, { availability: ["Available", "Busy", "Away"][i % 3], activity: ["Available", "InAMeeting", "Away"][i % 3], note: i === 0 ? "De férias até 5/1 🌴" : null, out_of_office: false }]));
       case "profile": return { mri: a.mri, name: "Ana Souza", email: "ana@example.com", job: "Product designer", department: "Design", company: "Lume", guest: false, presence: { availability: "Available", activity: "Available", note: "De férias até 5/1 🌴", out_of_office: false } };
@@ -152,24 +161,28 @@ MOCK = """
 
 # extra scenes, after the main one: --scene NAME
 SCENES = {
-    "talk": """
+    "frame": """
 (async () => {
   closeMention();
-  setTalk(true);
-  setEditor("O que a Bia está pedindo aqui?");
-  talkNow();
-  await new Promise((r) => setTimeout(r, 150));
-  setEditor("");
+  frames = await invoke("frames", { conv: current.id, demo: true });
+  privates = privates.concat(await invoke("frame_lines"));
+  feet.clear();
+  refreshFrames();
+  const box = $("messages");
+  box.scrollTop = box.scrollHeight;
   return true;
 })()
 """,
-    "talked": """
+    "frameask": """
 (async () => {
   closeMention();
-  setTalk(true);
-  privates = await invoke("talk_answer", { conv: "wait" });
-  drawPrivates();
-  $("messages").scrollTop = $("messages").scrollHeight;
+  await openFrame(msgs[msgs.length - 2]);
+  const foot = feet.get(9);
+  foot.querySelector("textarea").value = "Qual limite ela citou?";
+  frameAsk(frames[0], foot);
+  await new Promise((r) => setTimeout(r, 100));
+  const box = $("messages");
+  box.scrollTop = box.scrollHeight;
   return true;
 })()
 """,

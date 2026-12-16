@@ -343,7 +343,8 @@ async function openChat(id) {
   closeShared();
   $("join").hidden = true;
   setContext(null);
-  setTalk(false);
+  frames = [];
+  feet.clear();
   restoreDraft(c);
   atOldest = false;
   atNewest = true;
@@ -375,6 +376,7 @@ async function openChat(id) {
   privates = [];
   drawPrivates();
   loadPrivates(c);
+  loadFrames(c);
   const box = $("messages");
   box.scrollTop = box.scrollHeight;
   const line = $("msgs").querySelector(".newline");
@@ -942,19 +944,31 @@ async function loadPrivates(c) {
   privates = await invoke("privates", { conv: c.id }).catch(() => []);
   if (current === c) {
     drawPrivates();
+    for (const n of feet.values()) fillFoot(n);
     markClaude(c);
   }
 }
 
 const ROLE = { me: t("You, to Claude"), claude: "Claude", draft: t("Draft by Claude") };
 
+// the lines in no frame (summaries, an agent's drafts, the TUI's older
+// talkback) at the chat's end; and frames about messages not in view
 function drawPrivates() {
   const box = $("privates");
-  box.hidden = !(privates.length || (current && talkBusy.has(current.id))) || !atNewest;
+  const loose = privates.filter((p) => !p.frame);
+  const away = frames.filter((f) => !msgs.some((m) => m.id >= f.first && m.id <= f.last));
+  box.hidden = !(loose.length || away.length) || !atNewest;
   if (box.hidden) return box.replaceChildren();
+  box.replaceChildren();
+  for (const f of away) {
+    const head = el("div", "priv-head");
+    head.append(icon("sparkle"), el("span", null, t("About older messages")), itemButton(t("Show them"), t("Go to these messages"), () => jumpTo(f.last)));
+    box.append(head, footOf(f));
+  }
+  if (!loose.length) return;
   const head = el("div", "priv-head");
   head.append(icon("sparkle"), el("span", null, t("Only you see these, kept on this computer")));
-  box.replaceChildren(head, ...privates.map((p) => {
+  box.append(head, ...loose.map((p) => {
     const row = el("div", "priv by-" + p.role);
     const meta = el("div", "meta");
     meta.append(el("span", "who", ROLE[p.role] || p.role), el("span", "at", listTime(p.ts)));
@@ -962,7 +976,6 @@ function drawPrivates() {
     body.innerHTML = p.html; // sanitized in Rust
     const tools = el("div", "hit-tools");
     if (p.role === "draft") tools.appendChild(itemButton(t("Use in the box"), t("Edit and send it yourself"), async () => {
-      setTalk(false);
       setEditor(p.html);
       compose.focus();
       await invoke("remove_private", { id: p.id }).catch(() => {});
@@ -978,19 +991,12 @@ function drawPrivates() {
     row.append(meta, body, tools);
     return row;
   }));
-  if (talkBusy.has(current.id)) {
-    const wait = el("div", "priv by-claude wait");
-    const dots = el("span", "dots");
-    dots.append(el("i"), el("i"), el("i"));
-    wait.append(dots, el("span", null, t("Claude is reading…")));
-    box.appendChild(wait);
-  }
 }
 
 // the list's ✦ follows the chat's private lines
 function markClaude(c) {
   const was = c.claude;
-  c.claude = privates.some((p) => p.role === "draft") ? 2 : privates.length ? 1 : 0;
+  c.claude = privates.some((p) => p.role === "draft") ? 2 : privates.length || frames.length ? 1 : 0;
   if (c.claude !== was) drawChats();
 }
 
@@ -1020,12 +1026,9 @@ function summarizeItems(c) {
 $("claude-btn").addEventListener("click", async (e) => {
   const anchor = e.currentTarget;
   const list = await invoke("rewrites").catch(() => []);
-  const talkItem = talk
-    ? { icon: "chat-circle-text", label: t("Back to the chat"), hint: "Ctrl+T", act: () => setTalk(false) }
-    : { icon: "sparkle", label: t("Ask Claude about this chat"), hint: "Ctrl+T", act: () => setTalk(true) };
   // the core's labels, said here for t()
   const names = [t("Rewrite, clearer"), t("Shorten"), t("More formal"), t("More casual"), t("Translate to English"), t("Translate to Portuguese")];
-  showMenu([talkItem, "-", ...list.map(([how, en]) => ({
+  showMenu([...list.map(([how, en]) => ({
     label: names[how] || en,
     act: async () => {
       if (isEmpty()) return toast(t("Write something first"));
@@ -1047,80 +1050,270 @@ $("claude-btn").addEventListener("click", async (e) => {
   }))], anchor);
 });
 
-// ---- Claude: the talkback ------------------------------------------------------
-// As the TUI's (Ctrl+T): the composer talks to Claude about the chat, never
-// to the chat. A purple box says so; Enter there never sends to Teams, and
-// no "typing…" goes out. One Claude Code conversation per chat, reading it
-// through `ttuyrmsh mcp`; a reply it proposes waits as a draft you use.
+// ---- Claude: frames ------------------------------------------------------------
+// A conversation with Claude about some of the chat's messages, never sent
+// to it: opened on a message (its hover bar, its ⋯ menu, or Ctrl+T on the
+// last one), a frame around them that you pull wider or narrower by its
+// edges, and under them your lines and Claude's, with a small box of its
+// own. Each frame is its own Claude Code session (as the TUI's).
 
-let talk = false;
-const talkBusy = new Set(); // chats Claude is answering about
+let frames = [];               // the open chat's
+const feet = new Map();        // frame id -> its foot (lines and box), kept across redraws
+const handles = new Map();     // frame id -> [top, bottom]
+const frameBusy = new Set();   // frames Claude is answering in
 
-function setTalk(on) {
-  on = !!on && LIVE && !!current && !current.fresh && !(context && context.kind === "edit");
-  if (on === talk) return;
-  talk = on;
-  if (on) setContext(null);
-  $("talk-bar").hidden = !on;
-  document.querySelector(".composer .box").classList.toggle("talk", on);
-  compose.dataset.placeholder = on ? t("Ask Claude about this chat") : t("Type a message");
-  $("send").title = on ? t("Ask Claude (Enter)") : t("Send (Enter)");
-  if (on) compose.focus();
+async function loadFrames(c) {
+  const got = await invoke("frames", { conv: c.id }).catch(() => []);
+  if (current !== c) return;
+  frames = got;
+  refreshFrames();
+  markClaude(c);
 }
 
-$("talk-x").addEventListener("click", () => setTalk(false));
-document.addEventListener("keydown", (e) => {
-  if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === "t") {
-    e.preventDefault();
-    setTalk(!talk);
-  }
-});
+const inFrame = (f, m) => m && m.id >= f.first && m.id <= f.last;
+const frameTop = (f, i) => inFrame(f, msgs[i]) && !inFrame(f, msgs[i - 1]);
+const frameBottom = (f, i) => inFrame(f, msgs[i]) && !inFrame(f, msgs[i + 1]);
 
-async function talkNow() {
-  if (!current || isEmpty()) return;
+// message i's wrapper: in a frame or not, its edges, its foot
+function decorate(wrap, i) {
+  wrap.classList.remove("framed", "f-top", "f-bot");
+  for (const n of [...wrap.children]) if (n.classList.contains("f-handle") || n.classList.contains("frame-foot")) n.remove();
+  const f = frames.find((x) => inFrame(x, msgs[i]));
+  if (!f) return;
+  const [top, bottom] = handlesOf(f);
+  wrap.classList.add("framed");
+  if (frameTop(f, i)) {
+    wrap.classList.add("f-top");
+    wrap.appendChild(top);
+  }
+  if (frameBottom(f, i)) {
+    wrap.classList.add("f-bot");
+    wrap.append(footOf(f), bottom);
+  }
+}
+
+function refreshFrames() {
+  const items = $("msgs").children;
+  for (let i = 0; i < items.length; i++) decorate(items[i], i);
+  for (const n of feet.values()) countFoot(n);
+  drawPrivates();
+}
+
+function handlesOf(f) {
+  if (!handles.has(f.id)) handles.set(f.id, [handle(f, "top"), handle(f, "bot")]);
+  return handles.get(f.id);
+}
+
+// an edge you drag over the messages: the frame takes in what it passes
+function handle(f, side) {
+  const h = el("div", "f-handle " + side);
+  h.title = side === "top" ? t("Drag up to take in earlier messages") : t("Drag down to take in later messages");
+  h.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    const box = $("messages");
+    let y = e.clientY;
+    document.body.classList.add("frame-drag");
+    const pick = () => {
+      const r = box.getBoundingClientRect();
+      if (y < r.top + 40) box.scrollTop -= 14;
+      else if (y > r.bottom - 40) box.scrollTop += 14;
+      const items = [...$("msgs").children];
+      let j = items.findIndex((n) => n.getBoundingClientRect().bottom > y);
+      if (j < 0) j = items.length - 1;
+      if (!msgs[j]) return;
+      const id = side === "top" ? Math.min(msgs[j].id, f.last) : Math.max(msgs[j].id, f.first);
+      if (id === (side === "top" ? f.first : f.last)) return;
+      if (side === "top") f.first = id;
+      else f.last = id;
+      refreshFrames();
+    };
+    const timer = setInterval(pick, 60);
+    const move = (ev) => { y = ev.clientY; pick(); };
+    const up = () => {
+      clearInterval(timer);
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      document.body.classList.remove("frame-drag");
+      invoke("frame_span", { id: f.id, first: f.first, last: f.last }).catch((err) => toast(String(err)));
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  });
+  return h;
+}
+
+function footOf(f) {
+  if (!feet.has(f.id)) feet.set(f.id, buildFoot(f));
+  return feet.get(f.id);
+}
+
+function buildFoot(f) {
+  const foot = el("div", "frame-foot");
+  foot.frame = f;
+  const head = el("div", "ff-head");
+  const close = el("button", "icon-btn");
+  close.title = t("Close this conversation");
+  close.appendChild(icon("x"));
+  close.addEventListener("click", () => closeFrame(f));
+  head.append(icon("sparkle"), el("b", null, "Claude"), el("span", "ff-count"), el("span", "ff-only", t("· only you see this")), close);
+  const lines = el("div", "ff-lines");
+  const box = el("div", "ff-box");
+  const input = el("textarea");
+  input.rows = 1;
+  input.placeholder = t("Ask Claude about these messages");
+  const fit = () => {
+    input.style.height = "auto";
+    input.style.height = Math.min(input.scrollHeight, 140) + "px";
+  };
+  input.addEventListener("input", fit);
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      frameAsk(f, foot);
+    } else if (e.key === "Escape") input.blur();
+  });
+  const send = el("button", "icon-btn");
+  send.title = t("Ask Claude (Enter)");
+  send.appendChild(icon("paper-plane-right"));
+  send.addEventListener("click", () => frameAsk(f, foot));
+  box.append(input, send);
+  foot.append(head, lines, box);
+  fillFoot(foot);
+  return foot;
+}
+
+function countFoot(foot) {
+  const n = msgs.filter((m) => inFrame(foot.frame, m)).length;
+  foot.querySelector(".ff-count").textContent = n === 1 ? t("about 1 message") : t("about {0} messages", { 0: n });
+}
+
+function fillFoot(foot) {
+  const f = foot.frame;
+  const mine = privates.filter((p) => p.frame === f.id);
+  const lines = foot.querySelector(".ff-lines");
+  lines.replaceChildren(...mine.map(frameLine));
+  if (!mine.length && !frameBusy.has(f.id)) lines.appendChild(el("div", "ff-hint", t("Drag the frame's edges to take in the messages Claude should look at, then ask.")));
+  if (frameBusy.has(f.id)) {
+    const wait = el("div", "fl by-claude wait");
+    const dots = el("span", "dots");
+    dots.append(el("i"), el("i"), el("i"));
+    wait.append(sparkleAvatar(), dots, el("span", null, t("Claude is reading…")));
+    lines.appendChild(wait);
+  }
+  countFoot(foot);
+}
+
+function sparkleAvatar() {
+  const a = el("span", "ff-av");
+  a.appendChild(icon("sparkle"));
+  return a;
+}
+
+function frameLine(p) {
+  const row = el("div", "fl by-" + p.role);
+  const bubble = el("div", "fb");
+  const body = el("div", "body");
+  body.innerHTML = p.html; // sanitized in Rust
+  const tools = el("div", "fl-tools");
+  if (p.role === "draft") {
+    bubble.appendChild(el("div", "fl-what", t("Draft by Claude")));
+    tools.appendChild(itemButton(t("Use in the box"), t("Edit and send it yourself"), async () => {
+      setEditor(p.html);
+      compose.focus();
+      await invoke("remove_private", { id: p.id }).catch(() => {});
+      loadPrivates(current);
+    }));
+  }
+  tools.append(
+    itemButton(t("Copy"), t("Copy the text"), () => { copy(p.markdown); toast(t("Copied")); }),
+    itemButton(t("Remove"), t("Remove this line"), async () => {
+      await invoke("remove_private", { id: p.id }).catch((e) => toast(String(e)));
+      loadPrivates(current);
+    }),
+  );
+  bubble.append(body, tools);
+  if (p.role !== "me") row.appendChild(sparkleAvatar());
+  row.appendChild(bubble);
+  return row;
+}
+
+async function openFrame(m) {
+  if (!LIVE || !current || !m) return;
+  try {
+    const f = await invoke("frame_open", { conv: current.id, msg: m.id });
+    frames.push(f);
+    refreshFrames();
+    markClaude(current);
+    const foot = footOf(f);
+    foot.scrollIntoView({ block: "nearest" });
+    foot.querySelector("textarea").focus();
+  } catch (e) {
+    toast(`✦ ${e}`);
+  }
+}
+
+function closeFrame(f) {
+  const go = async () => {
+    await invoke("frame_close", { id: f.id }).catch((e) => toast(String(e)));
+    frames = frames.filter((x) => x !== f);
+    feet.delete(f.id);
+    handles.delete(f.id);
+    privates = privates.filter((p) => p.frame !== f.id);
+    refreshFrames();
+    if (current) markClaude(current);
+  };
+  if (!privates.some((p) => p.frame === f.id)) return go();
+  confirmDialog(t("Close this conversation with Claude? Its lines go with it."), t("Close it"), go);
+}
+
+async function frameAsk(f, foot) {
+  const input = foot.querySelector("textarea");
+  const text = input.value.trim();
   const c = current;
-  const text = compose.innerText.trim();
-  if (talkBusy.has(c.id)) return toast(t("✦ Claude is still answering"));
+  if (!text || !c) return;
+  if (frameBusy.has(f.id)) return toast(t("✦ Claude is still answering"));
   let said;
   try {
-    said = await invoke("talk_say", { conv: c.id, text });
+    said = await invoke("frame_say", { id: f.id, text });
   } catch (e) {
     return toast(`✦ ${e}`);
   }
-  setEditor("");
-  if (said.kind === "dir") return toast(t("✦ This chat's talkback runs in {0}", { 0: said.note }));
+  input.value = "";
+  input.style.height = "auto";
+  if (said.kind === "dir") return toast(t("✦ This chat's conversations with Claude run in {0}", { 0: said.note }));
   if (said.kind === "dirall") return toast(t("✦ Talkbacks without a folder of their own run in {0}", { 0: said.note }));
-  if (said.kind === "new") return toast(t("✦ The next line starts a new conversation with Claude"));
-  if (said.kind === "summary") {
-    const span = text.replace(/^\/summary/, "").trim();
-    return summarize(c, span, span || t("the last 80 messages"));
-  }
-  talkBusy.add(c.id);
-  if (current === c) {
-    privates.push(said.row);
-    drawPrivates();
-    markClaude(c);
-    $("messages").scrollTop = $("messages").scrollHeight;
-  }
+  if (said.kind === "new") return toast(t("✦ The next question starts a new conversation with Claude"));
+  frameBusy.add(f.id);
+  privates.push(said.row);
+  fillFoot(foot);
+  markClaude(c);
   try {
-    const rows = await invoke("talk_answer", { conv: c.id, text });
-    talkBusy.delete(c.id);
-    if (current !== c) {
+    const rows = await invoke("frame_answer", { id: f.id, text });
+    if (current === c) privates = rows;
+    else {
       c.claude = rows.some((p) => p.role === "draft") ? 2 : 1;
       drawChats();
-      return toast(t("✦ Claude answered about {0}", { 0: c.title }));
+      toast(t("✦ Claude answered about {0}", { 0: c.title }));
     }
-    privates = rows;
   } catch (e) {
-    talkBusy.delete(c.id);
     toast(`✦ ${e}`);
   }
+  frameBusy.delete(f.id);
   if (current === c) {
-    drawPrivates();
+    fillFoot(foot);
     markClaude(c);
-    $("messages").scrollTop = $("messages").scrollHeight;
   }
 }
+
+// Ctrl+T: a frame on the last message (or the box of one already there)
+document.addEventListener("keydown", (e) => {
+  if (!(e.ctrlKey && !e.altKey && e.key.toLowerCase() === "t") || !current || current.fresh) return;
+  e.preventDefault();
+  const last = [...msgs].reverse().find((m) => !m.event && !m.pending && !m.failed);
+  const f = last && frames.find((x) => inFrame(x, last));
+  if (f) footOf(f).querySelector("textarea").focus();
+  else openFrame(last);
+});
 
 // ---- people ------------------------------------------------------------------
 // Presence and the profile card, a group's members, new chats and groups,
@@ -1791,6 +1984,7 @@ function item(i) {
   const row = m.event ? drawEvent(m) : drawMessage(m, first);
   if (last) row.classList.add("last");
   wrap.appendChild(row);
+  if (frames.length) decorate(wrap, i);
   return wrap;
 }
 
@@ -1992,6 +2186,11 @@ function actions(m) {
   quote.appendChild(icon(m.mine ? "pencil-simple" : "quotes"));
   quote.addEventListener("click", () => setContext(m.mine ? "edit" : "reply", m));
   bar.appendChild(quote);
+  const ask = el("button", "qr ai");
+  ask.title = t("Ask Claude about this");
+  ask.appendChild(icon("sparkle"));
+  ask.addEventListener("click", () => openFrame(m));
+  bar.appendChild(ask);
   const more = el("button", "qr more");
   more.title = t("More options");
   more.appendChild(icon("dots-three"));
@@ -2046,6 +2245,7 @@ function messageMenu(m, anchor) {
       redrawMsg(m);
     }) },
     { icon: "alarm", label: t("Remind me"), sub: () => remindItems(m) },
+    { icon: "sparkle", label: t("Ask Claude about this"), act: () => openFrame(m) },
     m.mine && { icon: "trash", label: t("Delete"), hint: "Del", act: () => confirmDialog(t("Delete this message?"), t("Delete"), () => act(t("Deleted"), "delete", { conv, id }, () => {
       m.deleted = true;
       redrawMsg(m);
@@ -2536,7 +2736,7 @@ compose.addEventListener("input", () => {
   placeholder();
   mentionPopup();
   // Teams repeats "typing" while it goes on; every 3 s is enough
-  if (current && !talk && !isEmpty() && Date.now() - typingSent > 3000) {
+  if (current && !isEmpty() && Date.now() - typingSent > 3000) {
     typingSent = Date.now();
     invoke("typing", { conv: current.id }).catch(() => {});
   }
@@ -2548,14 +2748,11 @@ compose.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.isComposing && (e.ctrlKey || (!e.shiftKey && !fmt))) {
     // with the formatting bar open Enter is a new line and Ctrl+Enter sends, as in Teams
     e.preventDefault();
-    if (talk) talkNow();
-    else sendNow();
-  } else if (e.key === "Escape" && talk) {
-    setTalk(false);
+    sendNow();
   } else if (e.key === "Escape" && context) {
     if (context.kind === "edit") setEditor("");
     setContext(null);
-  } else if (e.key === "ArrowUp" && isEmpty() && LIVE && !talk) {
+  } else if (e.key === "ArrowUp" && isEmpty() && LIVE) {
     // as in Teams: up in an empty box edits your last message
     const last = [...msgs].reverse().find((m) => m.mine && !m.event && !m.deleted && !m.pending && !m.failed);
     if (last) {
@@ -2587,7 +2784,7 @@ compose.addEventListener("paste", async (e) => {
 });
 
 const escapeHtml = (t) => t.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
-$("send").addEventListener("click", () => (talk ? talkNow() : sendNow()));
+$("send").addEventListener("click", () => sendNow());
 
 // ---- formatting --------------------------------------------------------------
 
@@ -2854,8 +3051,6 @@ function drawAttachments() {
 let context = null; // { kind: "reply" | "edit", m }
 
 function setContext(kind, m) {
-  // replying or editing is talking to the chat
-  if (kind && talk) setTalk(false);
   context = kind ? { kind, m } : null;
   const bar = $("context");
   bar.hidden = !context;
@@ -2910,8 +3105,7 @@ function scheduleDialog() {
 }
 
 async function sendNow(atMs) {
-  // the talkback never sends to Teams
-  if (talk || !LIVE || !current || (isEmpty() && !attachments.length)) return;
+  if (!LIVE || !current || (isEmpty() && !attachments.length)) return;
   const chat = current;
   const ctx = context;
   const { html: raw, people } = composed();

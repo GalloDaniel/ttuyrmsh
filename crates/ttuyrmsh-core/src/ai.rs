@@ -13,7 +13,7 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-use crate::cache::Cache;
+use crate::cache::{Cache, Frame};
 
 /// The command: `TTUYRMSH_CLAUDE` when set, else `claude` on the PATH.
 fn claude() -> String {
@@ -235,41 +235,53 @@ impl Talk {
     }
 }
 
-/// The talkback's instructions: who it helps and with which chat.
+/// A frame's instructions: who it helps, with which chat.
 pub fn talk_system(name: &str, title: &str, conv: &str) -> String {
     format!(
-        "You are {name}'s private assistant inside ttuyrmsh, a client for Microsoft Teams. This conversation is about the Teams chat \"{title}\" (chat id {conv}). Read it with the ttuyrmsh tools (read_chat, search_messages) when you need it. Nothing you write is sent to Teams: only {name} sends. When you propose a reply for the chat, write it once between <reply> and </reply>, in Markdown, ready to send as {name}."
+        "You are {name}'s private assistant inside ttuyrmsh, a client for Microsoft Teams. This conversation is about some messages of the Teams chat \"{title}\" (chat id {conv}): {name} framed them, and they come with the first question, and again whenever {name} changes the frame. Read more of the chat with the ttuyrmsh tools (read_chat, search_messages) only when those are not enough. Nothing you write is sent to Teams: only {name} sends. When you propose a reply for the chat, write it once between <reply> and </reply>, in Markdown, ready to send as {name}."
     )
 }
 
-/// One talkback turn about `conv` (your line already in the cache): the
-/// chat's Claude Code session, resumed (or started), in the chat's folder
-/// (else `dir`); its answer and the reply it proposes kept as private lines.
-pub async fn talk(cache: &Cache, conv: &str, text: &str, system: String, mcp: PathBuf, dir: Option<PathBuf>) -> Result<()> {
-    let session = cache.meta(&session_key(conv)).ok().flatten().filter(|s| !s.is_empty());
+/// The question as Claude gets it: the framed messages first when Claude
+/// has not seen this span yet.
+pub fn frame_prompt(frame: &Frame, transcript: &str, text: &str) -> String {
+    if frame.sent == frame.span() {
+        return text.to_string();
+    }
+    let what = if frame.sent.is_empty() { "The messages this is about" } else { "The frame changed; the messages this is about now" };
+    format!("{what} (\"[time] Name: text\"):\n\n{transcript}\n{text}")
+}
+
+/// One turn in frame `id` (your line already in it): its Claude Code
+/// session, resumed (or started), in the chat's folder (else the default
+/// one, else `dir`), told about the framed messages (`transcript`) when it
+/// has not seen them; its answer and the reply it proposes kept in the
+/// frame.
+pub async fn talk_frame(cache: &Cache, id: i64, text: &str, transcript: &str, system: String, mcp: PathBuf, dir: Option<PathBuf>) -> Result<()> {
+    let frame = cache.frame(id)?.ok_or_else(|| anyhow!("that conversation with Claude was closed"))?;
     let folder = |k: &str| cache.meta(k).ok().flatten().map(PathBuf::from).filter(|d| d.is_dir());
-    let dir = folder(&dir_key(conv)).or_else(|| folder(&dir_key("*"))).or(dir);
-    let (id, resume) = match session {
-        Some(id) => (id, true),
-        None => (new_uuid(), false),
-    };
-    let mut ask_ = Ask { session: Some((id.clone(), resume)), dir, system: Some(system), mcp: Some(mcp) };
-    let answer = match ask(text, &ask_).await {
-        // the session is gone (another account, another folder): a new one
+    let dir = folder(&dir_key(&frame.conv)).or_else(|| folder(&dir_key("*"))).or(dir);
+    let resume = !frame.session.is_empty();
+    let mut sent = frame.clone();
+    let mut ask_ = Ask { session: Some((if resume { frame.session.clone() } else { new_uuid() }, resume)), dir, system: Some(system), mcp: Some(mcp) };
+    let answer = match ask(&frame_prompt(&frame, transcript, text), &ask_).await {
+        // the session is gone (another account, another folder): a new one,
+        // told about the messages again
         Err(e) if resume && e.to_string().contains("No conversation found") => {
-            let id = new_uuid();
-            ask_.session = Some((id, false));
-            ask(text, &ask_).await?
+            sent.sent.clear();
+            ask_.session = Some((new_uuid(), false));
+            ask(&frame_prompt(&sent, transcript, text), &ask_).await?
         }
         r => r?,
     };
-    cache.set_meta(&session_key(conv), answer.session.as_deref().unwrap_or(&id))?;
+    let session = answer.session.clone().or_else(|| ask_.session.map(|s| s.0)).unwrap_or_default();
+    cache.set_frame_session(id, &session, &frame.span())?;
     let (said, reply) = split_reply(&answer.text);
     if !said.is_empty() {
-        cache.add_private(conv, "claude", &said)?;
+        cache.add_frame_line(&frame, "claude", &said)?;
     }
     if let Some(r) = reply {
-        cache.add_private(conv, "draft", &r)?;
+        cache.add_frame_line(&frame, "draft", &r)?;
     }
     Ok(())
 }
@@ -381,33 +393,40 @@ pub fn summary_prompt(title: &str, transcript: &str) -> String {
 mod tests {
     use super::*;
 
-    /// A talkback turn through a stand-in for Claude Code: the session it
-    /// keeps, the folder it runs in, Claude's line and the reply it proposes.
+    /// A frame's turns through a stand-in for Claude Code: the session it
+    /// keeps, the folder it runs in, the messages sent only when new,
+    /// Claude's line and the reply it proposes.
     #[cfg(unix)]
     #[test]
-    fn talks_about_a_chat() {
+    fn talks_in_a_frame() {
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("ttuyrmsh-talk-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let fake = dir.join("claude");
-        // it answers with its folder and arguments, and a reply
-        std::fs::write(&fake, "#!/bin/sh\ncat >/dev/null\nprintf '{\"result\":\"in %s: %s\\\\n<reply>Oi, Ana!</reply>\",\"session_id\":\"s-9\"}' \"$(pwd)\" \"$1 $4 $5\"\n").unwrap();
+        // it answers with its folder, arguments and how many lines it got
+        std::fs::write(&fake, "#!/bin/sh\nn=$(wc -l)\nprintf '{\"result\":\"in %s: %s (%s)\\\\n<reply>Oi, Ana!</reply>\",\"session_id\":\"s-9\"}' \"$(pwd)\" \"$1 $4 $5\" $n\n").unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::env::set_var("TTUYRMSH_CLAUDE", &fake);
         let cache = Cache::in_memory().unwrap();
-        cache.set_meta(&dir_key("19:a"), &dir.display().to_string()).unwrap();
+        cache.set_meta(&dir_key("*"), &dir.display().to_string()).unwrap();
+        let f = cache.open_frame("19:a", 10).unwrap();
         let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
-        rt.block_on(talk(&cache, "19:a", "what does Ana want?", talk_system("Mia", "Ana", "19:a"), dir.join("m.json"), None)).unwrap();
-        rt.block_on(talk(&cache, "19:a", "and then?", String::new(), dir.join("m.json"), None)).unwrap();
+        let said = |text| rt.block_on(talk_frame(&cache, f.id, text, "[10:00] Ana: a\n[10:01] Ana: b\n", talk_system("Mia", "Ana", "19:a"), dir.join("m.json"), None)).unwrap();
+        said("what does Ana want?");
+        said("and then?");
+        cache.set_frame_span(f.id, 5, 10).unwrap();
+        said("now?");
         std::env::remove_var("TTUYRMSH_CLAUDE");
         let lines = cache.privates("19:a").unwrap();
+        assert!(lines.iter().all(|p| p.frame == Some(f.id)));
         let roles: Vec<&str> = lines.iter().map(|p| p.role.as_str()).collect();
-        assert_eq!(roles, ["claude", "draft", "claude", "draft"]);
-        // the first turn starts a session with a new id, the second resumes Claude's
+        assert_eq!(roles, ["claude", "draft", "claude", "draft", "claude", "draft"]);
+        // a new session told about the messages; resumed, told only when they change
         assert!(lines[0].text.starts_with(&format!("in {}: -p --session-id", dir.display())), "{}", lines[0].text);
-        assert!(lines[2].text.ends_with("-p --resume s-9"), "{}", lines[2].text);
+        assert!(lines[0].text.ends_with("(5)") && lines[2].text.ends_with("-p --resume s-9 (0)") && lines[4].text.ends_with("(5)"), "{lines:?}");
         assert_eq!(lines[1].text, "Oi, Ana!");
-        assert_eq!(cache.meta(&session_key("19:a")).unwrap().as_deref(), Some("s-9"));
+        let f = cache.frame(f.id).unwrap().unwrap();
+        assert_eq!((f.session.as_str(), f.sent.as_str()), ("s-9", "5-10"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

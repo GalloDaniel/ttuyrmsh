@@ -725,6 +725,20 @@ there when the other needs it. Checked items are done in the GUI.
       and skills; Claude Code's auto mode for what would ask (sending,
       reacting and saving drafts to Teams stay refused). A session another
       account or folder doesn't know starts again
+- [x] Frames instead of a chat-wide talkback (2026-12-16): a conversation
+      with Claude is about some of the chat's messages. Opened on one
+      (GUI: the ✦ in its hover bar or ⋯ menu, Ctrl+T on the last; TUI: `t`
+      on a selected message, Ctrl+T in the box), it starts with that
+      message alone and you pull its edges (GUI: drag the top or bottom
+      handle; TUI: `[` or `]` on another message). Each frame is its own
+      Claude Code session; the framed messages go with the first question
+      and again when the frame changes. Its lines sit under its last
+      message, inside the frame: the GUI draws a box with bubbles and a
+      small box of its own (the main box stays Teams'); the TUI a bar along
+      the lines, and the main box talks to the active frame (purple, Esc
+      leaves, `/close` closes it). Cache: a `frames` table and a `frame`
+      column on the private lines; lines in no frame (summaries, an agent's
+      drafts, the older talkback) stay at their time
 
 
 - **Benchmark against Teams web**, same machine, same chats: start-up

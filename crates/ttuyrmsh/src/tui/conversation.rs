@@ -383,6 +383,14 @@ impl App {
                 self.open_message_menu(x, y);
             }
             KeyCode::Char('z') => self.compact = !self.compact,
+            // Claude about it: a frame around it; its edges here
+            KeyCode::Char('t') => {
+                if let Some(m) = self.selected_message() {
+                    self.frame_on(&m);
+                }
+            }
+            KeyCode::Char('[') => self.pull_frame(true),
+            KeyCode::Char(']') => self.pull_frame(false),
             KeyCode::Char('o') => self.open_in_browser(),
             KeyCode::Char(c @ '1'..='6') => {
                 let (key, _) = QUICK[c as usize - '1' as usize];
@@ -802,11 +810,13 @@ impl App {
         let reminded: HashSet<String> = self.reminders.iter().filter(|r| !r.is_done() && r.conversation == id).map(|r| r.message_id.clone()).collect();
         self.animating.store(!typing.is_empty(), std::sync::atomic::Ordering::Relaxed);
         let seen = self.seen_label(&id);
+        let frames = self.frame_marks(&id);
         let opts = bubbles::Opts {
             me: &self.me,
             me_name: &self.display_name,
             names: &self.names,
-            width,
+            // a frame's bar takes two columns
+            width: if frames.is_empty() { width } else { width.saturating_sub(2) },
             selected,
             group: conv.as_ref().is_some_and(|c| c.kind() != ConversationKind::OneOnOne),
             compact: self.compact,
@@ -822,6 +832,7 @@ impl App {
             read_up_to: self.unread_from.as_ref().filter(|(c, _)| *c == id).map(|(_, h)| *h),
             seen: seen.as_deref(),
             previews: self.previews.on,
+            frames: &frames,
         };
         let rendered = match self.history.get(&id) {
             Some(h) => bubbles::render(&self.with_privates(&id, h), &opts),

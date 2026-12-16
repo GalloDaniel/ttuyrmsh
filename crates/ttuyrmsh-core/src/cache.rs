@@ -104,6 +104,9 @@ CREATE INDEX IF NOT EXISTS events_start ON events (start);";
 /// What only you see, by chat: your talkback lines to Claude ("me"),
 /// Claude's ("claude") and replies drafted for you ("draft"), from the TUI
 /// or from an agent through `ttuyrmsh mcp`. Never sent. Made when missing.
+/// A frame is a session with Claude about some of the chat's messages
+/// (`first` to `last`, their ids), its lines in `private` with its id in
+/// `frame`; `sent` is the span Claude last saw ("first-last").
 const PRIVATE_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS private (
     id   INTEGER PRIMARY KEY,
@@ -112,7 +115,17 @@ CREATE TABLE IF NOT EXISTS private (
     role TEXT NOT NULL,
     text TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS private_conv ON private (conv, ts);";
+CREATE INDEX IF NOT EXISTS private_conv ON private (conv, ts);
+CREATE TABLE IF NOT EXISTS frames (
+    id      INTEGER PRIMARY KEY,
+    conv    TEXT NOT NULL,
+    first   INTEGER NOT NULL,
+    last    INTEGER NOT NULL,
+    session TEXT NOT NULL DEFAULT '',
+    sent    TEXT NOT NULL DEFAULT '',
+    created INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS frames_conv ON frames (conv);";
 
 /// Our own layer on top of Teams, only here: a nickname ("nick") for a
 /// person (MRI) or a chat (id), tags ("tag", several a key) on them, a due
@@ -131,11 +144,35 @@ CREATE TABLE IF NOT EXISTS own (
 pub struct Private {
     pub id: i64,
     pub conv: String,
+    /// the frame it belongs to, if any
+    pub frame: Option<i64>,
     /// ms: where it sits among the chat's messages
     pub ts: i64,
     pub role: String,
     /// Markdown
     pub text: String,
+}
+
+/// A session with Claude about some of a chat's messages (see
+/// `PRIVATE_SCHEMA`).
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Frame {
+    pub id: i64,
+    pub conv: String,
+    /// the first and last message it takes in (ids)
+    pub first: u64,
+    pub last: u64,
+    /// its Claude Code session ("" before the first question)
+    pub session: String,
+    /// the span Claude last saw, "first-last"
+    pub sent: String,
+    pub created: i64,
+}
+
+impl Frame {
+    pub fn span(&self) -> String {
+        format!("{}-{}", self.first, self.last)
+    }
 }
 
 /// Bumped when the tables or `DICT` change. Version 2 is converted (it
@@ -286,6 +323,11 @@ impl Cache {
         conn.execute_batch(SEARCH_SCHEMA)?;
         conn.execute_batch(EVENTS_SCHEMA)?;
         conn.execute_batch(PRIVATE_SCHEMA)?;
+        // frames came after the private lines
+        let has_frame: bool = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('private') WHERE name = 'frame'", [], |r| r.get::<_, i64>(0))? > 0;
+        if !has_frame {
+            conn.execute_batch("ALTER TABLE private ADD COLUMN frame INTEGER;")?;
+        }
         conn.execute_batch(OWN_SCHEMA)?;
         Ok(Self { conn: Mutex::new(conn), nums: Mutex::new(HashMap::new()) })
     }
@@ -390,20 +432,85 @@ impl Cache {
     /// Keeps a private line for chat `conv`, now (a millisecond after the
     /// chat's last one, so two never share a time).
     pub fn add_private(&self, conv: &str, role: &str, text: &str) -> Result<Private> {
+        self.add_line(conv, None, role, text)
+    }
+
+    fn add_line(&self, conv: &str, frame: Option<i64>, role: &str, text: &str) -> Result<Private> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let now = chrono::Utc::now().timestamp_millis();
         let last: Option<i64> = conn.query_row("SELECT MAX(ts) FROM private WHERE conv = ?1", params![conv], |r| r.get(0))?;
         let ts = last.map_or(now, |l| now.max(l + 1));
-        conn.execute("INSERT INTO private (conv, ts, role, text) VALUES (?1, ?2, ?3, ?4)", params![conv, ts, role, text])?;
-        Ok(Private { id: conn.last_insert_rowid(), conv: conv.to_string(), ts, role: role.to_string(), text: text.to_string() })
+        conn.execute("INSERT INTO private (conv, ts, role, text, frame) VALUES (?1, ?2, ?3, ?4, ?5)", params![conv, ts, role, text, frame])?;
+        Ok(Private { id: conn.last_insert_rowid(), conv: conv.to_string(), frame, ts, role: role.to_string(), text: text.to_string() })
     }
 
     /// Chat `conv`'s private lines, oldest first.
     pub fn privates(&self, conv: &str) -> Result<Vec<Private>> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let mut st = conn.prepare("SELECT id, conv, ts, role, text FROM private WHERE conv = ?1 ORDER BY ts")?;
-        let rows = st.query_map(params![conv], |r| Ok(Private { id: r.get(0)?, conv: r.get(1)?, ts: r.get(2)?, role: r.get(3)?, text: r.get(4)? }))?;
+        let mut st = conn.prepare("SELECT id, conv, ts, role, text, frame FROM private WHERE conv = ?1 ORDER BY ts")?;
+        let rows = st.query_map(params![conv], |r| Ok(Private { id: r.get(0)?, conv: r.get(1)?, ts: r.get(2)?, role: r.get(3)?, text: r.get(4)?, frame: r.get(5)? }))?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// A new frame in chat `conv` around message `msg` alone.
+    pub fn open_frame(&self, conv: &str, msg: u64) -> Result<Frame> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let created = chrono::Utc::now().timestamp_millis();
+        conn.execute("INSERT INTO frames (conv, first, last, created) VALUES (?1, ?2, ?2, ?3)", params![conv, msg as i64, created])?;
+        Ok(Frame { id: conn.last_insert_rowid(), conv: conv.to_string(), first: msg, last: msg, session: String::new(), sent: String::new(), created })
+    }
+
+    fn frame_row(r: &rusqlite::Row) -> rusqlite::Result<Frame> {
+        Ok(Frame {
+            id: r.get(0)?,
+            conv: r.get(1)?,
+            first: r.get::<_, i64>(2)? as u64,
+            last: r.get::<_, i64>(3)? as u64,
+            session: r.get(4)?,
+            sent: r.get(5)?,
+            created: r.get(6)?,
+        })
+    }
+
+    /// Chat `conv`'s frames, oldest first.
+    pub fn frames(&self, conv: &str) -> Result<Vec<Frame>> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = conn.prepare("SELECT id, conv, first, last, session, sent, created FROM frames WHERE conv = ?1 ORDER BY id")?;
+        let rows = st.query_map(params![conv], Self::frame_row)?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    pub fn frame(&self, id: i64) -> Result<Option<Frame>> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(conn.query_row("SELECT id, conv, first, last, session, sent, created FROM frames WHERE id = ?1", params![id], Self::frame_row).optional()?)
+    }
+
+    /// The messages frame `id` takes in (their ids, either way round).
+    pub fn set_frame_span(&self, id: i64, first: u64, last: u64) -> Result<()> {
+        let (first, last) = (first.min(last), first.max(last));
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        conn.execute("UPDATE frames SET first = ?2, last = ?3 WHERE id = ?1", params![id, first as i64, last as i64])?;
+        Ok(())
+    }
+
+    /// Frame `id`'s Claude Code session, and the span it last saw.
+    pub fn set_frame_session(&self, id: i64, session: &str, sent: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        conn.execute("UPDATE frames SET session = ?2, sent = ?3 WHERE id = ?1", params![id, session, sent])?;
+        Ok(())
+    }
+
+    /// A line in frame `frame` (its chat's, as any private line).
+    pub fn add_frame_line(&self, frame: &Frame, role: &str, text: &str) -> Result<Private> {
+        self.add_line(&frame.conv, Some(frame.id), role, text)
+    }
+
+    /// Closes frame `id`: it and its lines go.
+    pub fn close_frame(&self, id: i64) -> Result<()> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        conn.execute("DELETE FROM private WHERE frame = ?1", params![id])?;
+        conn.execute("DELETE FROM frames WHERE id = ?1", params![id])?;
+        Ok(())
     }
 
     pub fn remove_private(&self, id: i64) -> Result<()> {
@@ -804,6 +911,20 @@ mod tests {
         assert_eq!((marks["19:a"], marks["19:b"]), ((true, false), (false, true)));
         c.remove_private(a.id).unwrap();
         assert_eq!(c.privates("19:a").unwrap().len(), 1);
+        assert_eq!(b.frame, None);
+
+        // a frame: a span of messages, its own lines; closing takes them
+        let f = c.open_frame("19:a", 500).unwrap();
+        c.set_frame_span(f.id, 700, 300).unwrap();
+        let line = c.add_frame_line(&f, "me", "what changed here?").unwrap();
+        assert_eq!(line.frame, Some(f.id));
+        let got = c.frame(f.id).unwrap().unwrap();
+        assert_eq!((got.first, got.last, got.span()), (300, 700, "300-700".to_string()));
+        c.set_frame_session(f.id, "s-1", "300-700").unwrap();
+        assert_eq!(c.frames("19:a").unwrap()[0].session, "s-1");
+        assert_eq!(c.privates("19:a").unwrap().len(), 2);
+        c.close_frame(f.id).unwrap();
+        assert!(c.frames("19:a").unwrap().is_empty() && c.privates("19:a").unwrap().len() == 1);
     }
     use serde_json::json;
 
