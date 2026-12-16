@@ -234,6 +234,7 @@ DICT.es = {
   "Off": "Desactivado",
   "Offline": "Sin conexión",
   "Offline: showing the cache": "Sin conexión: se muestra la caché",
+  "On": "Activado",
   "Only @mentions and calls": "Solo @menciones y llamadas",
   "Only here, on this computer: today, tomorrow, +3, +2w, fri, 20/12. Empty takes it away.": "Solo aquí, en este equipo: today, tomorrow, +3, +2w, fri, 20/12. Vacío lo quita.",
   "Only here: #tag filters the list. Separate with spaces or commas.": "Solo aquí: #etiqueta filtra la lista. Separa con espacios o comas.",

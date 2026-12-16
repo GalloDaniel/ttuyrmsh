@@ -62,14 +62,22 @@ const SECTIONS = [
   ["about", "info", t("About ttuyrmsh")],
 ];
 
+// as Teams': a page under the top bar, the sections on a grey pane at the
+// left (About at its foot), the chosen one's title on top, its groups as
+// cards
 function openSettings(at) {
   closeMenu();
-  const back = el("div", "modal");
-  const card = el("div", "card settings");
+  document.querySelector(".settings-page")?.remove();
+  const back = el("div", "settings-page");
+  const card = back;
   const nav = el("nav", "set-nav");
+  const navHead = el("div", "set-nav-head");
+  navHead.appendChild(el("h2", null, t("Settings")));
   const head = el("div", "set-head");
-  head.appendChild(el("h2", null, t("Settings")));
-  const x = el("button", "icon-btn", "×");
+  const title = el("h2");
+  head.appendChild(title);
+  const x = el("button", "icon-btn");
+  x.appendChild(icon("x"));
   x.title = t("Close (Esc)");
   const close = () => {
     back.remove();
@@ -78,16 +86,17 @@ function openSettings(at) {
   const esc = (e) => e.key === "Escape" && (e.stopPropagation(), close());
   document.addEventListener("keydown", esc, true);
   x.addEventListener("click", close);
-  back.addEventListener("mousedown", (e) => e.target === back && close());
   head.appendChild(x);
   const body = el("div", "set-body");
   const show = (id) => {
-    for (const b of nav.children) b.classList.toggle("on", b.dataset.id === id);
+    for (const b of nav.querySelectorAll(".set-tab")) b.classList.toggle("on", b.dataset.id === id);
+    title.textContent = SECTIONS.find(([s]) => s === id)[2];
     body.replaceChildren(...SECTION_BODY[id]());
     body.scrollTop = 0;
   };
+  nav.appendChild(navHead);
   for (const [id, ic, label] of SECTIONS) {
-    const b = el("button", "set-tab");
+    const b = el("button", "set-tab" + (id === "about" ? " foot" : ""));
     b.dataset.id = id;
     b.append(icon(ic), el("span", null, label));
     b.addEventListener("click", () => show(id));
@@ -96,7 +105,6 @@ function openSettings(at) {
   const main = el("div", "set-main");
   main.append(head, body);
   card.append(nav, main);
-  back.appendChild(card);
   document.body.appendChild(back);
   show(at || "general");
 }
@@ -137,8 +145,13 @@ function toggle(label, hint, on, change) {
   const sw = el("input", "switch");
   sw.type = "checkbox";
   sw.checked = on;
-  sw.addEventListener("change", () => change(sw.checked));
-  row.append(txt, sw);
+  // Teams says the state by the switch
+  const state = el("span", "set-state", on ? t("On") : t("Off"));
+  sw.addEventListener("change", () => {
+    state.textContent = sw.checked ? t("On") : t("Off");
+    change(sw.checked);
+  });
+  row.append(txt, state, sw);
   return row;
 }
 
