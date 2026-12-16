@@ -278,6 +278,7 @@ DICT.pt = {
   "Only you see it, only here. Empty takes it away.": "Só você vê, só aqui. Vazio tira.",
   "Only you see these, kept on this computer": "Só você vê, guardado neste computador",
   "Open in Outlook": "Abrir no Outlook",
+  "Open the meeting's chat": "Abrir o chat da reunião",
   "Opened": "Abriu",
   "Opening the image…": "Abrindo a imagem…",
   "Organizer": "Organizador",

@@ -975,3 +975,8 @@ body.frame-drag, body.frame-drag * { cursor: ns-resize !important; user-select: 
 .ff-end .ico { width: 14px; height: 14px; }
 .ff-end:hover { border-color: var(--ai); color: var(--ai); }
 .ff-head .ff-end .ico { color: inherit; }
+/* the meeting's chat and Join on an event's line, while it goes on */
+.ag-line-acts { display: flex; gap: 6px; margin-top: 6px; }
+.ag-chat { display: inline-flex; align-items: center; gap: 4px; }
+.ag-chat .ico { width: 14px; height: 14px; }
+.ag-live .ag-chat { background: rgba(255, 255, 255, .9); color: var(--brand); }

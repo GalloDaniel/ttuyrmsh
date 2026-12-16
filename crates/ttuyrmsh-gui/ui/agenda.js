@@ -161,13 +161,13 @@ function drawDays(list, from, days) {
   from = from || agenda.day;
   days = days || 7;
   list.shownTo = +addDays(from, days);
-  // the meeting going on, or the next one within 15 minutes: a card
-  // the meeting on now: of those started, the latest one (a long block
-  // started at 10:00 does not hide the 11:10 daily); else the one starting
-  // within 15 minutes
-  const near = agenda.events.filter((e) => busy(e) && !e.all_day && e.start_ms - 15 * 60e3 <= now && now < e.end_ms);
-  const started = near.filter((e) => e.start_ms <= now);
-  const live = started.length ? started.reduce((a, b) => (b.start_ms > a.start_ms ? b : a)) : near[0];
+  // the card: the meeting starting within 15 minutes, else the one that
+  // started last, while in its first 30 minutes (a 10:00-12:30 block does
+  // not keep it all morning; it keeps its Join on its line)
+  const on = agenda.events.filter((e) => busy(e) && !e.all_day && !e.cancelled && now < e.end_ms);
+  const soon = on.filter((e) => e.start_ms > now && e.start_ms - 15 * 60e3 <= now).sort((a, b) => a.start_ms - b.start_ms)[0];
+  const started = on.filter((e) => e.start_ms <= now && now - e.start_ms < 30 * 60e3);
+  const live = soon || (started.length ? started.reduce((a, b) => (b.start_ms > a.start_ms ? b : a)) : null);
   for (let i = 0; i < days; i++) {
     const d = addDays(from, i);
     const evs = agenda.events.filter((e) => +evDay(e) === +d).sort((a, b) => b.all_day - a.all_day || a.start_ms - b.start_ms);
@@ -193,6 +193,13 @@ function eventLine(ev) {
   if (ev.recurring) title.appendChild(icon("arrows-clockwise"));
   what.append(title, el("div", "ag-sub", subtitle(ev)));
   row.append(when, el("span", "ag-bar"), what);
+  // going on now, without the card: its Join and chat on its line
+  const now = Date.now();
+  if (!ev.all_day && !ev.cancelled && ev.start_ms <= now && now < ev.end_ms && (ev.join_url || meetingChat(ev))) {
+    const acts = el("div", "ag-line-acts");
+    meetingButtons(ev, acts, "small");
+    what.appendChild(acts);
+  }
   row.addEventListener("click", () => openDetail(ev));
   return row;
 }
@@ -216,14 +223,7 @@ function liveCard(ev) {
   const top = el("div", "ag-card-top");
   const title = el("div", "ag-title", ev.subject);
   top.appendChild(title);
-  if (ev.join_url) {
-    const join = el("span", "btn primary small", t("Join"));
-    join.addEventListener("click", (e) => {
-      e.stopPropagation();
-      joinEvent(ev);
-    });
-    top.appendChild(join);
-  }
+  meetingButtons(ev, top, "small");
   const people = el("div", "ag-people");
   for (const [name] of ev.guests.slice(0, 3)) people.appendChild(avatar(name || "?", "one"));
   if (ev.guests.length > 3) people.appendChild(el("span", "more", "+" + (ev.guests.length - 3)));
@@ -231,6 +231,40 @@ function liveCard(ev) {
   body.addEventListener("click", () => openDetail(ev));
   card.append(when, body);
   return card;
+}
+
+// a Teams meeting's chat: Outlook's, else from its join link (…/meetup-join/19:meeting_…@thread.v2/…)
+function meetingChat(ev) {
+  if (ev.chat) return ev.chat;
+  let url = ev.join_url || "";
+  try {
+    url = decodeURIComponent(url);
+  } catch {}
+  const m = /(19:meeting_[^/?#@]+@thread\.v2)/.exec(url);
+  return m ? m[1] : null;
+}
+
+// the meeting's chat and Join, as buttons in `box`
+function meetingButtons(ev, box, size) {
+  const conv = meetingChat(ev);
+  if (conv) {
+    const chat = el("span", "btn " + size + " ag-chat");
+    chat.title = t("Open the meeting's chat");
+    chat.append(icon("chat-circle-text"), el("span", null, t("Chat")));
+    chat.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openById(conv, ev.subject, "meeting");
+    });
+    box.appendChild(chat);
+  }
+  if (ev.join_url && !ev.cancelled) {
+    const join = el("span", "btn primary " + size, t("Join"));
+    join.addEventListener("click", (e) => {
+      e.stopPropagation();
+      joinEvent(ev);
+    });
+    box.appendChild(join);
+  }
 }
 
 function joinEvent(ev) {
@@ -274,11 +308,7 @@ function drawDetail(ev) {
   const sub = subtitle(ev);
   if (sub) body.appendChild(el("p", "ag-line", sub));
   const acts = el("div", "ag-acts");
-  if (ev.join_url && !ev.cancelled) {
-    const join = el("button", "btn primary", t("Join"));
-    join.addEventListener("click", () => joinEvent(ev));
-    acts.appendChild(join);
-  }
+  meetingButtons(ev, acts, "");
   if (ev.response !== "organizer" && !ev.cancelled) {
     const [label, cls] = ANSWER()[ev.response] || ANSWER().none;
     const rsvp = el("button", "btn rsvp " + cls);
