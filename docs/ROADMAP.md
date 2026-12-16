@@ -753,8 +753,9 @@ there when the other needs it. Checked items are done in the GUI.
       streams (`--output-format stream-json --verbose`): the tools Claude
       calls show as they come (GUI: the steps and the time under the
       question; TUI: the last step in the box's title). End: a frame's
-      "End", or the chat's menu "End conversations with Claude" (all its
-      frames and lines go, and the mark in the chat list).
+      "End" (TUI: `/end`), or the chat's menu "End conversations with
+      Claude" (TUI: `/end all`): all its frames and lines go, and the
+      mark in the chat list.
 
 
 - **Benchmark against Teams web**, same machine, same chats: start-up

@@ -233,12 +233,26 @@ impl App {
             return;
         };
         // its own commands
-        if text.trim() == "/close" {
-            let _ = cache.close_frame(frame.id);
+        // /end: this one (stopping Claude); /end all: all of the chat's,
+        // summaries too (its mark leaves the chat list), as the GUI's
+        let cmd = text.trim();
+        if matches!(cmd, "/close" | "/end" | "/end all") {
+            let ended = if cmd == "/end all" {
+                cache.end_claude(&conv).unwrap_or_default()
+            } else {
+                let _ = cache.close_frame(frame.id);
+                vec![frame.id]
+            };
+            for id in &ended {
+                ai::stop(&ai::frame_tag(*id));
+                self.talkback.asking.remove(id);
+                self.talkback.since.remove(id);
+            }
             self.talkback.active = None;
             self.clear_input();
             self.load_privates(&conv);
-            self.status = "✦ that conversation with Claude is closed".into();
+            self.talkback.marks = cache.private_marks().unwrap_or_default();
+            self.status = if cmd == "/end all" { "✦ all conversations with Claude here ended" } else { "✦ that conversation with Claude ended" }.into();
             return;
         }
         match ai::Talk::parse(&text) {
