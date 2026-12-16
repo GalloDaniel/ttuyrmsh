@@ -26,6 +26,13 @@ class Screen:
             return
         if self.x >= self.cols:
             return
+        row = self.g[self.y]
+        # as a terminal does: writing over either half of a wide char
+        # blanks the other half
+        if row[self.x] == "" and self.x > 0:
+            row[self.x - 1] = " "
+        if w == 1 and self.x + 1 < self.cols and row[self.x + 1] == "":
+            row[self.x + 1] = " "
         self.g[self.y][self.x] = ch
         self.a[self.y][self.x] = self.attr
         if w == 2 and self.x + 1 < self.cols:
@@ -42,6 +49,18 @@ class Screen:
                 attrs = set()
             elif p == "1":
                 attrs.add("b")
+            elif p == "2":
+                attrs.add("d")
+            elif p == "7":
+                attrs.add("r")
+            elif p == "27":
+                attrs.discard("r")
+            elif p.isdigit() and (30 <= int(p) <= 37 or 90 <= int(p) <= 97 or 40 <= int(p) <= 47 or 100 <= int(p) <= 107):
+                n = int(p)
+                kind = "fg" if n < 40 or 90 <= n <= 97 else "bg"
+                idx = n % 10 + (8 if n >= 90 else 0)
+                attrs = {a for a in attrs if not a.startswith(kind)}
+                attrs.add(f"{kind}{idx}")
             elif p == "3":
                 attrs.add("i")
             elif p == "4":
@@ -50,6 +69,7 @@ class Screen:
                 attrs.add("s")
             elif p in ("22",):
                 attrs.discard("b")
+                attrs.discard("d")
             elif p == "23":
                 attrs.discard("i")
             elif p == "24":

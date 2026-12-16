@@ -166,7 +166,9 @@ class Tui:
         env = {k: os.environ[k] for k in ("HOME", "PATH", "XDG_RUNTIME_DIR") if k in os.environ}
         env.update(TERM="xterm-256color", LANG="C.UTF-8")
         self.t0 = time.time()
-        self.p = pexpect.spawn(binary, [], dimensions=(ROWS, COLS), encoding="utf-8", env=env)
+        # the history backfill is a one-off download in the background: it
+        # would measure that, not the app at rest
+        self.p = pexpect.spawn(binary, ["--no-backfill"], dimensions=(ROWS, COLS), encoding="utf-8", env=env)
 
     def pump(self, seconds):
         end = time.time() + seconds
@@ -214,7 +216,7 @@ def bench_tui(args):
         t = Tui(args.bin)
         res["startup_s"].append(round(t.wait(list_ready) - t.t0, 3))
         t.pump(2)
-        t.keys("/Notes")
+        t.keys("/(You)")  # Notes is titled "Your Name (You)", as in Teams
         t.pump(0.6)
         t0 = time.time()
         t.keys("\r")
