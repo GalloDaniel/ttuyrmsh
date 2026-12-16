@@ -55,6 +55,25 @@ pub fn new_endpoint_id() -> String {
     format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
 }
 
+/// A TCP connection to `host`, IPv4 first, a few seconds per address. A
+/// network whose IPv6 route swallows packets (common) would otherwise hold
+/// each IPv6 attempt for the kernel's TCP timeout, over two minutes,
+/// before trying IPv4; reqwest's own connector falls back by itself, the
+/// WebSocket's did not.
+async fn tcp(host: &str, port: u16) -> Result<tokio::net::TcpStream> {
+    let mut addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host, port)).await?.collect();
+    addrs.sort_by_key(|a| a.is_ipv6());
+    let mut last = anyhow!("{host}: no address");
+    for a in addrs {
+        match tokio::time::timeout(Duration::from_secs(5), tokio::net::TcpStream::connect(a)).await {
+            Ok(Ok(s)) => return Ok(s),
+            Ok(Err(e)) => last = e.into(),
+            Err(_) => last = anyhow!("{a}: timed out"),
+        }
+    }
+    Err(last)
+}
+
 impl Connection {
     /// Connects, authenticates and registers endpoint `epid`.
     pub async fn open(http: &Client, skype_token: &str, ic3_token: &str, epid: &str) -> Result<Self> {
@@ -99,7 +118,9 @@ impl Connection {
         let sid = hs.split(':').next().filter(|s| !s.is_empty()).ok_or_else(|| anyhow!("push: no session"))?;
         let qs = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(&q).finish();
         let url = format!("{}socket.io/1/websocket/{sid}?{qs}", base.replacen("https://", "wss://", 1));
-        let (ws, _) = tokio_tungstenite::connect_async(url).await.context("push: opening the socket")?;
+        let host = url::Url::parse(&url).ok().and_then(|u| u.host_str().map(str::to_string)).ok_or_else(|| anyhow!("push: bad socket address"))?;
+        let tcp = tcp(&host, 443).await.context("push: reaching the socket")?;
+        let (ws, _) = tokio_tungstenite::client_async_tls(url, tcp).await.context("push: opening the socket")?;
         let mut c = Self { ws, seq: 0, last_frame: Instant::now(), last_sent: Instant::now() };
 
         // 1:: then authenticate, until trouter.connected

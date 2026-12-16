@@ -6,6 +6,7 @@ authors.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+readme = "README.md"
 keywords = ["teams", "microsoft-teams", "chat", "unofficial"]
 categories = ["api-bindings"]
 
@@ -21,6 +22,6 @@ reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["net"] }
 tokio-tungstenite.workspace = true
 url.workspace = true
