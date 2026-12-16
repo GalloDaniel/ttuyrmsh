@@ -219,7 +219,7 @@ SCENES = {
 })()
 """,
     "saved": """
-(async () => { closeMention(); showPanel("saved"); await new Promise((r) => setTimeout(r, 150)); return true; })()
+(async () => { closeMention(); showSide(); await new Promise((r) => setTimeout(r, 150)); document.querySelector(".sv").click(); await new Promise((r) => setTimeout(r, 300)); return true; })()
 """,
     "reminders": """
 (async () => { closeMention(); showPanel("reminders"); await new Promise((r) => setTimeout(r, 150)); return true; })()

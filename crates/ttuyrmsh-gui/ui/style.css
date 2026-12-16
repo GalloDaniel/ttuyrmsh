@@ -651,6 +651,27 @@ blockquote.quote[data-mid]:hover { border-left-color: var(--brand); }
 .priv .body p { margin: 4px 0; }
 .priv .hit-tools { margin-top: 6px; }
 
+/* ---- Saved, as Teams': a column between the list and the chat ---- */
+body.with-side { grid-template-columns: 360px 280px 1fr; grid-template-areas: "top top top" "list side conv"; }
+body.with-side.with-agenda { grid-template-columns: 360px 280px 1fr 340px; grid-template-areas: "top top top top" "list side conv agenda"; }
+.side { grid-area: side; display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--pane); border-right: 1px solid var(--line); }
+.side .list-head { padding-left: 32px; }
+.side ul { list-style: none; margin: 0; padding: 8px 16px; overflow-y: auto; flex: 1; }
+.sv {
+  position: relative; display: grid; grid-template-columns: 32px 1fr auto; column-gap: 12px; row-gap: 2px;
+  padding: 10px 12px 10px 16px; border-radius: 4px; cursor: pointer; color: var(--fg2);
+}
+.sv .avatar { grid-row: 1 / 4; position: relative; }
+.sv .name { color: var(--fg); font-size: 14px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.sv .when { font-size: 12px; color: var(--fg2); }
+.sv .prev { grid-column: 2 / 4; font-size: 14px; line-height: 20px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+.sv .due { grid-column: 2 / 4; justify-self: start; margin-top: 4px; }
+.sv:hover { background: var(--list-hover); box-shadow: 0 0 0 1px var(--list-hover-line); }
+.sv.on { background: var(--card); }
+.sv .more { position: absolute; right: 8px; top: 8px; display: none; width: 24px; height: 24px; color: var(--fg-icon); }
+.sv:hover .more { display: inline-flex; }
+.sv:hover .when { visibility: hidden; }
+
 /* ---- layout with the calendar on the right ---- */
 body.with-agenda {
   grid-template-columns: 360px 1fr 340px;

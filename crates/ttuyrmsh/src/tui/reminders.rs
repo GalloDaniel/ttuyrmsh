@@ -82,7 +82,7 @@ impl App {
     pub(super) fn on_reminders(&mut self, res: Result<Vec<ReminderRef>>) {
         self.reminders_loading = false;
         match res {
-            Ok(list) => self.reminders = list,
+            Ok(list) => self.keeping_pick(|a| a.reminders = list),
             Err(e) => self.status = format!("could not load reminders: {e:#}"),
         }
         self.reminders_sel = self.reminders_sel.min(self.shown_reminders().len().saturating_sub(1));
@@ -95,6 +95,10 @@ impl App {
     /// Changes one reminder here at once and on the server; the list is
     /// read again after, as Teams has it then.
     pub(super) fn reminder_action(&mut self, what: RemAct) {
+        self.keeping_pick(|a| a.reminder_action_now(what));
+    }
+
+    fn reminder_action_now(&mut self, what: RemAct) {
         let Some(r) = self.selected_reminder() else { return };
         let now = chrono::Utc::now().timestamp_millis();
         let at = match what {

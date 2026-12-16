@@ -201,6 +201,10 @@ impl App {
     /// list, so the star, the cards and the count follow at once. Entries
     /// leave once the server agrees, or after a minute.
     pub(super) fn apply_saved_pending(&mut self) {
+        self.keeping_pick(Self::apply_saved_pending_now);
+    }
+
+    fn apply_saved_pending_now(&mut self) {
         let ids = &self.saved_ids;
         self.saved_pending.retain(|id, (save, _, at)| ids.contains(id) != *save && at.elapsed() < Duration::from_secs(60));
         for (id, (save, card, _)) in &self.saved_pending {

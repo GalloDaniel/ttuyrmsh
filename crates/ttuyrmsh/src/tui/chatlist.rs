@@ -112,8 +112,13 @@ impl App {
         let flat = !self.filter.is_empty() || self.forwarding.is_some() || self.folders.is_empty() || self.chat_filter.is_some();
         let mut rows = Vec::new();
         if self.forwarding.is_none() && self.filter.is_empty() && self.chat_filter.is_none() {
-            rows.push(ListRow::Saved);
-            rows.push(ListRow::Reminders);
+            // as Teams' quick views: only when there is something (or open)
+            if !self.saved.is_empty() || self.open.as_deref() == Some(SAVED_ID) {
+                rows.push(ListRow::Saved);
+            }
+            if self.open_reminders_count() > 0 || self.open.as_deref() == Some(REMINDERS_ID) {
+                rows.push(ListRow::Reminders);
+            }
             rows.push(ListRow::Calls);
         }
         if flat {
@@ -153,6 +158,16 @@ impl App {
             ListRow::Reminders => Some(REMINDERS_ID.to_string()),
             ListRow::Calls => Some(calls::CALLS_ID.to_string()),
             ListRow::Header(_) => None,
+        }
+    }
+
+    /// `f` may add or take away list rows (Saved, Reminders): the chat
+    /// picked in the list stays picked.
+    pub(super) fn keeping_pick(&mut self, f: impl FnOnce(&mut Self)) {
+        let keep = self.selected_id();
+        f(self);
+        if keep.is_some() {
+            self.select_id(keep.as_deref());
         }
     }
 
@@ -363,15 +378,13 @@ impl App {
             .map(|row| {
                 let i = match row {
                     ListRow::Saved => {
-                        let count = if self.saved.is_empty() { String::new() } else { self.saved.len().to_string() };
-                        // overdue ones (our due dates) before the count, in red
+                        // no count (as Teams'); overdue ones (our due dates), in red
                         let late = self.saved.iter().filter(|r| self.due_of(r).is_some_and(|d| d.0 == ttuyrmsh_core::due::Level::Overdue)).count();
-                        let late = if late == 0 { String::new() } else { format!("{late} overdue · ") };
+                        let late = if late == 0 { String::new() } else { format!("{late} overdue") };
                         return ListItem::new(Line::from(vec![
                             Span::raw("  "),
                             Span::styled("🔖 Saved", Style::new().fg(bubbles::SAVED_FG)),
-                            Span::styled(format!("{late:>w$}", w = inner.saturating_sub(10 + count.len())), Style::new().fg(Color::Rgb(235, 110, 110))),
-                            Span::styled(count, dim),
+                            Span::styled(format!("{late:>w$}", w = inner.saturating_sub(10)), Style::new().fg(Color::Rgb(235, 110, 110))),
                         ]));
                     }
                     ListRow::Reminders => {

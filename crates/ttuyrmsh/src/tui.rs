@@ -1294,14 +1294,14 @@ impl App {
             Msg::Saved(res) => {
                 self.saved_loading = false;
                 match res {
-                    Ok((refs, msgs)) => {
-                        self.saved_ids = refs.iter().map(|r| r.message_id.clone()).collect();
-                        self.saved = refs;
-                        self.saved_msgs.extend(msgs);
-                        self.apply_saved_pending();
-                        self.sort_saved();
-                        self.saved_msgs.retain(|id, _| self.saved_ids.contains(id));
-                    }
+                    Ok((refs, msgs)) => self.keeping_pick(|a| {
+                        a.saved_ids = refs.iter().map(|r| r.message_id.clone()).collect();
+                        a.saved = refs;
+                        a.saved_msgs.extend(msgs);
+                        a.apply_saved_pending();
+                        a.sort_saved();
+                        a.saved_msgs.retain(|id, _| a.saved_ids.contains(id));
+                    }),
                     Err(e) => self.status = format!("could not load saved messages: {e:#}"),
                 }
                 if std::mem::take(&mut self.saved_reload) {

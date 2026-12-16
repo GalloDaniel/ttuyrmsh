@@ -341,6 +341,7 @@ async function openChat(id) {
   }
   closeResults();
   closePanel();
+  if (!sideOpening) closeSide();
   current = c;
   tellViewing();
   msgs = [];
@@ -669,6 +670,7 @@ let panel = null; // "saved" | "reminders"
 
 function showPanel(kind) {
   closeResults();
+  closeSide();
   if (!panel) {
     $("conv").hidden = true;
     $("empty").hidden = true;
@@ -676,9 +678,9 @@ function showPanel(kind) {
   panel = kind;
   tellViewing();
   $("panel").hidden = false;
-  for (const [id, k] of [["row-saved", "saved"], ["row-reminders", "reminders"]]) $(id).classList.toggle("on", k === kind);
+  $("row-reminders").classList.add("on");
   $("panel").replaceChildren(panelHead(kind), el("p", "nothing", t("Loading…")));
-  ({ saved: loadSaved, reminders: loadReminders })[kind]();
+  loadReminders();
 }
 
 function closePanel() {
@@ -686,7 +688,8 @@ function closePanel() {
   panel = null;
   setTimeout(tellViewing, 0);
   $("panel").hidden = true;
-  for (const id of ["row-saved", "row-reminders"]) $(id).classList.remove("on");
+  $("row-reminders").classList.remove("on");
+  quickRows();
   if (current) $("conv").hidden = false;
   else $("empty").hidden = false;
 }
@@ -746,46 +749,115 @@ async function loadSaved() {
   try {
     list = await invoke("saved_list");
   } catch (e) {
-    return panelBody("saved", null, [], t("Couldn't read them: {0}", { 0: e }));
+    return drawSide([], t("Couldn't read them: {0}", { 0: e }));
   }
   for (const [id, at] of unsaving) if (Date.now() - at > 60e3 || !list.some((s) => s.id === id)) unsaving.delete(id);
   list = list.filter((s) => !unsaving.has(s.id));
-  $("n-saved").textContent = list.length || "";
   savedIds = new Set(list.map((s) => s.id));
+  quickRows();
   const today = new Date().toISOString().slice(0, 10);
   // with a due date first, soonest first; then newest saved
   list.sort((a, b) => (a.due && b.due ? a.due.localeCompare(b.due) : a.due ? -1 : b.due ? 1 : b.saved_ms - a.saved_ms));
-  panelBody("saved", null, list.map((s) => {
-    const li = el("li", "hit");
-    const head = el("div", "hit-head");
-    head.append(el("b", null, s.title), el("span", "hit-who", s.row ? (s.row.mine ? t("You") : s.row.sender) : ""), el("span", "hit-when", s.row ? listTime(s.row.ms) : ""));
-    const body = el("div", "hit-body");
-    body.appendChild(el("span", "snip", s.row ? textOf(s.row).replace(/\s+/g, " ").slice(0, 280) : t("(not readable now)")));
-    const tools = el("div", "hit-tools");
-    if (s.due) tools.appendChild(el("span", "due" + (s.due < today ? " over" : s.due === today ? " today" : ""), s.due < today ? t("Overdue · {0}", { 0: s.due }) : s.due === today ? t("Due today") : t("Due {0}", { 0: s.due })));
-    tools.append(
-      itemButton(s.due ? t("Change due") : t("Due date…"), t("Only here: tomorrow, +3, fri, 20/12"), () => dueDialog(s)),
-      itemButton(t("Unsave"), t("Remove from Saved"), async () => {
-        // out of the list at once (Teams' own takes a few seconds)
-        unsaving.set(s.id, Date.now());
-        li.remove();
-        savedIds.delete(s.id);
-        $("n-saved").textContent = savedIds.size || "";
-        try {
-          await invoke("save", { conv: s.conv, id: s.id, save: false });
-          toast(t("Removed from saved"));
-        } catch (e) {
-          unsaving.delete(s.id);
-          toast(t("Couldn't: {0}", { 0: e }));
-          loadSaved();
-        }
-      }),
-    );
-    body.appendChild(tools);
-    li.append(avatar(s.title, "group"), head, body);
-    li.addEventListener("click", () => openAt(s.conv, s.title, s.id));
+  drawSide(list.map((s) => {
+    const c = chats.find((x) => x.id === s.conv);
+    const kind = c ? c.kind : "group";
+    const li = el("li", "sv" + (sideOn === s.id ? " on" : ""));
+    const av = avatar(s.title, kind);
+    if (c && kind === "one" && presences.has(c.key)) av.appendChild(badge(presences.get(c.key)));
+    // as Teams': who said it before the text, but in a one-on-one
+    const text = s.row ? textOf(s.row).replace(/\s+/g, " ").trim().slice(0, 280) : t("(not readable now)");
+    const who = s.row && (s.row.mine ? t("You") : kind !== "one" ? s.row.sender : "");
+    li.append(av, el("span", "name", s.title), el("span", "when", s.row ? listTime(s.row.ms) : ""), el("span", "prev", who ? who + ": " + text : text));
+    if (s.due) li.appendChild(el("span", "due" + (s.due < today ? " over" : s.due === today ? " today" : ""), s.due < today ? t("Overdue · {0}", { 0: s.due }) : s.due === today ? t("Due today") : t("Due {0}", { 0: s.due })));
+    const more = el("button", "icon-btn more");
+    more.title = t("More options");
+    more.appendChild(icon("dots-three"));
+    const menu = (anchor) => showMenu([
+      { icon: "calendar-blank", label: s.due ? t("Change due") : t("Due date…"), act: () => dueDialog(s) },
+      { icon: "bookmark-simple", label: t("Remove from saved"), act: () => unsave(s, li) },
+    ], anchor);
+    more.addEventListener("click", (e) => {
+      e.stopPropagation();
+      menu(more);
+    });
+    li.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      menu({ x: e.clientX, y: e.clientY });
+    });
+    li.appendChild(more);
+    li.addEventListener("click", () => {
+      sideOn = s.id;
+      for (const x of $("side").querySelectorAll(".sv")) x.classList.toggle("on", x === li);
+      sideOpening = true;
+      openAt(s.conv, s.title, s.id).finally(() => (sideOpening = false));
+    });
     return li;
   }), t("Nothing saved. Save a message from its menu."));
+}
+
+async function unsave(s, li) {
+  // out of the list at once (Teams' own takes a few seconds)
+  unsaving.set(s.id, Date.now());
+  li.remove();
+  savedIds.delete(s.id);
+  if (current && current.id === s.conv) msgs.filter((m) => String(m.id) === s.id).forEach(redrawMsg);
+  if (!savedIds.size) drawSide([], t("Nothing saved. Save a message from its menu."));
+  quickRows();
+  try {
+    await invoke("save", { conv: s.conv, id: s.id, save: false });
+    toast(t("Removed from saved"));
+  } catch (e) {
+    unsaving.delete(s.id);
+    toast(t("Couldn't: {0}", { 0: e }));
+    loadSaved();
+  }
+}
+
+// ---- the Saved column, as Teams': between the list and the chat; a chat
+// opened from it keeps it, one picked anywhere else closes it
+let side = false, sideOn = null, sideOpening = false;
+
+function showSide() {
+  closeResults();
+  closePanel();
+  side = true;
+  document.body.classList.add("with-side");
+  $("side").hidden = false;
+  $("row-saved").classList.add("on");
+  drawSide(null);
+  loadSaved();
+}
+
+function closeSide() {
+  if (!side) return;
+  side = false;
+  sideOn = null;
+  document.body.classList.remove("with-side");
+  $("side").hidden = true;
+  $("row-saved").classList.remove("on");
+  quickRows();
+}
+
+function drawSide(items, empty) {
+  if (!side) return;
+  const head = el("div", "list-head");
+  head.appendChild(el("h1", null, t("Saved")));
+  const list = el("ul");
+  if (!items) list.appendChild(el("li", "nothing", t("Loading…")));
+  else if (!items.length) list.appendChild(el("li", "nothing", empty));
+  else list.append(...items);
+  $("side").replaceChildren(head, list);
+}
+
+// Quick views show only what has something (or is open), as Teams'
+let remindersOpen = 0;
+function quickRows() {
+  const shut = localStorage.getItem("quickShut") === "1";
+  const has = { saved: savedIds.size > 0 || side, reminders: remindersOpen > 0 || panel === "reminders" };
+  $("quick-head").classList.toggle("shut", shut);
+  $("row-saved").hidden = shut || !has.saved;
+  $("row-reminders").hidden = shut || !has.reminders;
+  $("pinned-rows").hidden = !has.saved && !has.reminders;
 }
 
 function dueDialog(s) {
@@ -816,7 +888,9 @@ async function loadReminders() {
   }
   const now = Date.now();
   const open = list.filter((r) => !r.done_ms).length;
+  remindersOpen = open;
   $("n-reminders").textContent = open || "";
+  quickRows();
   panelBody("reminders", null, list.map((r) => {
     const li = el("li", "hit" + (r.done_ms ? " done" : ""));
     const head = el("div", "hit-head");
@@ -862,18 +936,13 @@ function laterItems() {
   return [[t("In 20 minutes"), now + 20 * 60e3], [t("In 1 hour"), now + 60 * 60e3], [t("In 3 hours"), now + 3 * 60 * 60e3], [t("Tomorrow at 9:00"), day(1, 9)], [t("Next week"), day(7, 9)]];
 }
 
-$("row-saved").addEventListener("click", () => showPanel("saved"));
+$("row-saved").addEventListener("click", () => (side ? closeSide() : showSide()));
 // "Quick views", as Teams: Saved and Reminders, folded or not
-const quickShut = () => {
-  const shut = localStorage.getItem("quickShut") === "1";
-  $("quick-head").classList.toggle("shut", shut);
-  for (const id of ["row-saved", "row-reminders"]) $(id).hidden = shut;
-};
 $("quick-head").addEventListener("click", () => {
   localStorage.setItem("quickShut", localStorage.getItem("quickShut") === "1" ? "0" : "1");
-  quickShut();
+  quickRows();
 });
-quickShut();
+quickRows();
 $("row-reminders").addEventListener("click", () => showPanel("reminders"));
 
 // ---- scheduled messages ------------------------------------------------------
@@ -2373,6 +2442,8 @@ function messageMenu(m, anchor) {
       saved ? savedIds.delete(id) : savedIds.add(id);
       saved ? unsaving.set(id, Date.now()) : unsaving.delete(id);
       redrawMsg(m);
+      quickRows();
+      if (side) loadSaved();
     }) },
     { icon: "alarm", label: t("Remind me"), sub: () => remindItems(m) },
     { icon: "sparkle", label: t("Ask Claude about this"), act: () => openFrame(m) },
@@ -2414,8 +2485,20 @@ function readBy(m) {
   })) };
 }
 
+function countReminders() {
+  invoke("reminders_list").then((l) => {
+    remindersOpen = l.filter((r) => !r.done_ms).length;
+    $("n-reminders").textContent = remindersOpen || "";
+    quickRows();
+  }, () => {});
+}
+
 function remindItems(m) {
-  const at = (ms) => () => act(t("I'll remind you {0}", { 0: new Date(ms).toLocaleString(LOCALE, { weekday: "short", hour: HOUR, minute: "2-digit" }) }), "remind", { conv: current.id, id: String(m.id), atMs: ms });
+  const at = (ms) => () => act(t("I'll remind you {0}", { 0: new Date(ms).toLocaleString(LOCALE, { weekday: "short", hour: HOUR, minute: "2-digit" }) }), "remind", { conv: current.id, id: String(m.id), atMs: ms }, () => {
+    remindersOpen++;
+    quickRows();
+    setTimeout(countReminders, 5000);
+  });
   const now = Date.now();
   const tomorrow = new Date();
   tomorrow.setDate(tomorrow.getDate() + 1);
@@ -3530,7 +3613,7 @@ $("join").addEventListener("click", () => {
   drawChats();
   if (LIVE) invoke("saved_ids").then((ids) => {
     savedIds = new Set(ids);
-    $("n-saved").textContent = ids.length || "";
+    quickRows();
   }, () => {});
   report("chat list");
   loadSections();
@@ -3551,7 +3634,7 @@ $("join").addEventListener("click", () => {
     }
   }
   if (LIVE) {
-    invoke("reminders_list").then((l) => ($("n-reminders").textContent = l.filter((r) => !r.done_ms).length || ""), () => {});
+    countReminders();
   }
   const want = decodeURIComponent(location.hash.slice(1));
   if (!want) return;
