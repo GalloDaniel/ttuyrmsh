@@ -201,6 +201,9 @@ body.previews .chat .prev { display: block; }
 .msg.first { margin-top: 12px; }
 .msg .avatar { visibility: hidden; margin-top: 20px; width: 32px; height: 32px; }
 .msg.first .avatar { visibility: visible; }
+/* a run's later bubbles: the hidden avatar keeps its width, not its
+   height (it made each of them 52 px tall, a gap under short ones) */
+.msg:not(.first) .avatar { height: 0; margin-top: 0; }
 .msg.mine { justify-content: flex-end; }
 .msg.mine .avatar { display: none; }
 .bubble {
