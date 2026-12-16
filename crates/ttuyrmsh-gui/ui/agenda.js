@@ -29,7 +29,6 @@ const addDays = (d, n) => {
   return x;
 };
 const sunday = (d) => addDays(startOfDay(d), -startOfDay(d).getDay());
-const hm = (ms) => new Date(ms).toLocaleTimeString(LOCALE, { hour: HOUR, minute: "2-digit" });
 
 function length(ev) {
   const min = Math.round((ev.end_ms - ev.start_ms) / 60e3);

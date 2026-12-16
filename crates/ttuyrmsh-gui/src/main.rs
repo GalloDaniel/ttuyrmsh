@@ -695,3 +695,31 @@ mod quote_tests {
         assert!(out.contains("<blockquote>z</blockquote>"), "{out}");
     }
 }
+
+#[cfg(test)]
+mod ui_tests {
+    /// The page's scripts share one global scope: a name declared at the
+    /// top of two of them is a SyntaxError that stops the second script
+    /// from loading at all (the agenda went missing that way once).
+    #[test]
+    fn ui_scripts_declare_each_name_once() {
+        let ui = concat!(env!("CARGO_MANIFEST_DIR"), "/ui");
+        let mut seen: std::collections::HashMap<String, String> = Default::default();
+        let mut clashes = Vec::new();
+        for f in ["i18n.js", "i18n-pt.js", "i18n-es.js", "app.js", "agenda.js", "settings.js"] {
+            let src = std::fs::read_to_string(format!("{ui}/{f}")).unwrap();
+            for line in src.lines() {
+                let rest = ["const ", "let ", "var ", "function ", "async function ", "class "].iter().find_map(|k| line.strip_prefix(k));
+                let Some(rest) = rest else { continue };
+                let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$').collect();
+                if name.is_empty() {
+                    continue;
+                }
+                if let Some(other) = seen.insert(name.clone(), f.to_string()) {
+                    clashes.push(format!("{name}: {other} and {f}"));
+                }
+            }
+        }
+        assert!(clashes.is_empty(), "declared twice: {clashes:?}");
+    }
+}
