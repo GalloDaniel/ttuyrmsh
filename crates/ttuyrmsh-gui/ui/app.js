@@ -1079,35 +1079,69 @@ async function profileCard(mri) {
       card.replaceChildren(el("p", "hint", t("Couldn't read the profile: {0}", { 0: e })));
       return;
     }
+    // Teams' profile: a big photo with presence, the name, job • department
+    // and actions; then availability, then contact details three across
+    card.querySelector("h3")?.remove();
+    const x = el("button", "icon-btn pc-x");
+    x.title = t("Close (Esc)");
+    x.appendChild(icon("x"));
+    x.addEventListener("click", close);
     const top = el("div", "pc-top");
     const av = avatar(p.name, "one");
     av.classList.add("big");
+    if (p.presence) av.appendChild(badge(p.presence));
     const id = el("div", "pc-id");
-    id.append(el("h3", null, p.name + (p.guest ? " (Guest)" : "")));
-    if (p.presence) {
-      const line = el("div", "pc-pres");
-      line.append(dot(p.presence), el("span", null, availOf(p.presence)[0] + (p.presence.out_of_office ? t(" · Out of office") : "")));
-      id.appendChild(line);
-    }
-    top.append(av, id);
-    const rows = el("div", "pc-rows");
-    if (p.presence && p.presence.note) rows.appendChild(el("p", "pc-note", p.presence.note.replace(/<[^>]*>/g, "")));
-    for (const [label, v] of [[t("Job"), p.job], [t("Department"), p.department], [t("Company"), p.company], [t("Email"), p.email]]) {
-      if (!v) continue;
-      const r = el("div", "pc-row");
-      r.append(el("span", "k", label), el("span", "v", v));
-      if (label === t("Email")) {
-        const b = itemButton(t("Copy"), t("Copy the address"), () => { copy(v); toast(t("Copied")); });
-        r.appendChild(b);
-      }
-      rows.appendChild(r);
-    }
-    const chat = itemButton(mri === window.__TTUYRMSH_ME__ ? t("Your notes") : t("Chat"), t("Your chat with them"), async () => {
+    id.appendChild(el("h2", null, p.name + (p.guest ? t(" (Guest)") : "")));
+    const sub = [p.job, p.department].filter(Boolean).join(" • ");
+    if (sub) id.appendChild(el("div", "pc-sub", sub));
+    const acts = el("div", "pc-acts");
+    const act = (name, title, run) => {
+      const b = el("button", "icon-btn");
+      b.title = title;
+      b.appendChild(icon(name));
+      b.addEventListener("click", run);
+      acts.appendChild(b);
+    };
+    const chat = async () => {
       close();
       const [cid, title] = await invoke("chat_with", { mri });
       openById(cid, title, mri === window.__TTUYRMSH_ME__ ? "notes" : "one");
-    });
-    card.replaceChildren(top, rows, chat);
+    };
+    act("chat-circle-text", mri === window.__TTUYRMSH_ME__ ? t("Your notes") : t("Chat"), chat);
+    if (p.email) act("copy", t("Copy the address"), () => copy(p.email));
+    id.appendChild(acts);
+    top.append(av, id);
+    const body = el("div", "pc-body");
+    if (p.presence) {
+      const avail = el("div", "pc-avail");
+      const line = el("div", "pc-pres");
+      line.append(dot(p.presence), el("b", null, availOf(p.presence)[0] + (p.presence.out_of_office ? t(" · Out of office") : "")));
+      avail.appendChild(line);
+      if (p.presence.note) avail.appendChild(el("div", "pc-note", p.presence.note.replace(/<[^>]*>/g, "")));
+      body.appendChild(avail);
+    }
+    body.appendChild(el("h4", null, t("Contact information")));
+    const grid = el("div", "pc-grid");
+    for (const [ico, label, v, link] of [["envelope-simple", t("Email"), p.email, true], ["chat-circle-text", t("Chat"), p.email, true], ["buildings", t("Company"), p.company], ["identification-card", t("Job"), p.job], ["users-three", t("Department"), p.department]]) {
+      if (!v) continue;
+      const cell = el("div", "pc-cell");
+      const txt = el("div");
+      txt.append(el("div", "k", label));
+      const val = el(link ? "a" : "div", "v", v);
+      if (link) {
+        val.href = "#";
+        val.title = label === t("Chat") ? t("Your chat with them") : t("Copy the address");
+        val.addEventListener("click", (e) => {
+          e.preventDefault();
+          label === t("Chat") ? chat() : copy(v);
+        });
+      }
+      txt.appendChild(val);
+      cell.append(icon(ico), txt);
+      grid.appendChild(cell);
+    }
+    body.appendChild(grid);
+    card.replaceChildren(x, top, body);
   });
 }
 

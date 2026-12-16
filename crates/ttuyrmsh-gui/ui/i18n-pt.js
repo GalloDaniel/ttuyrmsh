@@ -2,6 +2,7 @@
 "use strict";
 
 DICT.pt = {
+  " (Guest)": " (Convidado)",
   " · Out of office": " · Fora do escritório",
   "(not readable now)": "(ilegível agora)",
   "1 hour": "1 hora",
@@ -70,6 +71,7 @@ DICT.pt = {
   "Compact": "Compacta",
   "Company": "Empresa",
   "Completed": "Concluído",
+  "Contact information": "Informações de contato",
   "Copied": "Copiado",
   "Copy": "Copiar",
   "Copy link": "Copiar link",
