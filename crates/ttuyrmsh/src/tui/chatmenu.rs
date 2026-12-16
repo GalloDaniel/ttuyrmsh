@@ -583,6 +583,36 @@ impl App {
         });
     }
 
+    /// A new section of yours, named, and `conv` moved into it (out of
+    /// the one it was in).
+    pub(super) fn new_section(&mut self, conv: &str, name: String) {
+        let from = self
+            .folders
+            .iter()
+            .find(|f| matches!(f.kind, teams::FolderKind::UserCreated | teams::FolderKind::Favorites) && f.items.iter().any(|i| i == conv))
+            .map(|f| f.id.clone());
+        self.status = format!("making section {name}…");
+        let (b, tx, conv) = (self.backend.clone(), self.tx.clone(), conv.to_string());
+        tokio::spawn(async move {
+            let mut s = b.session.lock().await;
+            let res = async {
+                s.ensure_fresh(&b.http).await?;
+                let id = teams::add_folder(&b.http, &mut s, &name).await?;
+                let mut actions = vec![FolderAction::Add { folder: &id, item: &conv }];
+                if let Some(from) = &from {
+                    actions.push(FolderAction::Remove { folder: from, item: &conv });
+                }
+                teams::change_folders(&b.http, &mut s, &actions).await
+            }
+            .await;
+            let _ = tx.send(Msg::Status(match res {
+                Ok(()) => format!("section {name} made, with this chat in it"),
+                Err(e) => format!("could not make the section: {e:#}"),
+            }));
+            let _ = tx.send(Msg::Folders(teams::folders(&b.http, &mut s).await));
+        });
+    }
+
     /// Teams' "Mute": no notifications from it (an @ to you still comes),
     /// 🔕 in the list.
     fn mute_chat(&mut self, conv: &str, mute: bool) {

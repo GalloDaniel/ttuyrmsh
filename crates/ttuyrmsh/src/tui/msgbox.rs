@@ -1352,11 +1352,21 @@ impl App {
         });
     }
 
-    /// `/rename`, `/add @…`, `/remove @…`, `/leave`, `/members` in a group
-    /// chat. False: not a command, send the text as it is.
+    /// `/section <name>` anywhere; `/rename`, `/add @…`, `/remove @…`,
+    /// `/leave`, `/members` in a group chat. False: not a command, send the text as it is.
     pub(super) fn command(&mut self, conv: &str, text: &str) -> bool {
         let (cmd, arg) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
         let arg = arg.trim().to_string();
+        // Teams' "New section": made, and this chat goes in it
+        if cmd == "/section" {
+            if arg.is_empty() {
+                self.status = "/section <name>: a new section, with this chat in it".into();
+                return true;
+            }
+            self.new_section(conv, arg);
+            self.clear_input();
+            return true;
+        }
         if !matches!(cmd, "/rename" | "/add" | "/remove" | "/leave" | "/members") {
             return false;
         }

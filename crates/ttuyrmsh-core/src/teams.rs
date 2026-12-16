@@ -100,6 +100,65 @@ pub async fn change_folders(http: &Client, session: &mut Session, actions: &[Fol
     Ok(())
 }
 
+/// A new section of yours, last in the list; its id. Teams wants the name
+/// beside the actions, not in one (an `AddFolder` with no more).
+pub async fn add_folder(http: &Client, session: &mut Session, name: &str) -> Result<String> {
+    let name = name.trim();
+    if name.is_empty() {
+        bail!("a section needs a name");
+    }
+    let token = session.token_for(http, CSA_RESOURCE).await?;
+    let url = format!(
+        "https://teams.microsoft.com/api/csa/{}/api/v1/teams/users/me/conversationFolders?supportsAdditionalSystemGeneratedFolders=true&supportsSliceItems=true",
+        session.api_region()
+    );
+    let before = get(http, &url, &token).await?;
+    let known: Vec<String> = parse_folders(&before).into_iter().map(|f| f.id).collect();
+    let body = json!({
+        "folderHierarchyVersion": before["folderHierarchyVersion"],
+        "supportsAdditionalSystemGeneratedFolders": true,
+        "supportsSliceItems": true,
+        "folderName": name,
+        "actions": [{ "action": "AddFolder" }],
+    });
+    let resp = http.post(&url).bearer_auth(&token).json(&body).send().await?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        let v: Value = serde_json::from_str(&text).unwrap_or_default();
+        match v["error"]["errorCode"].as_str() {
+            Some("DuplicateFolderNamesNotAllowed") => bail!("there is a section with that name already"),
+            Some("MaxFolderThreshold") => bail!("Teams allows no more sections"),
+            Some("InvalidFolderName") => bail!("Teams won't take that name"),
+            _ => bail!("new section: HTTP {status}: {text}"),
+        }
+    }
+    let after: Value = serde_json::from_str(&text).context("new section: the answer")?;
+    parse_folders(&after)
+        .into_iter()
+        .find(|f| f.kind == FolderKind::UserCreated && f.name == name && !known.contains(&f.id))
+        .map(|f| f.id)
+        .context("new section: not in Teams' answer")
+}
+
+/// Takes a section of yours away (its chats go back to Chats).
+pub async fn delete_folder(http: &Client, session: &mut Session, id: &str) -> Result<()> {
+    let token = session.token_for(http, CSA_RESOURCE).await?;
+    let list = format!(
+        "https://teams.microsoft.com/api/csa/{}/api/v1/teams/users/me/conversationFolders?supportsAdditionalSystemGeneratedFolders=true&supportsSliceItems=true",
+        session.api_region()
+    );
+    let version = get(http, &list, &token).await?["folderHierarchyVersion"].clone();
+    let url = list.replace("conversationFolders?", &format!("conversationFolders/{id}?"));
+    let body = json!({ "folderHierarchyVersion": version, "supportsAdditionalSystemGeneratedFolders": true, "supportsSliceItems": true });
+    let resp = http.delete(&url).bearer_auth(&token).json(&body).send().await?;
+    let status = resp.status();
+    if !status.is_success() {
+        bail!("delete section: HTTP {status}: {}", resp.text().await.unwrap_or_default());
+    }
+    Ok(())
+}
+
 fn parse_folders(v: &Value) -> Vec<Folder> {
     let mut folders: Vec<Folder> = v["conversationFolders"]
         .as_array()

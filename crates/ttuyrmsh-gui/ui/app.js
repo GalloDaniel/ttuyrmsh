@@ -245,10 +245,10 @@ function chatMenu(c, anchor) {
     c.unread
       ? { icon: "eye", label: t("Mark as read"), act: () => chatAct(c, () => { c.unread = false; }, "mark_read", { conv: c.id }) }
       : { icon: "eye-slash", label: t("Mark as unread"), act: () => chatAct(c, () => { c.unread = true; }, "chat_unread", { conv: c.id }) },
-    LIVE && targets.length && { icon: "star", label: t("Move to section"), sub: () => targets.map((s) => ({
-      label: s.kind === "user" ? s.name : t(s.name),
-      act: () => moveChat(c, here, s),
-    })) },
+    LIVE && { icon: "star", label: t("Move to section"), sub: () => [
+      ...targets.map((s) => ({ label: s.kind === "user" ? s.name : t(s.name), act: () => moveChat(c, here, s) })),
+      { icon: "plus", label: t("New section"), act: () => newSection(c) },
+    ] },
     LIVE && here && { icon: "minus-square", label: t("Remove from section"), act: () => moveChat(c, here, null) },
     c.kind !== "notes" && { icon: c.muted ? "bell" : "bell-slash", label: c.muted ? t("Unmute") : t("Mute"), act: () => chatAct(c, () => { c.muted = !c.muted; }, "mute", { conv: c.id, on: !c.muted }) },
     { icon: "link", label: t("Copy link"), act: () => { copy(c.link); toast(t("Link copied")); } },
@@ -306,6 +306,34 @@ function ownDialog(c, title, hint, value, cmd, field) {
       } catch (e) {
         toast(t("Couldn't save: {0}", { 0: e }));
       }
+    });
+    setTimeout(() => input.focus(), 0);
+  });
+}
+
+// as Teams': a section of your own, named; with a chat, the chat goes in it
+function newSection(c) {
+  if (!LIVE) return toast(t("Offline: showing the cache"));
+  modal(t("New section"), (card, close) => {
+    const input = el("input", "field");
+    input.placeholder = t("Name the section");
+    input.maxLength = 50;
+    card.appendChild(input);
+    const ok = buttons(card, close, t("Create"), async () => {
+      const name = input.value.trim();
+      if (!name) return;
+      try {
+        const id = await invoke("section_new", { name });
+        await loadSections();
+        const sec = sections.find((x) => x.id === id);
+        if (c && sec) await moveChat(c, sectionOf(c.id), sec);
+        else toast(t("Section {0} made", { 0: name }));
+      } catch (e) {
+        toast(t("Couldn't do it: {0}", { 0: e }));
+      }
+    });
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") ok.click();
     });
     setTimeout(() => input.focus(), 0);
   });
@@ -1903,6 +1931,8 @@ $("new-chat").addEventListener("click", (e) => {
     return showMenu([
       { icon: "chat-circle-text", label: t("New chat"), hint: "Ctrl+N", act: newChat },
       { icon: "calendar-blank", label: t("New meeting"), act: () => newMeeting() },
+      "-",
+      { icon: "plus", label: t("New section"), act: () => newSection() },
     ], e.currentTarget);
   }
   newChat();

@@ -50,6 +50,15 @@ pub async fn sections(h: AppHandle) -> Result<Vec<SectionRow>, String> {
         .collect())
 }
 
+/// A new section, named; its id.
+#[tauri::command]
+pub async fn section_new(h: AppHandle, name: String) -> Result<String, String> {
+    let app = h.state::<App>();
+    let b = live(&app)?;
+    let mut s = b.session.lock().await;
+    teams::add_folder(&b.http, &mut s, &name).await.map_err(err)
+}
+
 /// Out of section `from` and into `to` (none: back to Chats).
 #[tauri::command]
 pub async fn move_chat(h: AppHandle, conv: String, from: Option<String>, to: Option<String>) -> Result<(), String> {

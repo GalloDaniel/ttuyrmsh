@@ -580,6 +580,7 @@ fn main() {
             claude::claude_end,
             list::sections,
             list::move_chat,
+            list::section_new,
             list::mute,
             list::hide,
             list::chat_unread,
