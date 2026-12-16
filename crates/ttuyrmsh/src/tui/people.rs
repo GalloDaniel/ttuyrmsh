@@ -412,6 +412,13 @@ impl App {
                 self.new_chat = None;
                 self.focus = Focus::List;
             }
+            // Tab with nothing to pick: to the group's name and back
+            KeyCode::Tab if found.is_empty() || n.naming => n.naming = !n.naming,
+            KeyCode::Enter if n.naming => n.naming = false,
+            KeyCode::Backspace if n.naming => {
+                n.topic.pop();
+            }
+            KeyCode::Char(c) if n.naming && !k.modifiers.contains(KeyModifiers::CONTROL) => n.topic.push(c),
             KeyCode::Down => n.sel = (n.sel + 1).min(found.len().saturating_sub(1)),
             KeyCode::Up => n.sel = n.sel.saturating_sub(1),
             KeyCode::Enter | KeyCode::Tab if !found.is_empty() => {
@@ -454,13 +461,16 @@ impl App {
         }
         to.push(Span::raw(n.query.clone()));
         let cursor_x = to.iter().map(|s| width_of(&s.content)).sum::<usize>();
-        let mut lines = vec![Line::from(""), Line::from(to), Line::from("")];
+        let name = vec![Span::styled(" Group name: ", Style::new().fg(Color::DarkGray)), Span::raw(n.topic.clone())];
+        let name_x = name.iter().map(|s| width_of(&s.content)).sum::<usize>();
+        let (cursor_x, cursor_y) = if n.naming { (name_x, 0) } else { (cursor_x, 1) };
+        let mut lines = vec![Line::from(name), Line::from(to), Line::from("")];
         let found = self.new_chat_matches();
         let asking = self.people_asking.is_some();
         if n.query.trim().is_empty() {
             let what = match n.picked.len() {
-                0 => "Type a name to find people in your organization.".to_string(),
-                1 => "Enter opens your chat with them; add more people for a group.".to_string(),
+                0 => "Type a name to find people in your organization. Tab: the group's name.".to_string(),
+                1 if n.topic.trim().is_empty() => "Enter opens your chat with them; add more people (or a name, Tab) for a group.".to_string(),
                 k => format!("Enter starts a group of {} (made when you send the first message).", k + 1),
             };
             lines.push(Line::styled(format!("  {what}"), Style::new().fg(Color::DarkGray)));
@@ -479,7 +489,7 @@ impl App {
         }
         f.render_widget(Paragraph::new(lines), inner);
         let x = (inner.x as usize + cursor_x).min(inner.right().saturating_sub(1) as usize) as u16;
-        f.set_cursor_position((x, inner.y + 1));
+        f.set_cursor_position((x, inner.y + cursor_y));
     }
 
     /// A chat made here, as the list shows it until the service has it.
@@ -503,17 +513,19 @@ impl App {
                 self.names.insert(m.clone(), name.clone());
             }
         }
-        let id = if let [(mri, _)] = n.picked.as_slice() {
+        let topic = n.topic.trim().to_string();
+        let id = if let ([(mri, _)], true) = (n.picked.as_slice(), topic.is_empty()) {
             let id = ttuyrmsh_core::chatsvc::one_on_one_id(&self.me, mri);
             if self.conv(&id).is_none() {
-                self.fresh.insert(id.clone(), Fresh { members: None, creating: false, title: String::new() });
+                self.fresh.insert(id.clone(), Fresh { members: None, creating: false, title: String::new(), named: false });
             }
             id
         } else {
             let id = format!("new:group:{}", chrono::Utc::now().timestamp_millis());
-            let title = n.picked.iter().map(|(_, name)| name.split_whitespace().next().unwrap_or(name).to_string()).collect::<Vec<_>>().join(", ");
+            let named = !topic.is_empty();
+            let title = if named { topic } else { n.picked.iter().map(|(_, name)| name.split_whitespace().next().unwrap_or(name).to_string()).collect::<Vec<_>>().join(", ") };
             let members = n.picked.iter().map(|(m, _)| m.clone()).collect();
-            self.fresh.insert(id.clone(), Fresh { members: Some(members), creating: false, title });
+            self.fresh.insert(id.clone(), Fresh { members: Some(members), creating: false, title, named });
             id
         };
         if self.conv(&id).is_none() {
@@ -535,7 +547,7 @@ impl App {
     pub(super) fn chat_with(&mut self, mri: String) {
         let id = if mri == self.me { ttuyrmsh_core::chatsvc::NOTES_ID.to_string() } else { ttuyrmsh_core::chatsvc::one_on_one_id(&self.me, &mri) };
         if self.conv(&id).is_none() {
-            self.fresh.insert(id.clone(), Fresh { members: None, creating: false, title: String::new() });
+            self.fresh.insert(id.clone(), Fresh { members: None, creating: false, title: String::new(), named: false });
             if let Some(c) = self.fresh_conv(&id) {
                 self.convs.push(c);
             }

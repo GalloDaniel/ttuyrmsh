@@ -254,7 +254,7 @@ SCENES = {
   newChat();
   await new Promise((r) => setTimeout(r, 50));
   await new Promise((r) => setTimeout(r, 100));
-  const i = document.querySelector("#to-bar input");
+  const i = document.querySelector("#to-bar .to-field input");
   i.value = "ana";
   i.dispatchEvent(new Event("input"));
   await new Promise((r) => setTimeout(r, 400));

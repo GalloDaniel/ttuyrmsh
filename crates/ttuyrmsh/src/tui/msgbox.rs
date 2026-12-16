@@ -1287,7 +1287,7 @@ impl App {
             }
             Some(f) => {
                 f.creating = f.members.is_some();
-                f.members.clone()
+                f.members.clone().map(|m| (m, f.named.then(|| f.title.clone())))
             }
             None => None,
         };
@@ -1319,10 +1319,10 @@ impl App {
             let mut conv = conv;
             let result = async {
                 let client = b.client().await?;
-                if let Some(people) = &group {
+                if let Some((people, topic)) = &group {
                     let mut all = vec![me];
                     all.extend(people.iter().cloned());
-                    let id = client.create_group(&all, None).await?;
+                    let id = client.create_group(&all, topic.as_deref()).await?;
                     let _ = tx.send(Msg::Created(conv.clone(), id.clone()));
                     conv = id;
                 }

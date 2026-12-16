@@ -1807,9 +1807,11 @@ function drawToBar(c) {
   const drawChips = () => chips.replaceChildren(...c.fresh.people.map((p, i) => {
     const chip = el("span", "chip");
     chip.append(avatar(p.name, "one"), el("span", null, p.name));
-    const x = el("button", "x", "×");
+    const x = el("button", "x");
+    x.appendChild(icon("x"));
     x.title = t("Remove");
-    x.addEventListener("click", () => {
+    x.addEventListener("click", (e) => {
+      e.preventDefault();
       c.fresh.people.splice(i, 1);
       drawChips();
       sync();
@@ -1855,7 +1857,38 @@ function drawToBar(c) {
   });
   const field = el("label", "to-field");
   field.append(el("span", "to-k", t("To:")), chips, input);
-  bar.append(field, found);
+  // as Teams: the caret opens a line above for the group's name
+  const name = el("label", "to-name");
+  const topic = el("input");
+  topic.value = c.fresh.topic || "";
+  topic.addEventListener("input", () => {
+    c.fresh.topic = topic.value;
+    if (topic.value.trim()) c.title = c.real = topic.value.trim();
+    else sync();
+    drawChats();
+  });
+  topic.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      input.focus();
+    }
+  });
+  name.append(el("span", "to-k", t("Group name:")), topic);
+  const open = el("button", "icon-btn to-open");
+  const shown = (on) => {
+    name.hidden = !on;
+    bar.classList.toggle("named", on);
+    open.replaceChildren(icon("caret-down"));
+    open.title = on ? t("Hide the group name") : t("Name the group");
+  };
+  open.addEventListener("click", () => {
+    shown(name.hidden);
+    (name.hidden ? input : topic).focus();
+  });
+  shown(!!c.fresh.topic);
+  const rows = el("div", "to-rows");
+  rows.append(name, field);
+  bar.append(rows, open, found);
   $("conv").querySelector(".conv-head").appendChild(bar);
   drawChips();
   const empty = el("div", "fresh-empty");
@@ -3674,7 +3707,8 @@ async function deliver(chat, echo) {
       // a new chat: one person is your 1:1 with them; more, a group made now
       // with its first message
       if (!chat.fresh.members.length) throw t("Pick someone first");
-      const one = chat.fresh.members.length === 1;
+      // a name makes it a group, even with one person (as Teams)
+      const one = chat.fresh.members.length === 1 && !(chat.fresh.topic || "").trim();
       const id = one ? (await invoke("chat_with", { mri: chat.fresh.members[0] }))[0] : await invoke("create_group", { members: chat.fresh.members, topic: chat.fresh.topic || null });
       if (one) {
         chat.kind = "one";

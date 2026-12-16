@@ -915,8 +915,17 @@ body.compact .chat .avatar { width: 28px; height: 28px; }
 .to-field { flex: 1; display: flex; align-items: center; flex-wrap: wrap; gap: 6px; cursor: text; }
 .to-k { margin-right: 6px; color: var(--fg); }
 .to-chips { display: contents; }
-.to-chips .chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 4px 2px 2px; border-radius: 999px; background: var(--pane); }
-.to-chips .chip .avatar { width: 20px; height: 20px; font-size: 8px; }
+.to-chips .chip { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px 0 4px; border-radius: 999px; background: var(--pane); font-size: 14px; }
+.to-chips .chip .avatar { width: 24px; height: 24px; font-size: 9px; }
+.to-chips .chip .x { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; padding: 0; border-radius: 50%; color: var(--fg2); }
+.to-chips .chip .x:hover { color: var(--brand); background: none; }
+.to-chips .chip .x .ico { width: 10px; height: 10px; }
+.to-rows { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.to-name { display: flex; align-items: center; height: 60px; border-bottom: 2px solid var(--brand); margin-bottom: 4px; cursor: text; }
+.to-name input { flex: 1; border: 0; outline: 0; background: none; font: inherit; color: var(--fg); height: 32px; }
+.to-bar.named { padding-top: 0; }
+#conv.drafting .conv-head:has(.named) { height: auto; min-height: 61px; padding-bottom: 6px; }
+.to-open { color: var(--fg-icon); margin-left: 8px; align-self: flex-end; margin-bottom: 14px; }
 .to-field input { flex: 1; min-width: 200px; border: 0; outline: 0; background: none; font: inherit; color: var(--fg); height: 32px; }
 .to-found { position: absolute; top: 100%; left: 43px; right: 40px; max-height: 300px; overflow-y: auto; padding: 4px 0; }
 .to-found .mi { min-height: 52px; padding: 0 16px; gap: 12px; }
@@ -1036,3 +1045,4 @@ body.frame-drag, body.frame-drag * { cursor: ns-resize !important; user-select: 
 .ag-chat { display: inline-flex; align-items: center; gap: 4px; }
 .ag-chat .ico { width: 14px; height: 14px; }
 .ag-live .ag-chat { background: rgba(255, 255, 255, .9); color: var(--brand); }
+.to-bar.named .to-open .ico { transform: rotate(180deg); }

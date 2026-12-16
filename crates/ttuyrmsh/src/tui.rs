@@ -326,6 +326,10 @@ struct NewChat {
     picked: Vec<(String, String)>,
     query: String,
     sel: usize,
+    /// the group's name (Tab goes to it and back): named, even one person
+    /// makes a group, as in Teams
+    topic: String,
+    naming: bool,
 }
 
 /// A chat made here that the service does not list yet.
@@ -337,6 +341,8 @@ struct Fresh {
     creating: bool,
     /// what the list shows for a group until it has a name
     title: String,
+    /// `title` is the name you gave it: the group is made with it
+    named: bool,
 }
 
 struct App {
@@ -1213,7 +1219,7 @@ impl App {
             Msg::Chosen(Err(e)) => self.status = format!("{e:#}"),
             Msg::Created(old, new) => {
                 let title = self.fresh.remove(&old).map(|f| f.title).unwrap_or_default();
-                self.fresh.insert(new.clone(), Fresh { members: None, creating: true, title });
+                self.fresh.insert(new.clone(), Fresh { members: None, creating: true, title, named: false });
                 let c = self.fresh_conv(&new);
                 if let (Some(slot), Some(c)) = (self.convs.iter_mut().find(|c| c.id == old), c) {
                     *slot = c;
