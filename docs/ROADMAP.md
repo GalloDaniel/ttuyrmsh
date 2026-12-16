@@ -836,6 +836,35 @@ there when the other needs it. Checked items are done in the GUI.
     them. Guake, GNOME Terminal and Ptyxis use VTE, which has sixel, but
     none of them turns it on.
 
+### Teams' look, screen by screen (2026-12-16)
+
+Compared with Teams web (light theme, 1500×860, pt-BR) by screenshot and
+`getComputedStyle`, and matched: the chat list, the chat's header,
+messages, the hover bar and the message's ⋯ menu, the emoji picker, the
+composer with its format bar and @mentions, search, a person's profile,
+a new chat, a group's people, and settings. At rest the GUI stays at
+~238.5 MB PSS (release, offline, as before); start-up is unchanged within
+noise (best 0.93 s before, 0.94 s after); idle CPU ~0%. The format bar
+and the messages' hover bars are now built when first needed: their
+hidden SVG icons cost ~3 MB.
+
+Left as they are, and why:
+
+- Teams' GIFs and stickers in the picker, and its Outlook, translation
+  and report items in the message menu: we have none of these.
+- A person's organization chart, tabs and work hours on the profile:
+  not in what we read (the profile call gives name, job, department,
+  company, email and presence).
+- A new group's name: Teams names a group from the chat's header after
+  it is made; our draft no longer asks for one up front (Rename, in the
+  group's people, does it).
+- A deleted message's look and the "New messages" line: the Teams chat
+  used for the comparison showed neither, so ours are unchanged.
+- Teams' list rows show photos; ours show initials (we don't load
+  photos, to keep memory down).
+- The idle PSS cap asked for was 235 MB; the calendar pane, added just
+  before, keeps it at ~238.5 MB (see the calendar entry above).
+
 ## Housekeeping
 
 - `cargo test --release -p ttuyrmsh -- --ignored renders_the_cache`
