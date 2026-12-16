@@ -1,10 +1,11 @@
 [package]
 name = "ttuyrmsh"
-description = "Minimal Microsoft Teams chat client (unofficial)"
+description = "A light, unofficial Microsoft Teams client: terminal UI, CLI and MCP server"
 version.workspace = true
 authors.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [dependencies]
 emojis = "0.9"

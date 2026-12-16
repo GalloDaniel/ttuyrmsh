@@ -512,12 +512,37 @@ pub struct ThreadInfo {
 /// fails (500) on a 6th message without one; Teams lets you pick 5.
 pub const FORWARD_MAX: usize = 5;
 
+/// How much of a conversation the store holds without holes: every message
+/// from `floor` to the newest one stored. Below it, `link` is the service's
+/// link to the page before; `None` once the start of the conversation was
+/// reached. Messages stored below `floor` sit past a hole: not shown until
+/// paging from the service reaches them again.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Chain {
+    pub floor: u64,
+    pub link: Option<String>,
+}
+
+/// Where a `ChatClient` keeps what the service sends, raw, as it comes
+/// (ttuyrmsh-core's SQLite cache): every message and conversation fetched,
+/// and how far back each conversation is known without holes.
+pub trait Store: Send + Sync {
+    fn put_messages(&self, raws: &[Value]) -> Result<()>;
+    fn put_conversations(&self, raws: &[Value]) -> Result<()>;
+    /// Id of the newest stored message of `conv`.
+    fn newest_id(&self, conv: &str) -> Result<Option<u64>>;
+    fn chain(&self, conv: &str) -> Result<Option<Chain>>;
+    fn set_chain(&self, conv: &str, chain: &Chain) -> Result<()>;
+    /// Forget that `conv` is complete down to some point.
+    fn break_chain(&self, conv: &str) -> Result<()>;
+}
+
 pub struct ChatClient {
     http: reqwest::Client,
     pub(crate) base: String,
     token: String,
-    /// where what comes back is written, raw (see `cache.rs`)
-    cache: Option<std::sync::Arc<crate::cache::Cache>>,
+    /// where what comes back is written, raw (see `Store`)
+    cache: Option<std::sync::Arc<dyn Store>>,
 }
 
 impl ChatClient {
@@ -531,7 +556,7 @@ impl ChatClient {
     }
 
     /// Writes every message and conversation fetched to `cache`.
-    pub fn with_cache(mut self, cache: std::sync::Arc<crate::cache::Cache>) -> Self {
+    pub fn with_cache(mut self, cache: std::sync::Arc<dyn Store>) -> Self {
         self.cache = Some(cache);
         self
     }
@@ -646,7 +671,7 @@ impl ChatClient {
     }
 
     /// The latest page, keeping the cache's chain for `conv_id` honest
-    /// (see `cache::Chain`). Also returns the new floor when the chain
+    /// (see `Chain`). Also returns the new floor when the chain
     /// started over at this page: anything shown below it sits past a hole.
     pub async fn latest_page_tracked(&self, conv_id: &str, page_size: u32) -> Result<(Page, Option<u64>)> {
         let before = self.cache.as_ref().and_then(|c| c.newest_id(conv_id).ok().flatten());
@@ -661,7 +686,7 @@ impl ChatClient {
             };
             if !touches || cache.chain(conv_id).ok().flatten().is_none() {
                 let floor = oldest.unwrap_or(0);
-                let _ = cache.set_chain(conv_id, &crate::cache::Chain { floor, link: page.older.clone() });
+                let _ = cache.set_chain(conv_id, &Chain { floor, link: page.older.clone() });
                 restarted = Some(floor);
             }
         }
@@ -675,7 +700,7 @@ impl ChatClient {
         if let Some(cache) = &self.cache {
             if cache.chain(conv_id).ok().flatten().is_some_and(|c| c.link.as_deref() == Some(link)) {
                 let floor = page.messages.first().map_or(0, |m| m.sort_key().0);
-                let _ = cache.set_chain(conv_id, &crate::cache::Chain { floor, link: page.older.clone() });
+                let _ = cache.set_chain(conv_id, &Chain { floor, link: page.older.clone() });
             }
         }
         Ok(page)

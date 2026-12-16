@@ -52,8 +52,8 @@ pub mod style {
     }
 
     /// Font color and highlight marks, a second kind: `COLOR_BASE + (color
-    /// << 4) + highlight`, each 1 + an index into `draft::COLORS` /
-    /// `draft::HIGHLIGHTS` (0: none). Like style marks, they last until
+    /// << 4) + highlight`, each 1 + an index into `palette::COLORS` /
+    /// `palette::HIGHLIGHTS` (0: none). Like style marks, they last until
     /// the next one or the end of the line.
     pub const COLOR_BASE: u32 = 0x100000;
 
@@ -379,7 +379,7 @@ impl Writer {
         match (name, closing) {
             ("span", false) => {
                 let style = attr(tag, "style").unwrap_or("");
-                let (color, highlight) = if self.rich { crate::draft::span_colors(style) } else { (0, 0) };
+                let (color, highlight) = if self.rich { crate::palette::span_colors(style) } else { (0, 0) };
                 let mention = tag.contains("schema.skype.com/Mention");
                 // a mention is clickable: `mention:<itemid>`, which the
                 // message's `mentions` property turns into the person
@@ -547,14 +547,14 @@ impl Writer {
     }
 }
 
-pub(crate) fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+pub fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
     let needle = format!("{name}=\"");
     let start = tag.find(&needle)? + needle.len();
     let len = tag[start..].find('"')?;
     Some(&tag[start..start + len])
 }
 
-pub(crate) fn decode_entities(s: &str) -> String {
+pub fn decode_entities(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
     while let Some(amp) = rest.find('&') {
@@ -769,14 +769,14 @@ fn chat_blocks(text: &str) -> String {
 }
 
 /// Links that may leave the message: web pages and mail.
-pub(crate) fn safe_url(url: &str) -> bool {
+pub fn safe_url(url: &str) -> bool {
     let u = url.to_ascii_lowercase();
     (u.starts_with("https://") || u.starts_with("http://") || u.starts_with("mailto:"))
         && !url.contains(char::is_whitespace)
 }
 
 /// Escaped text with bare `http(s)://` URLs as links (GitHub's autolinks).
-pub(crate) fn autolink(text: &str) -> String {
+pub fn autolink(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
     while let Some(i) = rest.find("http") {
@@ -849,7 +849,7 @@ pub fn with_mentions(html: &str, people: &[Mention]) -> (String, String) {
 
 /// The HTML of mention number `id`, around `inner` (escaped text): a
 /// contact card for someone outside the chat.
-pub(crate) fn mention_span(id: usize, p: &Mention, inner: &str) -> String {
+pub fn mention_span(id: usize, p: &Mention, inner: &str) -> String {
     if p.contact {
         format!(
             r#"<span title="ID card" type="(idcard)" class="animated-emoticon-20-idcard" itemscope="Share_Contact_Card"><img itemscope="" itemtype="http://schema.skype.com/Emoji" itemid="idcard" src="{}" title="ID card" alt="🪪" style="width:20px; height:20px"></span><span itemtype="http://schema.skype.com/Mention" itemscope="Share_Contact_Card" itemid="{id}">{inner}</span>"#,
@@ -861,7 +861,7 @@ pub(crate) fn mention_span(id: usize, p: &Mention, inner: &str) -> String {
 }
 
 /// Mention number `id` in the `mentions` property.
-pub(crate) fn mention_entry(id: usize, p: &Mention) -> serde_json::Value {
+pub fn mention_entry(id: usize, p: &Mention) -> serde_json::Value {
     serde_json::json!({
         "@type": "http://schema.skype.com/Mention",
         "itemid": id.to_string(),

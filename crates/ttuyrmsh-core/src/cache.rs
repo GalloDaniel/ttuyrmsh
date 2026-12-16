@@ -23,7 +23,8 @@ use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 
-use crate::chatsvc::{Conversation, Message};
+pub use crate::chatsvc::Chain;
+use crate::chatsvc::{Conversation, Message, Store};
 
 pub struct Cache {
     conn: Mutex<Connection>,
@@ -31,16 +32,6 @@ pub struct Cache {
     nums: Mutex<HashMap<String, i64>>,
 }
 
-/// How much of a conversation the cache holds without holes: every message
-/// from `floor` to the newest one stored. Below it, `link` is the service's
-/// link to the page before; `None` once the start of the conversation was
-/// reached. Messages stored below `floor` sit past a hole: not shown until
-/// paging from the service reaches them again.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Chain {
-    pub floor: u64,
-    pub link: Option<String>,
-}
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (
@@ -890,6 +881,29 @@ fn from_v2(conn: &mut Connection) -> Result<()> {
 /// Compressed size of one value, for measuring.
 pub fn packed_len(v: &Value) -> usize {
     pack(v).len()
+}
+
+
+/// What the chat client keeps of what the service sends.
+impl Store for Cache {
+    fn put_messages(&self, raws: &[Value]) -> Result<()> {
+        Cache::put_messages(self, raws)
+    }
+    fn put_conversations(&self, raws: &[Value]) -> Result<()> {
+        Cache::put_conversations(self, raws)
+    }
+    fn newest_id(&self, conv: &str) -> Result<Option<u64>> {
+        Cache::newest_id(self, conv)
+    }
+    fn chain(&self, conv: &str) -> Result<Option<Chain>> {
+        Cache::chain(self, conv)
+    }
+    fn set_chain(&self, conv: &str, chain: &Chain) -> Result<()> {
+        Cache::set_chain(self, conv, chain)
+    }
+    fn break_chain(&self, conv: &str) -> Result<()> {
+        Cache::break_chain(self, conv)
+    }
 }
 
 #[cfg(test)]

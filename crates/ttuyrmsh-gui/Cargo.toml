@@ -1,10 +1,11 @@
 [package]
 name = "ttuyrmsh-gui"
-description = "Spike: a Teams-like window over ttuyrmsh-core (unofficial)"
+description = "ttuyrmsh's desktop app: a light, Teams-like window (Tauri)"
 version.workspace = true
 authors.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 publish = false
 
 [build-dependencies]

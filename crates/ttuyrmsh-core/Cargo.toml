@@ -1,25 +1,19 @@
 [package]
 name = "ttuyrmsh-core"
-description = "Minimal Microsoft Teams chat client library (unofficial)"
+description = "What ttuyrmsh's front-ends share: the local cache, rich-text drafts, backfill, Claude helpers"
 version.workspace = true
 authors.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [dependencies]
+ttuyrmsh-teams = { path = "../ttuyrmsh-teams" }
 anyhow.workspace = true
-base64.workspace = true
 chrono.workspace = true
 dirs.workspace = true
 flate2.workspace = true
-pulldown-cmark.workspace = true
-rand.workspace = true
 rusqlite.workspace = true
-tokio-tungstenite.workspace = true
-futures-util.workspace = true
-reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
 tokio.workspace = true
-url.workspace = true

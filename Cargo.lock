@@ -5486,21 +5486,14 @@ name = "ttuyrmsh-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
  "chrono",
  "dirs 5.0.1",
  "flate2",
- "futures-util",
- "pulldown-cmark",
- "rand 0.8.8",
- "reqwest 0.12.28",
  "rusqlite",
  "serde",
  "serde_json",
- "sha2 0.10.9",
  "tokio",
- "tokio-tungstenite",
- "url",
+ "ttuyrmsh-teams",
 ]
 
 [[package]]
@@ -5518,6 +5511,26 @@ dependencies = [
  "tauri-plugin-dialog",
  "tokio",
  "ttuyrmsh-core",
+]
+
+[[package]]
+name = "ttuyrmsh-teams"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "chrono",
+ "dirs 5.0.1",
+ "futures-util",
+ "pulldown-cmark",
+ "rand 0.8.8",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tokio-tungstenite",
+ "url",
 ]
 
 [[package]]

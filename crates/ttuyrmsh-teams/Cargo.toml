@@ -1,0 +1,26 @@
+[package]
+name = "ttuyrmsh-teams"
+description = "Unofficial client for Microsoft Teams' internal APIs: login, chat service, push, Graph"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords = ["teams", "microsoft-teams", "chat", "unofficial"]
+categories = ["api-bindings"]
+
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+chrono.workspace = true
+dirs.workspace = true
+futures-util.workspace = true
+pulldown-cmark.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+url.workspace = true
