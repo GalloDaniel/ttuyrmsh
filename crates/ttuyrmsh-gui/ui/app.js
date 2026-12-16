@@ -2922,11 +2922,17 @@ const isEmpty = () => !compose.textContent.trim() && !compose.querySelector(".me
 // an emptied box is emptied for real: WebKit leaves <br>, <div><br></div>
 // and the like behind, which kept the box two lines tall and pushed the
 // placeholder below the tools
+// the placeholder is an element of its own over the box's line, not the
+// editor's ::before: WebKit drew that one a line low, under the tools
+const composePh = $("compose-ph");
 const placeholder = () => {
   const empty = isEmpty();
   if (empty && compose.firstChild && !compose.querySelector("img, .mention, li, blockquote, pre")) compose.replaceChildren();
   compose.classList.toggle("blank", empty);
+  composePh.textContent = compose.dataset.placeholder || "";
+  composePh.hidden = !empty;
 };
+new MutationObserver(placeholder).observe(compose, { attributes: true, attributeFilter: ["data-placeholder"] });
 placeholder();
 
 function setEditor(html) {

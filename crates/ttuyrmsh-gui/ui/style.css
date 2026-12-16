@@ -395,9 +395,13 @@ button.react { cursor: pointer; }
   line-height: 20px; overflow-wrap: anywhere; color: var(--fg);
 }
 .editor.blank::before { content: attr(data-placeholder); color: var(--fg2); pointer-events: none; position: absolute; }
-/* where the first line is, whatever WebKit left in an emptied box (a
-   <div><br></div> puts the static position on the second line) */
-.composer .editor.blank::before { top: 12px; left: 0; }
+/* the message box's placeholder: its own element on the box's line (the
+   one-line box: 12 px over its bottom; a taller one: 12 px under its top) */
+.composer .editor.blank::before { content: none; }
+.composer .row { position: relative; }
+.composer .ph { position: absolute; left: 0; bottom: 12px; line-height: 20px; color: var(--fg2); pointer-events: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: calc(100% - 240px); }
+.composer .ph[hidden] { display: none; }
+.box.expanded .ph { bottom: auto; top: 12px; }
 .editor p, .editor div { margin: 0; }
 .editor blockquote { margin: 2px 0; padding: 2px 10px; border-left: 3px solid var(--fg3); color: var(--fg2); }
 .editor pre { margin: 2px 0; padding: 6px; background: var(--code-bg); border-radius: 4px; font-family: monospace; font-size: 13px; }
