@@ -334,6 +334,7 @@ let loadedTotal = 0;    // messages read so far (benchmark)
 async function openChat(id) {
   const c = chats.find((x) => x.id === id);
   if (!c) return;
+  if (current && current !== c && schedAt) clearSched(); // a time is for that chat
   if (current && current !== c) stashDraft(current);
   if (current && current !== c && current.fresh && !current.fresh.members.length) {
     chats.splice(chats.indexOf(current), 1);
@@ -961,58 +962,42 @@ async function loadScheduled() {
   drawScheduled();
 }
 
+// as Teams': your bubble, outlined, "Sending on …" in it, a clock beside;
+// on hover the pencil (back to the box) and ⋯ (Delete)
 function drawScheduled() {
   const box = $("scheduled");
   const here = current ? scheduledList.filter((s) => s.conv === current.id) : [];
   box.hidden = !here.length || !atNewest;
   box.replaceChildren(...here.map((s) => {
-    const row = el("div", "msg mine first sched");
+    const row = el("div", "msg mine first last sched");
+    const col = el("div", "col");
     const b = el("div", "bubble");
-    const meta = el("div", "meta");
-    meta.append(icon("clock"), el("span", "time", t("Scheduled for {0}", { 0: dateLabel(s.at_ms) })));
     const body = el("div", "body");
     body.innerHTML = s.html; // sanitized in Rust
-    const tools = el("div", "hit-tools");
-    tools.append(
-      itemButton(t("Edit"), t("Change the text or the time"), () => editScheduled(s)),
-      itemButton(t("Cancel"), t("It won't be sent"), () => confirmDialog(t("Cancel this scheduled message? It won't be sent."), t("Cancel it"), async () => {
-        try {
-          await invoke("scheduled_cancel", { id: s.id });
-          toast(t("Cancelled"));
-          loadScheduled();
-        } catch (e) {
-          toast(t("Couldn't: {0}", { 0: e }));
-        }
-      })),
-    );
-    b.append(meta, body, tools);
-    row.appendChild(b);
+    const bar = el("div", "actions");
+    const edit = el("button", "qr");
+    edit.title = t("Edit");
+    edit.appendChild(icon("pencil-simple"));
+    edit.addEventListener("click", () => editScheduled(s));
+    const more = el("button", "qr more");
+    more.title = t("More options");
+    more.appendChild(icon("dots-three"));
+    more.addEventListener("click", (e) => showMenu([
+      { icon: "pencil-simple", label: t("Edit"), act: () => editScheduled(s) },
+      { icon: "trash", label: t("Delete"), hint: "Del", act: () => cancelScheduled(s) },
+    ], e.currentTarget));
+    bar.append(edit, more);
+    b.append(bar, el("div", "sched-when", t("Sending on {0} at {1}", { 0: longDay(s.at_ms), 1: hm(s.at_ms) })), body);
+    col.appendChild(b);
+    const clock = icon("clock");
+    clock.classList.add("sched-clock");
+    row.append(col, clock);
+    row.tabIndex = -1;
+    row.addEventListener("keydown", (e) => {
+      if (e.key === "Delete") cancelScheduled(s);
+    });
     return row;
   }));
-}
-
-function editScheduled(s) {
-  modal(t("Edit the scheduled message"), (card, close) => {
-    const text = el("div", "editor field");
-    text.contentEditable = "true";
-    text.innerHTML = s.html;
-    const when = el("input", "field");
-    when.type = "datetime-local";
-    const d = new Date(s.at_ms);
-    when.value = new Date(d - d.getTimezoneOffset() * 60e3).toISOString().slice(0, 16);
-    card.append(text, when);
-    buttons(card, close, t("Save"), async () => {
-      const ms = new Date(when.value).getTime();
-      if (!(ms > Date.now())) return toast(t("That time has passed"));
-      try {
-        await invoke("scheduled_edit", { id: s.id, html: text.innerHTML, people: [], atMs: ms });
-        toast(t("Changed"));
-        loadScheduled();
-      } catch (e) {
-        toast(t("Couldn't: {0}", { 0: e }));
-      }
-    });
-  });
 }
 
 // what the window shows, for desktop notifications (none for the chat
@@ -3458,46 +3443,163 @@ $("context-x").addEventListener("click", () => {
 
 // ---- sending -----------------------------------------------------------------
 
-$("schedule").addEventListener("click", (e) => {
-  if (isEmpty() && !attachments.length) return toast(t("Write the message first"));
-  const at = (d) => () => sendNow(d.getTime());
-  const day = (plus, h) => {
-    const d = new Date();
-    d.setDate(d.getDate() + plus);
-    d.setHours(h, 0, 0, 0);
-    return d;
-  };
-  const monday = new Date();
-  monday.setDate(monday.getDate() + ((8 - monday.getDay()) % 7 || 7));
-  monday.setHours(9, 0, 0, 0);
-  const label = (d) => d.toLocaleString(LOCALE, { weekday: "short", day: "numeric", month: "short", hour: HOUR, minute: "2-digit" });
-  const today17 = day(0, 17);
-  showMenu([
-    today17 > Date.now() + 5 * 60e3 && { label: t("Later today · {0}", { 0: label(today17) }), act: at(today17) },
-    { label: t("Tomorrow · {0}", { 0: label(day(1, 9)) }), act: at(day(1, 9)) },
-    { label: t("Next Monday · {0}", { 0: label(monday) }), act: at(monday) },
-    { label: t("Custom time…"), act: () => scheduleDialog() },
-  ].filter(Boolean), e.currentTarget);
-});
+// Scheduled send, as Teams': a right click on Send asks the day and the
+// time; the box then says when it goes, and Send schedules it.
+let schedAt = 0;      // when what is in the box goes, if set
+let schedEdit = null; // the scheduled message the box is changing
 
-function scheduleDialog() {
-  modal(t("Schedule send"), (card, close) => {
-    const when = el("input", "field");
-    when.type = "datetime-local";
-    const d = new Date(Date.now() + 60 * 60e3);
-    d.setMinutes(0, 0, 0);
-    when.value = new Date(d - d.getTimezoneOffset() * 60e3).toISOString().slice(0, 16);
-    card.appendChild(when);
-    buttons(card, close, t("Schedule"), () => {
-      const ms = new Date(when.value).getTime();
-      if (!(ms > Date.now())) return toast(t("That time has passed"));
-      sendNow(ms);
-    });
+const longDay = (ms) => new Date(ms).toLocaleDateString(LOCALE, { weekday: "long", day: "numeric", month: "short" });
+const hm = (ms) => new Date(ms).toLocaleTimeString(LOCALE, { hour: HOUR, minute: "2-digit" });
+
+function drawSched() {
+  $("sched-bar").hidden = !schedAt;
+  $("send-clock").toggleAttribute("hidden", !schedAt);
+  $("send").classList.toggle("timed", !!schedAt);
+  if (!schedAt) return;
+  // "Select Send to deliver …", Send in bold
+  const [a, b] = t("Select {0} to deliver {1} at {2}", { 1: longDay(schedAt), 2: hm(schedAt) }).split("{0}");
+  $("sched-text").replaceChildren(document.createTextNode(a), el("b", null, t("Send")), document.createTextNode(b || ""));
+}
+
+function clearSched() {
+  if (schedEdit) setEditor("");
+  schedAt = 0;
+  schedEdit = null;
+  drawSched();
+}
+
+$("send").addEventListener("contextmenu", (e) => {
+  e.preventDefault();
+  if (!$("send").disabled) schedPopover();
+});
+$("sched-more").addEventListener("click", (e) => showMenu([
+  { icon: "clock", label: t("Change the time"), act: () => schedPopover() },
+  { icon: "x", label: schedEdit ? t("Stop editing") : t("Send now instead"), act: clearSched },
+], e.currentTarget));
+
+// the day (a month to pick from) and the time, every half hour
+function schedPopover() {
+  $("sched-pop")?.remove();
+  const pop = el("div", "sched-pop");
+  pop.id = "sched-pop";
+  const start = new Date(schedAt || Date.now() + 864e5);
+  if (!schedAt) start.setHours(8, 0, 0, 0);
+  let day = new Date(start.getFullYear(), start.getMonth(), start.getDate());
+  let month = new Date(day.getFullYear(), day.getMonth(), 1);
+  const dayBtn = el("button", "field sp-day");
+  const cal = el("div", "sp-cal");
+  cal.hidden = true;
+  const time = el("select", "field sp-time");
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const drawTimes = () => {
+    const keep = time.value || `${start.getHours()}:${start.getMinutes()}`;
+    time.replaceChildren();
+    for (let k = 0; k < 48; k++) {
+      const at = new Date(day);
+      at.setHours(Math.floor(k / 2), (k % 2) * 30, 0, 0);
+      if (at.getTime() < Date.now() + 60e3) continue;
+      const o = el("option", null, hm(at.getTime()));
+      o.value = `${at.getHours()}:${at.getMinutes()}`;
+      time.appendChild(o);
+    }
+    if ([...time.options].some((o) => o.value === keep)) time.value = keep;
+  };
+  const drawCal = () => {
+    const head = el("div", "sp-month");
+    const prev = el("button", "icon-btn", "‹");
+    const next = el("button", "icon-btn", "›");
+    prev.disabled = month <= new Date(today.getFullYear(), today.getMonth(), 1);
+    prev.addEventListener("click", () => { month = new Date(month.getFullYear(), month.getMonth() - 1, 1); drawCal(); });
+    next.addEventListener("click", () => { month = new Date(month.getFullYear(), month.getMonth() + 1, 1); drawCal(); });
+    head.append(prev, el("span", null, month.toLocaleDateString(LOCALE, { month: "long", year: "numeric" })), next);
+    const grid = el("div", "sp-grid");
+    for (let k = 0; k < 7; k++) grid.appendChild(el("span", "sp-wd", new Date(2023, 0, 1 + k).toLocaleDateString(LOCALE, { weekday: "narrow" })));
+    for (let k = 0; k < month.getDay(); k++) grid.appendChild(el("span"));
+    for (let d = new Date(month); d.getMonth() === month.getMonth(); d.setDate(d.getDate() + 1)) {
+      const b = el("button", "sp-d" + (sameDay(d, day) ? " on" : "") + (sameDay(d, today) ? " today" : ""), String(d.getDate()));
+      const pick = new Date(d);
+      b.disabled = pick < today;
+      b.addEventListener("click", () => {
+        day = pick;
+        cal.hidden = true;
+        dayBtn.firstChild.textContent = longDay(day.getTime());
+        drawTimes();
+      });
+      grid.appendChild(b);
+    }
+    cal.replaceChildren(head, grid);
+  };
+  dayBtn.append(document.createTextNode(longDay(day.getTime())), icon("calendar-blank"));
+  dayBtn.addEventListener("click", () => {
+    cal.hidden = !cal.hidden;
+    if (!cal.hidden) drawCal();
   });
+  drawTimes();
+  const go = el("button", "btn primary", t("Continue"));
+  go.addEventListener("click", () => {
+    if (!time.value) return toast(t("That time has passed"));
+    const [h, m] = time.value.split(":").map(Number);
+    const at = new Date(day);
+    at.setHours(h, m, 0, 0);
+    schedAt = at.getTime();
+    pop.remove();
+    drawSched();
+    compose.focus();
+  });
+  pop.append(el("div", "sp-title", t("Send this message at")), dayBtn, cal, time, go);
+  document.body.appendChild(pop);
+  const r = $("send").getBoundingClientRect();
+  pop.style.right = Math.max(8, innerWidth - r.right) + "px";
+  pop.style.bottom = innerHeight - r.top + 8 + "px";
+  const away = (e) => {
+    if (pop.contains(e.target) || e.target.closest("#sched-more, #menu")) return;
+    pop.remove();
+    document.removeEventListener("mousedown", away, true);
+  };
+  setTimeout(() => document.addEventListener("mousedown", away, true), 0);
+  pop.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") pop.remove();
+  });
+  dayBtn.focus();
+}
+
+// a scheduled message back in the box, its time kept
+function editScheduled(s) {
+  if (!current || current.id !== s.conv) return;
+  schedEdit = s;
+  schedAt = s.at_ms;
+  setContext(null);
+  setEditor(s.html); // sanitized in Rust
+  drawSched();
+  compose.focus();
+}
+
+async function cancelScheduled(s) {
+  scheduledList = scheduledList.filter((x) => x !== s);
+  drawScheduled();
+  try {
+    await invoke("scheduled_cancel", { id: s.id });
+    toast(t("Deleted"));
+  } catch (e) {
+    toast(t("Couldn't: {0}", { 0: e }));
+  }
+  loadScheduled();
 }
 
 async function sendNow(atMs) {
   if (!LIVE || !current || (isEmpty() && !attachments.length)) return;
+  if (!atMs && schedAt) {
+    if (schedAt < Date.now() + 30e3) {
+      clearSched();
+      return toast(t("That time has passed"));
+    }
+    atMs = schedAt;
+  }
+  const editing = schedEdit;
+  schedAt = 0;
+  schedEdit = null;
+  drawSched();
   const chat = current;
   const ctx = context;
   const { html: raw, people } = composed();
@@ -3529,6 +3631,16 @@ async function sendNow(atMs) {
   const reply = ctx && ctx.kind === "reply"
     ? { id: String(ctx.m.id), mri: ctx.m.sender_mri, name: ctx.m.sender, html: ctx.m.html }
     : null;
+  if (editing) {
+    try {
+      await invoke("scheduled_edit", { id: editing.id, html: raw, people, atMs });
+      toast(t("Changed"));
+    } catch (e) {
+      toast(t("Couldn't: {0}", { 0: e }));
+      setEditor(raw);
+    }
+    return loadScheduled();
+  }
   if (atMs) {
     try {
       await invoke("send", { conv: chat.id, html: raw, people, cmid, reply, attachments: files, atMs });

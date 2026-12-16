@@ -62,6 +62,7 @@
   <div class="typing" id="typing" aria-live="polite"></div>
   <div class="composer">
     <div class="box">
+      <div class="sched-bar" id="sched-bar" hidden><span id="sched-text"></span><button class="icon-btn" id="sched-more" title="Change or clear the time"><svg class="ico"><use href="icons.svg#caret-down"/></svg></button></div>
       <div class="context" id="context" hidden><span id="context-text"></span><button class="icon-btn" id="context-x" title="Cancel (Esc)">×</button></div>
       <div class="fmt" id="fmt" hidden></div>
       <div class="attachments" id="attachments" hidden></div>
@@ -72,9 +73,8 @@
           <button class="icon-btn" id="fmt-toggle" title="Format" disabled><svg class="ico"><use href="icons.svg#text-aa"/></svg></button>
           <button class="icon-btn" id="emoji-btn" title="Emoji" disabled><svg class="ico"><use href="icons.svg#smiley"/></svg></button>
           <button class="icon-btn" id="attach" title="Attach files" disabled><svg class="ico"><use href="icons.svg#paperclip"/></svg></button>
-          <button class="icon-btn" id="schedule" title="Schedule send" disabled><svg class="ico"><use href="icons.svg#calendar-blank"/></svg></button>
           <button class="icon-btn" id="claude-btn" title="Claude" disabled><svg class="ico"><use href="icons.svg#sparkle"/></svg></button>
-          <button class="icon-btn send" id="send" title="Send (Enter)" disabled><svg class="ico"><use href="icons.svg#paper-plane-right"/></svg></button>
+          <button class="icon-btn send" id="send" title="Send (Enter) · right click: schedule" disabled><svg class="ico"><use href="icons.svg#paper-plane-right"/></svg><svg class="ico timed" hidden id="send-clock"><use href="icons.svg#clock"/></svg></button>
         </div>
       </div>
     </div>

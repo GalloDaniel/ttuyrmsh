@@ -589,8 +589,40 @@ blockquote.quote[data-mid]:hover { border-left-color: var(--brand); }
 .call-ico .ico { width: 16px; height: 16px; }
 .week { font-size: 13px; font-weight: 600; color: var(--fg2); margin-left: 6px; }
 .scheduled { max-width: 1180px; margin: 0 auto; padding: 0 80px 0 40px; }
-.sched .bubble { border: 1px dashed var(--brand); background: var(--card); }
-.sched .meta .ico { width: 13px; height: 13px; color: var(--brand); }
+/* as Teams': your bubble outlined, "Sending on …" in it, a clock beside */
+.msg.mine.sched { margin-top: 12px; align-items: center; }
+.msg.mine.sched .bubble { position: relative; background: none; border: 1px solid var(--quote-line); border-radius: 6px; }
+.sched-when { font-size: 12px; color: var(--fg2); margin-bottom: 4px; }
+.sched-clock { width: 16px; height: 16px; color: var(--brand); margin: 0 -24px 0 8px; align-self: flex-end; }
+.sched .actions { right: 0; }
+.sched:hover .actions { display: flex; }
+/* the box when a time is set: Teams' line above the text, a clock on Send */
+.sched-bar { display: flex; align-items: center; gap: 2px; margin: 6px 0 -4px; font-size: 12px; color: var(--brand); }
+.sched-bar b { font-weight: 700; }
+.sched-bar .icon-btn { width: 20px; height: 20px; color: var(--brand); }
+.sched-bar .ico { width: 12px; height: 12px; }
+.composer .send .timed { position: absolute; right: 2px; bottom: 3px; width: 11px; height: 11px; border-radius: 50%; background: var(--card); color: var(--brand); }
+.sched-pop {
+  position: fixed; z-index: 30; width: 250px; display: flex; flex-direction: column; gap: 12px; padding: 16px;
+  background: var(--card); border-radius: 6px;
+  box-shadow: 0 0 2px rgba(0,0,0,calc(.12 * var(--shadow))), 0 8px 16px rgba(0,0,0,calc(.14 * var(--shadow)));
+}
+.sp-title { font-size: 14px; color: var(--fg2); }
+.sp-day { display: flex; align-items: center; justify-content: space-between; gap: 8px; text-align: left; width: 100%; cursor: pointer; }
+.sp-day::first-letter { text-transform: uppercase; }
+.sp-day .ico { width: 18px; height: 18px; color: var(--fg-icon); }
+.sp-time { width: 100%; height: 36px; background: var(--card); color: var(--fg); }
+.sp-day { background: var(--card); color: var(--fg); height: 36px; }
+.sp-month { display: flex; align-items: center; justify-content: space-between; font-size: 13px; font-weight: 600; }
+.sp-month span::first-letter { text-transform: uppercase; }
+.sp-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; text-align: center; font-size: 12px; }
+.sp-wd { color: var(--fg3); padding: 4px 0; text-transform: uppercase; }
+.sp-d { height: 28px; border-radius: 50%; }
+.sp-d:hover:not(:disabled) { background: var(--hover); }
+.sp-d:disabled { color: var(--fg3); opacity: .5; cursor: default; }
+.sp-d.today { color: var(--brand); font-weight: 700; }
+.sp-d.on { background: var(--brand); color: #fff; }
+.sched-pop .btn.primary { width: 100%; justify-content: center; }
 .modal .editor.field { min-height: 60px; margin-bottom: 8px; display: block; }
 
 /* ---- people ---- */
