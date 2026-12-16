@@ -144,6 +144,12 @@ impl Message {
     /// Who wrote each forwarded message, in the order of its Forward
     /// quotes (`originalMessageContext`, `originalMessageContext1`, …).
     pub fn forwarded_senders(&self) -> Vec<String> {
+        self.forwarded().into_iter().map(|(sender, _)| sender).collect()
+    }
+
+    /// Each forwarded message's sender (MRI) and when it was first sent
+    /// (RFC 3339), in the order of its Forward quotes.
+    pub fn forwarded(&self) -> Vec<(String, Option<String>)> {
         let mut out = Vec::new();
         for n in 0.. {
             let key = if n == 0 { "originalMessageContext".to_string() } else { format!("originalMessageContext{n}") };
@@ -152,7 +158,8 @@ impl Message {
                 Value::String(s) => serde_json::from_str(s).unwrap_or_default(),
                 v => v.clone(),
             };
-            out.push(ctx.get("originalSender").and_then(Value::as_str).unwrap_or_default().to_string());
+            let sender = ctx.get("originalSender").and_then(Value::as_str).unwrap_or_default().to_string();
+            out.push((sender, ctx.get("originalSentTime").and_then(Value::as_str).map(str::to_string)));
         }
         out
     }
@@ -1113,15 +1120,25 @@ impl ChatClient {
     /// Forwards messages of `source_id` (ids, any order) to `targets` as
     /// Teams does: one message per target, each forwarded message a quote
     /// in it, oldest first. Returns the new message ids. At most
-    /// `FORWARD_MAX` messages a call.
-    pub async fn forward_many(&self, source_id: &str, message_ids: &[String], targets: &[String]) -> Result<Vec<String>> {
+    /// `FORWARD_MAX` messages a call; `comment` (HTML) goes above them.
+    pub async fn forward_many(&self, source_id: &str, message_ids: &[String], targets: &[String], comment: Option<&str>) -> Result<Vec<String>> {
         let mut ids: Vec<&String> = message_ids.iter().collect();
         ids.sort_by_key(|i| i.parse::<u64>().unwrap_or(0));
-        let body = json!({
+        let mut body = json!({
             "targetThreadIds": targets,
             "messageIds": ids,
             "templateId": "basic_forward_message_template",
         });
+        // a message of its own, as a send's body
+        if let Some(c) = comment.filter(|c| !c.trim().is_empty()) {
+            body["additionalMessage"] = json!({
+                "content": c,
+                "messagetype": "RichText/Html",
+                "contenttype": "text",
+                "clientmessageid": new_client_message_id(),
+                "properties": { "importance": "", "subject": "" },
+            });
+        }
         let path = format!("/v1/users/ME/conversations/{}/messages/forward", encode(source_id));
         let resp = self.req(reqwest::Method::POST, &path).json(&body).send().await?;
         let status = resp.status();

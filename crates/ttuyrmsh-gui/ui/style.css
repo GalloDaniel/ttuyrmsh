@@ -244,6 +244,17 @@ body.previews .chat .prev { display: block; }
 .body blockquote.quote::before { content: ""; position: absolute; left: 4px; top: 4px; bottom: 4px; width: 3px; border-radius: 2px; background: var(--chip-line); }
 /* a reply's quote: the name and time small and grey, as Teams' */
 .body blockquote.quote > b:first-child, .body blockquote.quote > strong:first-child { display: inline-block; margin-bottom: 2px; font-size: 12px; font-weight: 400; color: var(--fg2); }
+/* a forwarded message, as Teams': a card with a grey bar, ↪, the
+   author's picture, name and the date it was first sent */
+.body blockquote.fwd {
+  position: relative; margin: 8px 0 4px; padding: 8px 12px 10px 20px; border: 1px solid var(--quote-line);
+  border-radius: 4px; background: var(--quote-bg);
+}
+.body blockquote.fwd::before { content: ""; position: absolute; left: 6px; top: 6px; bottom: 6px; width: 3px; border-radius: 2px; background: var(--chip-line); }
+.fwd-head { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; font-size: 12px; color: var(--fg2); }
+.fwd-head > .ico { width: 16px; height: 16px; color: var(--fg2); }
+.fwd-head .avatar { width: 20px; height: 20px; font-size: 8px; margin: 0; flex: none; }
+.fwd-head .at { margin-left: 4px; }
 .body pre, .body code { font-family: monospace; font-size: 13px; }
 .body pre { background: var(--code-bg); padding: 8px; border-radius: 4px; overflow-x: auto; white-space: pre-wrap; }
 .body table { border-collapse: collapse; margin: 4px 0; }
@@ -918,3 +929,25 @@ body.frame-drag, body.frame-drag * { cursor: ns-resize !important; user-select: 
 .ff-box .icon-btn .ico { color: var(--ai); }
 .ff-box .ff-send.stop .ico { color: var(--danger, #c4314b); }
 .actions .qr.ai .ico { color: var(--ai); }
+
+/* forwarding, as Teams': recipients as chips, a message of your own
+   above the preview of the forwarded one */
+.card.fwd-dialog { width: min(560px, 92vw); }
+.fwd-dialog > .hint { margin: -4px 0 16px; }
+.fd-label { margin: 0 0 6px; font-size: 12px; font-weight: 600; color: var(--fg2); }
+.fd-label .req { color: #c4314b; }
+.fd-wrap { position: relative; margin-bottom: 20px; }
+.fd-field { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-height: 32px; padding: 2px 8px; border-radius: 4px; background: var(--bg); border: 1px solid var(--line); border-bottom: 2px solid var(--brand); cursor: text; }
+.fd-field input { flex: 1; min-width: 160px; border: 0; outline: 0; background: none; font: inherit; color: var(--fg); height: 28px; }
+.fd-field .chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 4px 2px 2px; border-radius: 999px; background: var(--pane); }
+.fd-field .chip .avatar { width: 20px; height: 20px; font-size: 8px; margin: 0; }
+.fd-field .chip .x { border: 0; background: none; color: var(--fg2); cursor: pointer; font-size: 14px; padding: 0 4px; }
+.fd-found { position: absolute; top: 100%; left: 0; right: 0; margin-top: 2px; max-height: 260px; overflow-y: auto; z-index: 2; }
+.fd-found .mi { min-height: 44px; gap: 10px; }
+.fd-found .avatar { width: 28px; height: 28px; margin: 0; }
+.fd-found .lbl { display: flex; flex-direction: column; line-height: 18px; }
+.fd-found .detail { font-size: 12px; color: var(--fg2); }
+.fd-preview { margin-bottom: 4px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
+.fd-note { width: 100%; box-sizing: border-box; border: 0; outline: 0; resize: none; background: none; font: inherit; line-height: 20px; color: var(--fg); padding: 0; }
+.fd-preview .body { max-height: 180px; overflow: hidden; }
+.fd-preview blockquote.fwd { display: inline-block; max-width: 100%; box-sizing: border-box; }

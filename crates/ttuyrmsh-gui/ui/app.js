@@ -2121,6 +2121,7 @@ function drawMessage(m, first) {
   const body = el("div", "body");
   if (m.deleted) body.appendChild(el("span", "deleted", t("This message has been deleted.")));
   else body.innerHTML = m.html; // sanitized in Rust (ammonia); CSP forbids inline script
+  if (!m.deleted && m.forwards && m.forwards.length) forwardHeads(body, m.forwards);
   b.appendChild(body);
   for (const f of m.files || []) {
     const card = el("button", "file");
@@ -2154,6 +2155,31 @@ function drawMessage(m, first) {
   if (reacts) col.appendChild(reacts);
   row.appendChild(col);
   return row;
+}
+
+// a forwarded message's quote: ↪, who wrote it and when, as Teams'
+function forwardHeads(body, forwards) {
+  body.querySelectorAll("blockquote.fwd").forEach((q, n) => {
+    const f = forwards[n];
+    if (!f) return;
+    const name = f.name || (f.mri === window.__TTUYRMSH_ME__ ? t("You") : t("Someone"));
+    const head = el("div", "fwd-head");
+    const who = el("span", "who", name);
+    if (f.mri && f.mri.startsWith("8:") && f.mri !== window.__TTUYRMSH_ME__) {
+      who.classList.add("link");
+      who.title = t("Profile");
+      who.addEventListener("click", (e) => {
+        e.stopPropagation();
+        profileCard(f.mri);
+      });
+    }
+    head.append(icon("arrow-bend-up-right"), avatar(name, "one"), who);
+    if (f.ms) {
+      const d = new Date(f.ms);
+      head.appendChild(el("span", "at", d.toLocaleDateString(LOCALE, { day: "2-digit", month: "2-digit", year: "numeric" }) + " " + clock(f.ms)));
+    }
+    q.prepend(head);
+  });
 }
 
 // what shows over a bubble on hover: quick reactions and the ⋯ menu
@@ -2448,32 +2474,123 @@ function confirmDialog(text, label, run) {
   modal(text, (card, close) => buttons(card, close, label, run, true).focus());
 }
 
+// as Teams': recipients (chats and people) as chips, a message of your
+// own above the forwarded one, and the preview
 function forwardDialog(m) {
-  modal(t("Forward to"), (card, close) => {
-    const q = el("input", "field");
-    q.placeholder = t("Search chats");
-    const list = el("div", "pick");
-    const picked = new Set();
-    const draw = () => {
-      const f = q.value.trim().toLowerCase();
-      list.replaceChildren(...chats.filter((c) => !f || c.title.toLowerCase().includes(f)).slice(0, 50).map((c) => {
-        const row = el("label", "pickrow");
-        const box = el("input");
-        box.type = "checkbox";
-        box.checked = picked.has(c.id);
-        box.addEventListener("change", () => (box.checked ? picked.add(c.id) : picked.delete(c.id)));
-        row.append(box, avatar(c.title, c.kind), el("span", null, c.title));
-        return row;
+  modal(t("Forward this message"), (card, close) => {
+    card.classList.add("fwd-dialog");
+    card.appendChild(el("p", "hint", t("You can forward it to any chat or person.")));
+    const label = el("div", "fd-label");
+    label.append(t("Add recipients"), el("span", "req", " *"));
+    const field = el("div", "fd-field");
+    const chips = el("div", "to-chips");
+    const input = el("input");
+    input.placeholder = t("Enter a name, email or chat");
+    field.append(chips, input);
+    field.addEventListener("click", () => input.focus());
+    const found = el("div", "menu fd-found");
+    found.hidden = true;
+    const wrap = el("div", "fd-wrap");
+    wrap.append(field, found);
+    const picked = []; // { chat } or { person }
+    const name = (p) => (p.chat ? p.chat.title : p.person.name);
+    const drawChips = () => {
+      chips.replaceChildren(...picked.map((p, i) => {
+        const chip = el("span", "chip");
+        chip.append(avatar(name(p), p.chat ? p.chat.kind : "one"), el("span", null, name(p)));
+        const x = el("button", "x", "×");
+        x.title = t("Remove");
+        x.addEventListener("click", (e) => {
+          e.stopPropagation();
+          picked.splice(i, 1);
+          drawChips();
+        });
+        chip.appendChild(x);
+        return chip;
       }));
+      ok.disabled = !picked.length;
     };
-    q.addEventListener("input", draw);
-    card.append(q, list);
-    draw();
-    buttons(card, close, t("Forward"), () => {
-      if (!picked.size) return;
-      act(picked.size > 1 ? t("Forwarded to {0} chats", { 0: picked.size }) : t("Forwarded to 1 chat"), "forward", { conv: current.id, id: String(m.id), targets: [...picked] });
+    const add = (p) => {
+      picked.push(p);
+      drawChips();
+      input.value = "";
+      found.hidden = true;
+      input.focus();
+    };
+    const row = (title, kind, detail, p) => {
+      const b = el("button", "mi");
+      const txt = el("span", "lbl");
+      txt.append(el("span", null, title), el("span", "detail", detail || ""));
+      b.append(avatar(title, kind), txt);
+      b.addEventListener("mousedown", (e) => e.preventDefault());
+      b.addEventListener("click", () => add(p));
+      return b;
+    };
+    let timer, asked = 0;
+    const search = () => {
+      const q = input.value.trim();
+      const f = fold(q);
+      const mine = picked.filter((p) => p.chat).map((p) => p.chat.id);
+      const local = q ? chats.filter((c) => !c.fresh && !mine.includes(c.id) && (fold(c.title).includes(f) || fold(c.real).includes(f))).slice(0, 6) : [];
+      const draw = (people) => {
+        const rows = local.map((c) => row(c.title, c.kind, c.kind === "one" ? t("Chat") : c.kind === "meeting" ? t("Meeting chat") : c.kind === "notes" ? "" : t("Group chat"), { chat: c }));
+        // people with no chat in the list above
+        const shown = new Set(local.filter((c) => c.kind === "one").map((c) => c.key));
+        for (const p of people) if (!shown.has(p.mri) && !picked.some((x) => (x.person ? x.person.mri : x.chat.kind === "one" && x.chat.key) === p.mri)) rows.push(row(p.name, "one", p.detail || p.email || "", { person: p }));
+        found.replaceChildren(...rows);
+        found.hidden = !rows.length;
+      };
+      draw([]);
+      clearTimeout(timer);
+      if (!q || !LIVE) return;
+      const n = ++asked;
+      timer = setTimeout(async () => {
+        const people = await invoke("people_search", { q }).catch(() => []);
+        if (n === asked) draw(people);
+      }, 200);
+    };
+    input.addEventListener("input", search);
+    input.addEventListener("blur", () => setTimeout(() => (found.hidden = true), 150));
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !found.hidden && found.firstChild) {
+        e.preventDefault();
+        found.firstChild.click();
+      } else if (e.key === "Backspace" && !input.value && picked.length) {
+        picked.pop();
+        drawChips();
+      } else if (e.key === "Escape" && !found.hidden) {
+        e.stopPropagation();
+        found.hidden = true;
+      }
     });
-    setTimeout(() => q.focus(), 0);
+    const preview = el("div", "fd-preview");
+    const note = el("textarea", "fd-note");
+    note.rows = 1;
+    note.placeholder = t("Add a message (optional)");
+    note.addEventListener("input", () => {
+      note.style.height = "auto";
+      note.style.height = Math.min(note.scrollHeight, 120) + "px";
+    });
+    const body = el("div", "body");
+    const q = el("blockquote", "fwd");
+    q.innerHTML = m.html; // sanitized in Rust
+    body.appendChild(q);
+    forwardHeads(body, [{ name: m.mine ? "" : m.sender, mri: m.sender_mri, ms: m.ms }]);
+    preview.append(note, body);
+    card.append(label, wrap, el("div", "fd-label", t("Message preview")), preview);
+    const conv = current.id;
+    const ok = buttons(card, close, t("Forward"), async () => {
+      try {
+        const targets = [];
+        for (const p of picked) targets.push(p.chat ? p.chat.id : (await invoke("chat_with", { mri: p.person.mri }))[0]);
+        await invoke("forward", { conv, id: String(m.id), targets, comment: note.value.trim() || null });
+        toast(targets.length > 1 ? t("Forwarded to {0} chats", { 0: targets.length }) : t("Forwarded to 1 chat"));
+      } catch (e) {
+        toast(t("Couldn't forward: {0}", { 0: e }));
+      }
+    });
+    ok.disabled = true;
+    setTimeout(() => input.focus(), 0);
   });
 }
 

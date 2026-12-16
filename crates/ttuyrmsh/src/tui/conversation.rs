@@ -700,7 +700,7 @@ impl App {
                 let mut done = 0;
                 for batch in ids.chunks(ttuyrmsh_core::chatsvc::FORWARD_MAX) {
                     client
-                        .forward_many(&source, batch, std::slice::from_ref(&target))
+                        .forward_many(&source, batch, std::slice::from_ref(&target), None)
                         .await
                         .map_err(|e| e.context(format!("after {done} of {n}")))?;
                     done += batch.len();

@@ -95,9 +95,18 @@ pub(crate) struct MessageRow {
     event_url: Option<String>,
     /// the icon Teams puts by it
     event_icon: Option<&'static str>,
+    /// who wrote each forwarded message in it, and when (ms), in order
+    forwards: Vec<Forwarded>,
 }
 
 /// The icon Teams shows by an event line.
+#[derive(Serialize, Clone)]
+pub(crate) struct Forwarded {
+    name: String,
+    mri: String,
+    ms: i64,
+}
+
 fn event_icon(a: &ttuyrmsh_core::activity::Activity) -> &'static str {
     use ttuyrmsh_core::activity::Activity::*;
     match a {
@@ -284,6 +293,15 @@ pub(crate) fn row(app: &App, m: &Message) -> Option<MessageRow> {
         event,
         event_url,
         event_icon: activity.as_ref().map(event_icon),
+        forwards: m
+            .forwarded()
+            .into_iter()
+            .map(|(mri, at)| Forwarded {
+                name: if mri == app.me { String::new() } else { names.get(&mri).map(str::to_string).unwrap_or_default() },
+                ms: at.and_then(|t| chrono::DateTime::parse_from_rfc3339(&t).ok()).map_or(0, |t| t.timestamp_millis()),
+                mri,
+            })
+            .collect(),
     })
 }
 
@@ -309,7 +327,7 @@ pub(crate) fn sanitize(src: &str) -> String {
             [
                 ("span", ["mention", "imgph"].into_iter().collect()),
                 ("img", ["pic"].into_iter().collect()),
-                ("blockquote", ["quote"].into_iter().collect()),
+                ("blockquote", ["quote", "fwd"].into_iter().collect()),
             ]
                 .into_iter()
                 .collect(),
@@ -331,6 +349,8 @@ fn quotes(src: &str) -> String {
         let id = attr(tag, "itemid").filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()));
         match id {
             Some(id) if tag.contains("schema.skype.com/Reply") => out.push_str(&format!(r#"<blockquote class="quote" data-mid="{id}">"#)),
+            // a forwarded message: the page puts who wrote it and when on top
+            _ if tag.contains("schema.skype.com/Forward") => out.push_str(r#"<blockquote class="fwd">"#),
             _ => out.push_str(tag),
         }
         rest = &rest[tag_end..];

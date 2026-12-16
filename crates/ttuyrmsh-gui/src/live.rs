@@ -577,10 +577,17 @@ pub async fn mark_unread(h: AppHandle, conv: String, id: u64) -> Result<(), Stri
     Ok(())
 }
 
+/// Forwards message `id` to `targets`, with `comment` (plain text) above
+/// it, as Teams does.
 #[tauri::command]
-pub async fn forward(h: AppHandle, conv: String, id: String, targets: Vec<String>) -> Result<(), String> {
+pub async fn forward(h: AppHandle, conv: String, id: String, targets: Vec<String>, comment: Option<String>) -> Result<(), String> {
     let (b, c) = client_of(&h).await?;
-    c.forward_many(&conv, &[id], &targets).await.map_err(err)?;
+    let comment = comment.filter(|c| !c.trim().is_empty()).map(|c| {
+        c.lines()
+            .map(|l| format!("<p>{}</p>", if l.trim().is_empty() { "&nbsp;".to_string() } else { l.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;") }))
+            .collect::<String>()
+    });
+    c.forward_many(&conv, &[id], &targets, comment.as_deref()).await.map_err(err)?;
     b.wake.notify_one();
     Ok(())
 }

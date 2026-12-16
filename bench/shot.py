@@ -35,7 +35,7 @@ def fixtures(now):
     chats[3]["claude"] = 1
     def msg(i, ms, sender, html, mine=False, **kw):
         return dict(dict(id=ms, cmid=f"c{i}", sender=sender, sender_mri=f"8:orgid:{i}", mine=mine, ms=ms, html=html, edited=False,
-                         deleted=False, reactions=[], files=[], event=None, event_url=None, event_icon=None), **kw)
+                         deleted=False, reactions=[], files=[], event=None, event_url=None, event_icon=None, forwards=[]), **kw)
     def react(emoji, n, mine=False):
         return dict(key=emoji, emoji=emoji, n=n, mine=mine, who=(["You"] if mine else []) + ["Ana Souza", "Caio Lima"][:n - mine])
     pic = ('<img class="pic" src="data:image/svg+xml;base64,' + base64.b64encode(
@@ -49,6 +49,8 @@ def fixtures(now):
         msg(3, t + 600_000, "Caio Lima", "<p>Olhei agora: a lista ficou bem mais leve 👏</p>" + pic, reactions=[react("👍", 2, True), react("❤️", 1)]),
         msg(31, t + 660_000, "Caio Lima", "", files=[dict(name="layout-v2.fig", kind="fig", url="https://example.com/f")]),
         msg(32, t + 700_000, "", "", event="Caio Lima added Bia Rocha", event_icon="user-plus"),
+        msg(35, t + 720_000, "Bia Rocha", '<p>de outro chat, pra referência:</p><blockquote class="fwd"><p>O limite de memória fica em 250 MB com tudo ligado.</p></blockquote>',
+            forwards=[dict(name="Caio Lima", mri="8:orgid:3", ms=t - 3 * DAY)]),
         msg(33, t + 760_000, "Caio Lima", "", deleted=True),
         msg(34, t + 820_000, "", "", event="Call ended 12m 5s", event_icon="video-camera"),
         msg(4, now - 3_000_000, "", "<p>Vou testar no meu notebook à tarde.</p>", mine=True),

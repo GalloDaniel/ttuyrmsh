@@ -305,6 +305,15 @@ to be confirmed with `inventory`):
        original sender shows as in Teams. At most 5 messages a call (6
        with a comment; a 6th without one fails with 500): more are sent in
        batches of 5, in order, as Teams' 5-message limit would not let.
+       `additionalMessage` is a whole send body (`content`, `messagetype`
+       "RichText/Html", `contenttype`, `clientmessageid`), not text: the
+       comment lands in the same message, above the Forward quote.
+       `originalMessageContext` also has `originalSentTime` (and
+       `originalThreadId`, `messageId`): the GUI's forward card shows ↪,
+       the author and that date, as Teams. The GUI's forward dialog is
+       Teams': recipients as chips (chats, and people found in the
+       directory, their 1:1 made when needed), an optional message, the
+       preview.
    - **Rich text message box, as in Teams.** One line until you format;
      the format button (`Alt+X`) opens a toolbar on top (B I U S, lists,
      highlight, font color, quote, link, code block, ⋯ more, 🗑 discard).
