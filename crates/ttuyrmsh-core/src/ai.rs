@@ -7,8 +7,10 @@
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::Value;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
+
+use crate::cache::Cache;
 
 /// The command: `TTUYRMSH_CLAUDE` when set, else `claude` on the PATH.
 fn claude() -> String {
@@ -119,6 +121,107 @@ pub fn split_reply(text: &str) -> (String, Option<String>) {
     (rest, Some(reply).filter(|r| !r.is_empty()))
 }
 
+/// The meta keys of a chat's talkback: its Claude Code session, and the
+/// folder it runs in.
+pub fn session_key(conv: &str) -> String {
+    format!("talkback_session:{conv}")
+}
+
+pub fn dir_key(conv: &str) -> String {
+    format!("talkback_dir:{conv}")
+}
+
+/// A random UUID (v4 layout), for a new Claude Code session.
+pub fn new_uuid() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let s = std::collections::hash_map::RandomState::new();
+    let mut a = s.build_hasher();
+    a.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
+    let mut b = s.build_hasher();
+    b.write_u64(a.finish());
+    let h = format!("{:016x}{:016x}", a.finish(), b.finish());
+    format!("{}-{}-4{}-a{}-{}", &h[..8], &h[8..12], &h[13..16], &h[17..20], &h[20..32])
+}
+
+/// "~/x" as your home's x.
+pub fn expand_home(p: &str) -> PathBuf {
+    match (p.strip_prefix("~/"), std::env::var_os("HOME")) {
+        (Some(rest), Some(home)) => Path::new(&home).join(rest),
+        _ => PathBuf::from(p),
+    }
+}
+
+/// The config that gives Claude Code `exe mcp` (the TUI's program), in
+/// `dir` as `file`.
+pub fn mcp_config(dir: &Path, exe: &Path, file: &str) -> Result<PathBuf> {
+    let path = dir.join(file);
+    let v = serde_json::json!({ "mcpServers": { "ttuyrmsh": { "command": exe, "args": ["mcp"] } } });
+    std::fs::write(&path, serde_json::to_vec_pretty(&v)?)?;
+    Ok(path)
+}
+
+/// What a talkback line asks for: its own commands, or a question.
+#[derive(Debug, PartialEq)]
+pub enum Talk {
+    /// `/dir <folder>`: this chat's talkback runs there
+    Dir(PathBuf),
+    /// `/new`: the next line starts a new Claude conversation
+    New,
+    /// `/summary [span]`
+    Summary(Span),
+    /// anything else, for Claude
+    Say,
+}
+
+impl Talk {
+    /// The line's command; a wrong one is an error saying how it goes.
+    pub fn parse(text: &str) -> Result<Talk> {
+        let text = text.trim();
+        if let Some(path) = text.strip_prefix("/dir") {
+            let path = path.trim();
+            let dir = expand_home(path);
+            if path.is_empty() || !dir.is_dir() {
+                bail!("/dir: no folder {path}");
+            }
+            return Ok(Talk::Dir(dir));
+        }
+        if let Some(span) = text.strip_prefix("/summary") {
+            return Span::parse(span).map(Talk::Summary).ok_or_else(|| anyhow!("/summary, /summary 50 (messages), /summary 6h or /summary 3d"));
+        }
+        Ok(if text == "/new" { Talk::New } else { Talk::Say })
+    }
+}
+
+/// The talkback's instructions: who it helps and with which chat.
+pub fn talk_system(name: &str, title: &str, conv: &str) -> String {
+    format!(
+        "You are {name}'s private assistant inside ttuyrmsh, a client for Microsoft Teams. This conversation is about the Teams chat \"{title}\" (chat id {conv}). Read it with the ttuyrmsh tools (read_chat, search_messages) when you need it. Nothing you write is sent to Teams: only {name} sends. When you propose a reply for the chat, write it once between <reply> and </reply>, in Markdown, ready to send as {name}."
+    )
+}
+
+/// One talkback turn about `conv` (your line already in the cache): the
+/// chat's Claude Code session, resumed (or started), in the chat's folder
+/// (else `dir`); its answer and the reply it proposes kept as private lines.
+pub async fn talk(cache: &Cache, conv: &str, text: &str, system: String, mcp: PathBuf, dir: Option<PathBuf>) -> Result<()> {
+    let session = cache.meta(&session_key(conv)).ok().flatten().filter(|s| !s.is_empty());
+    let dir = cache.meta(&dir_key(conv)).ok().flatten().map(PathBuf::from).filter(|d| d.is_dir()).or(dir);
+    let (id, resume) = match session {
+        Some(id) => (id, true),
+        None => (new_uuid(), false),
+    };
+    let ask_ = Ask { session: Some((id.clone(), resume)), dir, system: Some(system), mcp: Some(mcp) };
+    let answer = ask(text, &ask_).await?;
+    cache.set_meta(&session_key(conv), answer.session.as_deref().unwrap_or(&id))?;
+    let (said, reply) = split_reply(&answer.text);
+    if !said.is_empty() {
+        cache.add_private(conv, "claude", &said)?;
+    }
+    if let Some(r) = reply {
+        cache.add_private(conv, "draft", &r)?;
+    }
+    Ok(())
+}
+
 /// The rewrites the message box offers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rewrite {
@@ -226,6 +329,36 @@ pub fn summary_prompt(title: &str, transcript: &str) -> String {
 mod tests {
     use super::*;
 
+    /// A talkback turn through a stand-in for Claude Code: the session it
+    /// keeps, the folder it runs in, Claude's line and the reply it proposes.
+    #[cfg(unix)]
+    #[test]
+    fn talks_about_a_chat() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("ttuyrmsh-talk-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("claude");
+        // it answers with its folder and arguments, and a reply
+        std::fs::write(&fake, "#!/bin/sh\ncat >/dev/null\nprintf '{\"result\":\"in %s: %s\\\\n<reply>Oi, Ana!</reply>\",\"session_id\":\"s-9\"}' \"$(pwd)\" \"$1 $4 $5\"\n").unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::env::set_var("TTUYRMSH_CLAUDE", &fake);
+        let cache = Cache::in_memory().unwrap();
+        cache.set_meta(&dir_key("19:a"), &dir.display().to_string()).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        rt.block_on(talk(&cache, "19:a", "what does Ana want?", talk_system("Mia", "Ana", "19:a"), dir.join("m.json"), None)).unwrap();
+        rt.block_on(talk(&cache, "19:a", "and then?", String::new(), dir.join("m.json"), None)).unwrap();
+        std::env::remove_var("TTUYRMSH_CLAUDE");
+        let lines = cache.privates("19:a").unwrap();
+        let roles: Vec<&str> = lines.iter().map(|p| p.role.as_str()).collect();
+        assert_eq!(roles, ["claude", "draft", "claude", "draft"]);
+        // the first turn starts a session with a new id, the second resumes Claude's
+        assert!(lines[0].text.starts_with(&format!("in {}: -p --session-id", dir.display())), "{}", lines[0].text);
+        assert!(lines[2].text.ends_with("-p --resume s-9"), "{}", lines[2].text);
+        assert_eq!(lines[1].text, "Oi, Ana!");
+        assert_eq!(cache.meta(&session_key("19:a")).unwrap().as_deref(), Some("s-9"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn asks_and_answers() {
         let plain = args(&Ask::default());
@@ -251,6 +384,13 @@ mod tests {
         assert_eq!(Span::Hours(6).pick(&msgs, |m| Some(*m), now), &msgs[1..]);
         assert_eq!(Span::Messages(1).pick(&msgs, |m| Some(*m), now), &msgs[2..]);
         assert_eq!(Span::Hours(48).label(3), "the last 2 days (3 messages)");
+        assert_eq!(Talk::parse("/new").unwrap(), Talk::New);
+        assert_eq!(Talk::parse(" /summary 6h").unwrap(), Talk::Summary(Span::Hours(6)));
+        assert!(Talk::parse("/summary x").is_err() && Talk::parse("/dir /no/such/folder").is_err());
+        assert_eq!(Talk::parse("/dir /").unwrap(), Talk::Dir("/".into()));
+        assert_eq!(Talk::parse("what does Ana want?").unwrap(), Talk::Say);
+        let u = new_uuid();
+        assert_eq!((u.len(), &u[14..15], &u[19..20]), (36, "4", "a"));
         assert_eq!(transcript([("10:00".to_string(), "Ana".to_string(), "oi\ntudo bem?".to_string())].into_iter()), "[10:00] Ana: oi tudo bem?\n");
     }
 }

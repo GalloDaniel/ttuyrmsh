@@ -619,7 +619,7 @@ blockquote.quote[data-mid]:hover { border-left-color: var(--brand); }
 .priv-head { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--fg3); }
 .priv-head .ico { width: 13px; height: 13px; color: var(--ai); }
 .priv { border-left: 3px solid var(--ai); background: var(--ai-bg); border-radius: 6px; padding: 8px 12px; }
-.priv.me { border-left-color: var(--fg3); background: var(--card); }
+.priv.by-me { border-left-color: var(--fg3); background: var(--card); }
 .priv .meta { display: flex; gap: 8px; font-size: 12px; color: var(--fg2); margin-bottom: 4px; }
 .priv .meta .who { font-weight: 600; }
 .priv .body { overflow-wrap: anywhere; }
@@ -863,3 +863,20 @@ body.compact .chat .avatar { width: 28px; height: 28px; }
 .pp-x .ico { width: 14px; height: 14px; display: block; }
 .pp-row:hover .pp-x { display: block; }
 .pp-x:hover { background: var(--pane); }
+
+/* the talkback (Ctrl+T): the box talks to Claude, never to the chat; as
+   the TUI's, a purple bold border and a label saying so */
+.composer .box.talk, .composer .box.talk:focus-within { border: 2px solid var(--ai); box-shadow: none; padding: 0 5px 0 11px; }
+.composer .box.talk .send { color: var(--ai); }
+.talk-bar { display: flex; align-items: center; gap: 6px; height: 32px; font-size: 12px; color: var(--fg2); border-bottom: 1px solid var(--line); }
+.talk-bar .ico { width: 14px; height: 14px; color: var(--ai); }
+.talk-bar b { color: var(--ai); font-weight: 600; }
+.talk-bar kbd { margin-left: auto; font-size: 11px; padding: 2px 5px; }
+.talk-bar .icon-btn { width: 24px; height: 24px; }
+.priv.wait { display: flex; align-items: center; gap: 8px; color: var(--fg2); font-size: 12px; }
+.priv.wait .dots { display: inline-flex; gap: 2px; }
+.priv.wait .dots i { width: 4px; height: 4px; border-radius: 50%; background: var(--ai); animation: bob 1.2s infinite ease-in-out; }
+.priv.wait .dots i:nth-child(2) { animation-delay: .15s; }
+.priv.wait .dots i:nth-child(3) { animation-delay: .3s; }
+.chat .name .ico.ai { color: var(--ai); }
+.chat .name .ico.ai.talk { opacity: .55; }

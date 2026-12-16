@@ -705,8 +705,16 @@ there when the other needs it. Checked items are done in the GUI.
 - [x] AI (`ai.rs`, now in the core): a summary of the chat (its menu:
       80 messages, 24 hours, 7 days) kept as a private line, shown at the
       chat's end with the TUI's own (talkback, drafts: use, copy, remove);
-      the composer's rewrites (✦), undoable with Ctrl+Z. The talkback
-      (asking Claude about the chat) stays in the TUI for now
+      the composer's rewrites (✦), undoable with Ctrl+Z. The talkback,
+      as the TUI's (`ai::talk` in the core, both use it): Ctrl+T or the
+      ✦ menu's first item turns the composer purple with "→ Claude · only
+      you see this"; Enter there never sends, no "typing…" goes out, Esc,
+      the ×, Ctrl+T or another chat turns it off. `/dir`, `/new` and
+      `/summary` work there too. Claude reads through `ttuyrmsh mcp` (the
+      TUI's program, next to ttuyrmsh-gui or on the PATH); a reply it
+      proposes is a draft whose "Use in the box" moves it to the composer.
+      The list marks a chat with a talkback (dim ✦) or a reply waiting.
+      Left out: F4's hiding (Remove drops a line)
 
 
 - **Benchmark against Teams web**, same machine, same chats: start-up

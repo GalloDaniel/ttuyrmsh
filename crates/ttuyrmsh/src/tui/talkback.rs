@@ -40,27 +40,6 @@ fn as_message(p: &Private, me: &str) -> Message {
     .expect("a private line is a message")
 }
 
-/// The meta keys of a chat's talkback.
-fn session_key(conv: &str) -> String {
-    format!("talkback_session:{conv}")
-}
-
-fn dir_key(conv: &str) -> String {
-    format!("talkback_dir:{conv}")
-}
-
-/// A random UUID (v4 layout), for a new Claude Code session.
-fn new_uuid() -> String {
-    use std::hash::{BuildHasher, Hasher};
-    let s = std::collections::hash_map::RandomState::new();
-    let mut a = s.build_hasher();
-    a.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
-    let mut b = s.build_hasher();
-    b.write_u64(a.finish());
-    let h = format!("{:016x}{:016x}", a.finish(), b.finish());
-    format!("{}-{}-4{}-a{}-{}", &h[..8], &h[8..12], &h[13..16], &h[17..20], &h[20..32])
-}
-
 impl App {
     /// Chat `conv`'s private lines from the cache, and every chat's marks.
     pub(super) fn load_privates(&mut self, conv: &str) {
@@ -138,31 +117,28 @@ impl App {
             return;
         };
         // its own commands
-        if let Some(path) = text.strip_prefix("/dir") {
-            let path = path.trim();
-            let dir = std::path::PathBuf::from(shellexpand_home(path));
-            if path.is_empty() || !dir.is_dir() {
-                self.status = format!("/dir: no folder {path}");
+        match ai::Talk::parse(&text) {
+            Err(e) => {
+                self.status = format!("{e:#}");
                 return;
             }
-            let _ = cache.set_meta(&dir_key(&conv), &dir.display().to_string());
-            self.clear_input();
-            self.status = format!("this chat's talkback runs in {}", dir.display());
-            return;
-        }
-        if let Some(span) = text.trim().strip_prefix("/summary") {
-            let Some(span) = ai::Span::parse(span) else {
-                self.status = "/summary, /summary 50 (messages), /summary 6h or /summary 3d".into();
+            Ok(ai::Talk::Dir(dir)) => {
+                let _ = cache.set_meta(&ai::dir_key(&conv), &dir.display().to_string());
+                self.clear_input();
+                self.status = format!("this chat's talkback runs in {}", dir.display());
                 return;
-            };
-            self.clear_input();
-            return self.summarize(&conv, span);
-        }
-        if text.trim() == "/new" {
-            let _ = cache.set_meta(&session_key(&conv), "");
-            self.clear_input();
-            self.status = "the next talkback starts a new Claude conversation".into();
-            return;
+            }
+            Ok(ai::Talk::Summary(span)) => {
+                self.clear_input();
+                return self.summarize(&conv, span);
+            }
+            Ok(ai::Talk::New) => {
+                let _ = cache.set_meta(&ai::session_key(&conv), "");
+                self.clear_input();
+                self.status = "the next talkback starts a new Claude conversation".into();
+                return;
+            }
+            Ok(ai::Talk::Say) => {}
         }
         if self.talkback.busy.contains(&conv) {
             self.status = "Claude is still answering".into();
@@ -176,33 +152,14 @@ impl App {
         self.load_privates(&conv);
         self.scroll = 0;
         let title = self.conv(&conv).map(|c| self.title(c)).unwrap_or_default();
-        let system = format!(
-            "You are {name}'s private assistant inside ttuyrmsh, a terminal client for Microsoft Teams. This conversation is about the Teams chat \"{title}\" (chat id {conv}). Read it with the ttuyrmsh tools (read_chat, search_messages) when you need it. Nothing you write is sent to Teams: only {name} sends. When you propose a reply for the chat, write it once between <reply> and </reply>, in Markdown, ready to send as {name}.",
-            name = self.display_name
-        );
-        let session = cache.meta(&session_key(&conv)).ok().flatten().filter(|s| !s.is_empty());
-        let dir = cache.meta(&dir_key(&conv)).ok().flatten().map(std::path::PathBuf::from).filter(|d| d.is_dir());
+        let system = ai::talk_system(&self.display_name, &title, &conv);
         self.talkback.busy.insert(conv.clone());
         self.status = "✦ Claude is reading…".into();
         let tx = self.tx.clone();
         tokio::spawn(async move {
             let res = async {
                 let mcp = ai::mcp_config(&ttuyrmsh_core::session::config_dir()?)?;
-                let (id, resume) = match session {
-                    Some(id) => (id, true),
-                    None => (new_uuid(), false),
-                };
-                let ask = ai::Ask { session: Some((id.clone(), resume)), dir: dir.or_else(|| std::env::current_dir().ok()), system: Some(system), mcp: Some(mcp) };
-                let answer = ai::ask(&text, &ask).await?;
-                let _ = cache.set_meta(&session_key(&conv), answer.session.as_deref().unwrap_or(&id));
-                let (said, reply) = ai::split_reply(&answer.text);
-                if !said.is_empty() {
-                    cache.add_private(&conv, "claude", &said)?;
-                }
-                if let Some(r) = reply {
-                    cache.add_private(&conv, "draft", &r)?;
-                }
-                anyhow::Ok(())
+                ai::talk(&cache, &conv, &text, system, mcp, std::env::current_dir().ok()).await
             }
             .await;
             let _ = tx.send(Msg::Private(conv, res.map(|_| "✦ Claude answered".to_string())));
@@ -339,14 +296,6 @@ impl App {
     }
 }
 
-/// "~/x" as your home's x.
-fn shellexpand_home(p: &str) -> String {
-    match (p.strip_prefix("~/"), std::env::var_os("HOME")) {
-        (Some(rest), Some(home)) => std::path::Path::new(&home).join(rest).display().to_string(),
-        _ => p.to_string(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -359,7 +308,5 @@ mod tests {
         assert_eq!(m.sort_key().0, 1_765_000_000_500);
         assert_eq!(m.properties["role"], "draft");
         assert!(m.content.as_deref().unwrap().contains("<strong>ok</strong>"));
-        let u = new_uuid();
-        assert_eq!((u.len(), &u[14..15], &u[19..20]), (36, "4", "a"));
     }
 }

@@ -128,6 +128,13 @@ function chatRow(c) {
   name.appendChild(el("span", "t", c.title));
   if (c.muted) name.appendChild(icon("bell-slash"));
   for (const t of c.tags) name.appendChild(el("span", "tag", "#" + t));
+  // as the TUI's: a talkback with Claude (dim), a reply waiting (strong)
+  if (c.claude && !c.unread) {
+    const s = icon("sparkle");
+    s.classList.add("ai", c.claude === 2 ? "wait" : "talk");
+    s.setAttribute("title", c.claude === 2 ? t("A reply by Claude waits here") : t("You talked to Claude about this chat"));
+    name.appendChild(s);
+  }
   const more = el("button", "icon-btn more");
   more.title = t("More options");
   more.appendChild(icon("dots-three"));
@@ -336,6 +343,7 @@ async function openChat(id) {
   closeShared();
   $("join").hidden = true;
   setContext(null);
+  setTalk(false);
   restoreDraft(c);
   atOldest = false;
   atNewest = true;
@@ -932,27 +940,33 @@ let privates = [];
 
 async function loadPrivates(c) {
   privates = await invoke("privates", { conv: c.id }).catch(() => []);
-  if (current === c) drawPrivates();
+  if (current === c) {
+    drawPrivates();
+    markClaude(c);
+  }
 }
 
 const ROLE = { me: t("You, to Claude"), claude: "Claude", draft: t("Draft by Claude") };
 
 function drawPrivates() {
   const box = $("privates");
-  box.hidden = !privates.length || !atNewest;
+  box.hidden = !(privates.length || (current && talkBusy.has(current.id))) || !atNewest;
   if (box.hidden) return box.replaceChildren();
   const head = el("div", "priv-head");
   head.append(icon("sparkle"), el("span", null, t("Only you see these, kept on this computer")));
   box.replaceChildren(head, ...privates.map((p) => {
-    const row = el("div", "priv " + p.role);
+    const row = el("div", "priv by-" + p.role);
     const meta = el("div", "meta");
     meta.append(el("span", "who", ROLE[p.role] || p.role), el("span", "at", listTime(p.ts)));
     const body = el("div", "body");
     body.innerHTML = p.html; // sanitized in Rust
     const tools = el("div", "hit-tools");
-    if (p.role === "draft") tools.appendChild(itemButton(t("Use in the box"), t("Edit and send it yourself"), () => {
+    if (p.role === "draft") tools.appendChild(itemButton(t("Use in the box"), t("Edit and send it yourself"), async () => {
+      setTalk(false);
       setEditor(p.html);
       compose.focus();
+      await invoke("remove_private", { id: p.id }).catch(() => {});
+      loadPrivates(current);
     }));
     tools.append(
       itemButton(t("Copy"), t("Copy the text"), () => { copy(p.markdown); toast(t("Copied")); }),
@@ -964,6 +978,20 @@ function drawPrivates() {
     row.append(meta, body, tools);
     return row;
   }));
+  if (talkBusy.has(current.id)) {
+    const wait = el("div", "priv by-claude wait");
+    const dots = el("span", "dots");
+    dots.append(el("i"), el("i"), el("i"));
+    wait.append(dots, el("span", null, t("Claude is reading…")));
+    box.appendChild(wait);
+  }
+}
+
+// the list's ✦ follows the chat's private lines
+function markClaude(c) {
+  const was = c.claude;
+  c.claude = privates.some((p) => p.role === "draft") ? 2 : privates.length ? 1 : 0;
+  if (c.claude !== was) drawChats();
 }
 
 async function summarize(c, span, label) {
@@ -973,6 +1001,7 @@ async function summarize(c, span, label) {
     if (current !== c) return toast(t("✦ The summary of {0} is ready", { 0: c.title }));
     privates.push(p);
     drawPrivates();
+    markClaude(c);
     const box = $("messages");
     box.scrollTop = box.scrollHeight;
   } catch (e) {
@@ -989,14 +1018,19 @@ function summarizeItems(c) {
 }
 
 $("claude-btn").addEventListener("click", async (e) => {
-  if (isEmpty()) return toast(t("Write something first"));
   const anchor = e.currentTarget;
   const list = await invoke("rewrites").catch(() => []);
-  showMenu(list.map(([how, label]) => ({
-    label,
+  const talkItem = talk
+    ? { icon: "chat-circle-text", label: t("Back to the chat"), hint: "Ctrl+T", act: () => setTalk(false) }
+    : { icon: "sparkle", label: t("Ask Claude about this chat"), hint: "Ctrl+T", act: () => setTalk(true) };
+  // the core's labels, said here for t()
+  const names = [t("Rewrite, clearer"), t("Shorten"), t("More formal"), t("More casual"), t("Translate to English"), t("Translate to Portuguese")];
+  showMenu([talkItem, "-", ...list.map(([how, en]) => ({
+    label: names[how] || en,
     act: async () => {
+      if (isEmpty()) return toast(t("Write something first"));
       const before = compose.innerHTML;
-      toast(`✦ ${label}…`);
+      toast(`✦ ${names[how] || en}…`);
       try {
         const html = await invoke("rewrite", { htmlIn: composed().html, how });
         if (compose.innerHTML !== before) return toast(t("✦ The box changed meanwhile: rewrite left out"));
@@ -1010,8 +1044,82 @@ $("claude-btn").addEventListener("click", async (e) => {
         toast(`✦ ${err}`);
       }
     },
-  })), anchor);
+  }))], anchor);
 });
+
+// ---- Claude: the talkback ------------------------------------------------------
+// As the TUI's (Ctrl+T): the composer talks to Claude about the chat, never
+// to the chat. A purple box says so; Enter there never sends to Teams, and
+// no "typing…" goes out. One Claude Code conversation per chat, reading it
+// through `ttuyrmsh mcp`; a reply it proposes waits as a draft you use.
+
+let talk = false;
+const talkBusy = new Set(); // chats Claude is answering about
+
+function setTalk(on) {
+  on = !!on && LIVE && !!current && !current.fresh && !(context && context.kind === "edit");
+  if (on === talk) return;
+  talk = on;
+  if (on) setContext(null);
+  $("talk-bar").hidden = !on;
+  document.querySelector(".composer .box").classList.toggle("talk", on);
+  compose.dataset.placeholder = on ? t("Ask Claude about this chat") : t("Type a message");
+  $("send").title = on ? t("Ask Claude (Enter)") : t("Send (Enter)");
+  if (on) compose.focus();
+}
+
+$("talk-x").addEventListener("click", () => setTalk(false));
+document.addEventListener("keydown", (e) => {
+  if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === "t") {
+    e.preventDefault();
+    setTalk(!talk);
+  }
+});
+
+async function talkNow() {
+  if (!current || isEmpty()) return;
+  const c = current;
+  const text = compose.innerText.trim();
+  if (talkBusy.has(c.id)) return toast(t("✦ Claude is still answering"));
+  let said;
+  try {
+    said = await invoke("talk_say", { conv: c.id, text });
+  } catch (e) {
+    return toast(`✦ ${e}`);
+  }
+  setEditor("");
+  if (said.kind === "dir") return toast(t("✦ This chat's talkback runs in {0}", { 0: said.note }));
+  if (said.kind === "new") return toast(t("✦ The next line starts a new conversation with Claude"));
+  if (said.kind === "summary") {
+    const span = text.replace(/^\/summary/, "").trim();
+    return summarize(c, span, span || t("the last 80 messages"));
+  }
+  talkBusy.add(c.id);
+  if (current === c) {
+    privates.push(said.row);
+    drawPrivates();
+    markClaude(c);
+    $("messages").scrollTop = $("messages").scrollHeight;
+  }
+  try {
+    const rows = await invoke("talk_answer", { conv: c.id, text });
+    talkBusy.delete(c.id);
+    if (current !== c) {
+      c.claude = rows.some((p) => p.role === "draft") ? 2 : 1;
+      drawChats();
+      return toast(t("✦ Claude answered about {0}", { 0: c.title }));
+    }
+    privates = rows;
+  } catch (e) {
+    talkBusy.delete(c.id);
+    toast(`✦ ${e}`);
+  }
+  if (current === c) {
+    drawPrivates();
+    markClaude(c);
+    $("messages").scrollTop = $("messages").scrollHeight;
+  }
+}
 
 // ---- people ------------------------------------------------------------------
 // Presence and the profile card, a group's members, new chats and groups,
@@ -2427,7 +2535,7 @@ compose.addEventListener("input", () => {
   placeholder();
   mentionPopup();
   // Teams repeats "typing" while it goes on; every 3 s is enough
-  if (current && !isEmpty() && Date.now() - typingSent > 3000) {
+  if (current && !talk && !isEmpty() && Date.now() - typingSent > 3000) {
     typingSent = Date.now();
     invoke("typing", { conv: current.id }).catch(() => {});
   }
@@ -2439,11 +2547,14 @@ compose.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.isComposing && (e.ctrlKey || (!e.shiftKey && !fmt))) {
     // with the formatting bar open Enter is a new line and Ctrl+Enter sends, as in Teams
     e.preventDefault();
-    sendNow();
+    if (talk) talkNow();
+    else sendNow();
+  } else if (e.key === "Escape" && talk) {
+    setTalk(false);
   } else if (e.key === "Escape" && context) {
     if (context.kind === "edit") setEditor("");
     setContext(null);
-  } else if (e.key === "ArrowUp" && isEmpty() && LIVE) {
+  } else if (e.key === "ArrowUp" && isEmpty() && LIVE && !talk) {
     // as in Teams: up in an empty box edits your last message
     const last = [...msgs].reverse().find((m) => m.mine && !m.event && !m.deleted && !m.pending && !m.failed);
     if (last) {
@@ -2475,7 +2586,7 @@ compose.addEventListener("paste", async (e) => {
 });
 
 const escapeHtml = (t) => t.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
-$("send").addEventListener("click", () => sendNow());
+$("send").addEventListener("click", () => (talk ? talkNow() : sendNow()));
 
 // ---- formatting --------------------------------------------------------------
 
@@ -2742,6 +2853,8 @@ function drawAttachments() {
 let context = null; // { kind: "reply" | "edit", m }
 
 function setContext(kind, m) {
+  // replying or editing is talking to the chat
+  if (kind && talk) setTalk(false);
   context = kind ? { kind, m } : null;
   const bar = $("context");
   bar.hidden = !context;
@@ -2796,7 +2909,8 @@ function scheduleDialog() {
 }
 
 async function sendNow(atMs) {
-  if (!LIVE || !current || (isEmpty() && !attachments.length)) return;
+  // the talkback never sends to Teams
+  if (talk || !LIVE || !current || (isEmpty() && !attachments.length)) return;
   const chat = current;
   const ctx = context;
   const { html: raw, people } = composed();

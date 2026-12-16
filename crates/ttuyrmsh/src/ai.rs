@@ -8,9 +8,5 @@ pub use ttuyrmsh_core::ai::*;
 
 /// The config that gives Claude Code this program's MCP server.
 pub fn mcp_config(dir: &Path) -> Result<PathBuf> {
-    let exe = std::env::current_exe()?;
-    let path = dir.join("talkback-mcp.json");
-    let v = serde_json::json!({ "mcpServers": { "ttuyrmsh": { "command": exe, "args": ["mcp"] } } });
-    std::fs::write(&path, serde_json::to_vec_pretty(&v)?)?;
-    Ok(path)
+    ttuyrmsh_core::ai::mcp_config(dir, &std::env::current_exe()?, "talkback-mcp.json")
 }

@@ -70,6 +70,8 @@ pub(crate) struct ChatRow {
     /// your read marker (ms): the "new messages" line goes after it
     read_ms: u64,
     link: String,
+    /// private lines with Claude: 1 a talkback, 2 a reply waiting
+    claude: u8,
 }
 
 #[derive(Serialize, Clone)]
@@ -159,6 +161,7 @@ fn chat_rows(app: &App) -> anyhow::Result<Vec<ChatRow>> {
     for (k, t) in app.cache.own("tag").unwrap_or_default() {
         own_tags.entry(k).or_default().push(t);
     }
+    let marks = app.cache.private_marks().unwrap_or_default();
     let rows: Vec<ChatRow> = convs
         .iter()
         .filter(|c| c.is_chat())
@@ -198,6 +201,7 @@ fn chat_rows(app: &App) -> anyhow::Result<Vec<ChatRow>> {
                 hidden: c.is_hidden(),
                 read_ms: c.read_horizon_ms(),
                 link: c.link(),
+                claude: marks.get(&c.id).map_or(0, |&(_, draft)| if draft { 2 } else { 1 }),
                 id: c.id.clone(),
                 title: c.title(&app.me, &names),
                 preview,
@@ -522,6 +526,8 @@ fn main() {
             claude::summarize,
             claude::rewrites,
             claude::rewrite,
+            claude::talk_say,
+            claude::talk_answer,
             list::sections,
             list::move_chat,
             list::mute,

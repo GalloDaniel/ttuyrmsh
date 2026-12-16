@@ -1,10 +1,12 @@
 //! AI help through Claude Code (`claude -p`, the user's own login), as the
 //! TUI's: a summary of the chat, kept as a private line (only here, in the
-//! cache, which the TUI shows too), and rewrites of the composer.
+//! cache, which the TUI shows too), rewrites of the composer, and the
+//! talkback: the composer talking to Claude about the chat, never to it.
 
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
-use ttuyrmsh_core::ai::{self, Rewrite, Span};
+use std::path::PathBuf;
+use ttuyrmsh_core::ai::{self, Rewrite, Span, Talk};
 use ttuyrmsh_core::{html, tomd};
 
 use crate::live::err;
@@ -62,14 +64,71 @@ pub async fn summarize(h: AppHandle, conv: String, span: Option<String>) -> Resu
             (when, who, html::to_plain(&body))
         });
         let transcript = ai::transcript(lines);
-        let title = app.cache.conversations(5000).ok().and_then(|cs| cs.into_iter().find(|c| c.id == conv)).map(|c| c.title(&app.me, &names)).unwrap_or_default();
-        (transcript, title)
+        (transcript, title(&app, &conv, &names))
     };
     let mut what = span.label(msgs.len());
     let answer = ai::ask(&ai::summary_prompt(&title, &transcript), &ai::Ask::default()).await.map_err(err)?;
     what.replace_range(..1, "T");
     let p = app.cache.add_private(&conv, "claude", &format!("**Summary: {what}**\n\n{}", answer.text)).map_err(err)?;
     Ok(private_row(p))
+}
+
+fn title(app: &App, conv: &str, names: &ttuyrmsh_core::profiles::Names) -> String {
+    app.cache.conversations(5000).ok().and_then(|cs| cs.into_iter().find(|c| c.id == conv)).map(|c| c.title(&app.me, names)).unwrap_or_default()
+}
+
+/// What a talkback line did: "say" (your line, kept: now ask for the
+/// answer), "summary" (the page asks for one), or a note ("dir", "new").
+#[derive(Serialize)]
+pub struct Said {
+    kind: &'static str,
+    row: Option<PrivateRow>,
+    note: Option<String>,
+}
+
+/// A talkback line: its own commands (`/dir`, `/new`, `/summary`), or
+/// your line to Claude, kept as a private line.
+#[tauri::command]
+pub fn talk_say(h: AppHandle, conv: String, text: String) -> Result<Said, String> {
+    let app = h.state::<App>();
+    let said = |kind, row, note: Option<String>| Ok(Said { kind, row, note });
+    match Talk::parse(&text).map_err(err)? {
+        Talk::Dir(dir) => {
+            app.cache.set_meta(&ai::dir_key(&conv), &dir.display().to_string()).map_err(err)?;
+            said("dir", None, Some(dir.display().to_string()))
+        }
+        Talk::New => {
+            app.cache.set_meta(&ai::session_key(&conv), "").map_err(err)?;
+            said("new", None, None)
+        }
+        Talk::Summary(_) => said("summary", None, None),
+        Talk::Say => said("say", Some(private_row(app.cache.add_private(&conv, "me", text.trim()).map_err(err)?)), None),
+    }
+}
+
+/// Claude's answer to your last talkback line: the chat's private lines
+/// after it.
+#[tauri::command]
+pub async fn talk_answer(h: AppHandle, conv: String, text: String) -> Result<Vec<PrivateRow>, String> {
+    let app = h.state::<App>();
+    let system = {
+        let names = app.names.read().map_err(|_| "names")?;
+        let me = names.get(&app.me).map(str::to_string).unwrap_or_else(|| "the user".into());
+        ai::talk_system(&me, &title(&app, &conv, &names), &conv)
+    };
+    let exe = tui_exe().ok_or("the talkback reads the chat through the ttuyrmsh program: put it next to ttuyrmsh-gui or on the PATH")?;
+    let mcp = ai::mcp_config(&ttuyrmsh_core::session::config_dir().map_err(err)?, &exe, "talkback-mcp-gui.json").map_err(err)?;
+    ai::talk(&app.cache, &conv, text.trim(), system, mcp, std::env::var_os("HOME").map(PathBuf::from)).await.map_err(err)?;
+    privates(h.clone(), conv)
+}
+
+/// The TUI's program (its `mcp` serves the chat to Claude): next to this
+/// one, else on the PATH.
+fn tui_exe() -> Option<PathBuf> {
+    let here = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("ttuyrmsh")));
+    here.into_iter()
+        .chain(std::env::var_os("PATH").into_iter().flat_map(|p| std::env::split_paths(&p).map(|d| d.join("ttuyrmsh")).collect::<Vec<_>>()))
+        .find(|p| p.is_file())
 }
 
 /// (key, label) of the composer's rewrites.
