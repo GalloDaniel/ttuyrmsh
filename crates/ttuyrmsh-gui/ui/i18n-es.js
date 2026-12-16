@@ -317,6 +317,7 @@ DICT.es = {
   "Remind me": "Recordarme",
   "Remind me later": "Recordármelo más tarde",
   "Remind me ▸": "Recordarme ▸",
+  "Reminder set": "Recordatorio definido",
   "Reminders": "Recordatorios",
   "Remove": "Quitar",
   "Remove from Saved": "Quitar de Guardados",

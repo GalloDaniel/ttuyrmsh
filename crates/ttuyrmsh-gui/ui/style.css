@@ -1046,3 +1046,5 @@ body.frame-drag, body.frame-drag * { cursor: ns-resize !important; user-select: 
 .ag-chat .ico { width: 14px; height: 14px; }
 .ag-live .ag-chat { background: rgba(255, 255, 255, .9); color: var(--brand); }
 .to-bar.named .to-open .ico { transform: rotate(180deg); }
+.meta .mark { display: inline-flex; color: #e86fae; margin-left: -2px; }
+.meta .mark .ico { width: 15px; height: 15px; }

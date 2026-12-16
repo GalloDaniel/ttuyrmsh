@@ -317,6 +317,7 @@ DICT.pt = {
   "Remind me": "Lembrar-me",
   "Remind me later": "Lembrar mais tarde",
   "Remind me ▸": "Lembrar-me ▸",
+  "Reminder set": "Lembrete definido",
   "Reminders": "Lembretes",
   "Remove": "Remover",
   "Remove from Saved": "Remover dos salvos",

@@ -880,6 +880,18 @@ function drawSide(items, empty) {
 
 // Quick views show only what has something (or is open), as Teams'
 let remindersOpen = 0;
+let remindIds = new Set(); // messages with an open reminder: an alarm by their time
+
+// the open reminders' count and marks, redrawn where they changed
+function setReminders(list) {
+  const open = list.filter((r) => !r.done_ms);
+  const was = remindIds;
+  remindIds = new Set(open.map((r) => String(r.id)));
+  remindersOpen = open.length;
+  $("n-reminders").textContent = remindersOpen || "";
+  quickRows();
+  for (const m of msgs) if (was.has(String(m.id)) !== remindIds.has(String(m.id))) redrawMsg(m);
+}
 function quickRows() {
   const shut = localStorage.getItem("quickShut") === "1";
   const has = { saved: savedIds.size > 0 || side, reminders: remindersOpen > 0 || panel === "reminders" };
@@ -916,10 +928,7 @@ async function loadReminders() {
     return panelBody("reminders", null, [], t("Couldn't read them: {0}", { 0: e }));
   }
   const now = Date.now();
-  const open = list.filter((r) => !r.done_ms).length;
-  remindersOpen = open;
-  $("n-reminders").textContent = open || "";
-  quickRows();
+  setReminders(list);
   panelBody("reminders", null, list.map((r) => {
     const li = el("li", "hit" + (r.done_ms ? " done" : ""));
     const head = el("div", "hit-head");
@@ -2319,7 +2328,14 @@ function drawMessage(m, first) {
   meta.appendChild(el("span", "at", clock(m.ms)));
   if (m.edited && !m.deleted) meta.appendChild(el("span", "ed", t("Edited")));
   if (info.pinned.has(String(m.id))) meta.appendChild(el("span", "ed", t("📌 Pinned")));
-  if (savedIds.has(String(m.id))) meta.appendChild(el("span", "ed", t("🔖 Saved")));
+  // as Teams': a pink bookmark when saved, an alarm with a reminder
+  for (const [on, name, label] of [[savedIds.has(String(m.id)), "bookmark-simple-fill", t("Saved")], [remindIds.has(String(m.id)), "alarm-fill", t("Reminder set")]]) {
+    if (!on) continue;
+    const mark = el("span", "ed mark");
+    mark.title = label;
+    mark.appendChild(icon(name));
+    meta.appendChild(mark);
+  }
   if (m.pending) meta.appendChild(el("span", "ed", t("Sending…")));
   if (m.failed) {
     const f = el("span", "fail", t("Failed to send"));
@@ -2534,16 +2550,14 @@ function readBy(m) {
 }
 
 function countReminders() {
-  invoke("reminders_list").then((l) => {
-    remindersOpen = l.filter((r) => !r.done_ms).length;
-    $("n-reminders").textContent = remindersOpen || "";
-    quickRows();
-  }, () => {});
+  invoke("reminders_list").then(setReminders, () => {});
 }
 
 function remindItems(m) {
   const at = (ms) => () => act(t("I'll remind you {0}", { 0: new Date(ms).toLocaleString(LOCALE, { weekday: "short", hour: HOUR, minute: "2-digit" }) }), "remind", { conv: current.id, id: String(m.id), atMs: ms }, () => {
     remindersOpen++;
+    remindIds.add(String(m.id));
+    redrawMsg(m);
     quickRows();
     setTimeout(countReminders, 5000);
   });
