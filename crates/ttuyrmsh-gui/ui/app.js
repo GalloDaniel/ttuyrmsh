@@ -1840,7 +1840,8 @@ function drawMessage(m, first) {
     }
     reacts = r;
   }
-  if (LIVE && !m.pending && !m.failed && !m.deleted) b.appendChild(actions(m));
+  // the hover bar is made on the first hover (see #msgs' mouseover)
+  if (LIVE && !m.pending && !m.failed && !m.deleted) b.dataset.acts = "1";
   col.appendChild(b);
   if (reacts) col.appendChild(reacts);
   row.appendChild(col);
@@ -1852,6 +1853,10 @@ function drawMessage(m, first) {
 // rather than reaching past the avatar
 document.getElementById("msgs").addEventListener("mouseover", (e) => {
   const b = e.target.closest?.(".bubble");
+  if (b && b.dataset.acts) {
+    delete b.dataset.acts;
+    b.appendChild(actions(b.closest(".msg").msg));
+  }
   if (b && !b.dataset.w) {
     b.dataset.w = "1";
     b.classList.toggle("narrow", !b.closest(".mine") && b.offsetWidth < 250);
@@ -2491,6 +2496,9 @@ const FORMAT = [
   "<>",
   ["trash", t("Discard"), () => { setEditor(""); compose.focus(); }],
 ];
+// built the first time it shows: its icons cost memory (~3 MB in WebKit)
+// that most sessions never use
+function buildFmt() {
 for (const f of FORMAT) {
   if (f === "|") {
     $("fmt").appendChild(el("span", "fsep"));
@@ -2512,7 +2520,9 @@ for (const f of FORMAT) {
   });
   $("fmt").appendChild(b);
 }
+}
 $("fmt-toggle").addEventListener("click", () => {
+  if (!$("fmt").childElementCount) buildFmt();
   $("fmt").hidden = !$("fmt").hidden;
   $("fmt-toggle").classList.toggle("on", !$("fmt").hidden);
   $("fmt").parentElement.classList.toggle("expanded", !$("fmt").hidden);
