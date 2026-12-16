@@ -147,7 +147,7 @@ def main():
     if chat == "group":
         answer, _ = s.call("tools/call", {"name": "list_chats", "arguments": {"limit": 50}})
         chats = json.loads("".join(c.get("text", "") for c in answer["result"]["content"]))
-        chat = next((c["id"] for c in chats if c.get("kind") == "group"), NOTES)
+        chat = next((c["chat"] for c in chats if c.get("kind") == "group"), NOTES)
     compared = tokens_compared(s, chat, a.limit)
     s.quit()
     res = {
