@@ -2906,7 +2906,14 @@ if (LIVE) {
 
 // textContent, not innerText: that one depends on layout
 const isEmpty = () => !compose.textContent.trim() && !compose.querySelector(".mention");
-const placeholder = () => compose.classList.toggle("blank", isEmpty());
+// an emptied box is emptied for real: WebKit leaves <br>, <div><br></div>
+// and the like behind, which kept the box two lines tall and pushed the
+// placeholder below the tools
+const placeholder = () => {
+  const empty = isEmpty();
+  if (empty && compose.firstChild && !compose.querySelector("img, .mention, li, blockquote, pre")) compose.replaceChildren();
+  compose.classList.toggle("blank", empty);
+};
 placeholder();
 
 function setEditor(html) {
