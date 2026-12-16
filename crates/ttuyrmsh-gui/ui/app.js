@@ -1159,43 +1159,69 @@ $("people-btn").addEventListener("click", () => {
 });
 $("more-btn").addEventListener("click", (e) => current && chatMenu(current, e.currentTarget));
 
-function membersDialog(c) {
+// a group's people, as Teams': a popover under the button, "People (N)",
+// each with presence (a cross to remove on hover), then the group's actions
+function membersDialog(c, anchor = $("people-btn")) {
   if (!LIVE) return toast(t("Offline: showing the cache"));
-  modal(t("People · {0}", { 0: c.title }), async (card, close) => {
-    const list = el("ul", "members");
-    card.appendChild(list);
-    const draw = async () => {
-      const i = await invoke("chat_info", { conv: c.id }).catch(() => null);
-      if (!i) return list.replaceChildren(el("li", "hint", t("Couldn't read the members")));
-      if (current === c) info.members = i.members;
-      const pres = await invoke("presence", { mris: i.members.map(([m]) => m) }).catch(() => ({}));
-      const me = window.__TTUYRMSH_ME__;
-      const sorted = [...i.members].sort((a, b) => (a[0] === me) - (b[0] === me) || a[1].localeCompare(b[1]));
-      list.replaceChildren(...sorted.map(([mri, name]) => {
-        const li = el("li", "member");
-        const n = el("button", "m-name");
-        n.append(avatar(name || "?", "one"), dot(pres[mri]), el("span", null, mri === me ? `${name} (you)` : name || mri));
-        n.addEventListener("click", () => profileCard(mri));
-        li.appendChild(n);
-        if (c.kind === "group" && mri !== me) {
-          li.appendChild(itemButton(t("Remove"), t("Remove {0} from the group", { 0: name }), () => confirmDialog(t("Remove {0} from the group?", { 0: name }), t("Remove"), async () => {
+  closeMenu();
+  const pop = el("div", "menu people-pop");
+  pop.id = "menu";
+  const head = el("div", "pp-h", t("People"));
+  const list = el("div", "pp-list");
+  list.appendChild(el("div", "pp-h", t("Loading…")));
+  pop.append(head, list);
+  const place = () => {
+    const r = anchor.getBoundingClientRect();
+    pop.style.left = Math.max(8, Math.min(r.right - pop.offsetWidth, innerWidth - pop.offsetWidth - 8)) + "px";
+    pop.style.top = r.bottom + 4 + "px";
+  };
+  const draw = async () => {
+    const i = await invoke("chat_info", { conv: c.id }).catch(() => null);
+    if (!i) return list.replaceChildren(el("div", "pp-h", t("Couldn't read the members")));
+    if (current === c) info.members = i.members;
+    const pres = await invoke("presence", { mris: i.members.map(([m]) => m) }).catch(() => ({}));
+    const me = window.__TTUYRMSH_ME__;
+    const sorted = [...i.members].sort((a, b) => (a[1] || "").localeCompare(b[1] || ""));
+    head.textContent = t("People ({0})", { 0: sorted.length });
+    list.replaceChildren(...sorted.map(([mri, name]) => {
+      const row = el("button", "mi pp-row");
+      const av = avatar(name || "?", "one");
+      if (pres[mri]) av.appendChild(badge(pres[mri]));
+      const txt = el("span", "lbl");
+      txt.appendChild(el("span", "pp-name", name || mri));
+      if (mri === me) txt.appendChild(el("span", "detail", t("You")));
+      row.append(av, txt);
+      row.title = name || mri;
+      row.addEventListener("click", () => {
+        closeMenu();
+        profileCard(mri);
+      });
+      if (c.kind === "group" && mri !== me) {
+        const x = el("span", "pp-x");
+        x.title = t("Remove {0} from the group", { 0: name });
+        x.appendChild(icon("x"));
+        x.addEventListener("click", (e) => {
+          e.stopPropagation();
+          closeMenu();
+          confirmDialog(t("Remove {0} from the group?", { 0: name }), t("Remove"), async () => {
             try {
               await invoke("remove_member", { conv: c.id, mri });
               toast(t("Removed {0}", { 0: name }));
-              draw();
             } catch (e) {
               toast(String(e));
             }
-          })));
-        }
-        return li;
-      }));
-    };
-    draw();
-    if (c.kind !== "group") return;
-    const tools = el("div", "hit-tools");
-    tools.append(
-      itemButton(t("Add people"), t("Add someone to the group"), () => pickPeople(t("Add to the group"), t("Add"), [], async (picked) => {
+          });
+        });
+        row.appendChild(x);
+      }
+      return row;
+    }));
+    place();
+  };
+  if (c.kind === "group") {
+    pop.appendChild(el("div", "sep"));
+    for (const it of [
+      { icon: "user-plus", label: t("Add people"), act: () => pickPeople(t("Add to the group"), t("Add"), [], async (picked) => {
         for (const p of picked) {
           try {
             await invoke("add_member", { conv: c.id, mri: p.mri });
@@ -1204,9 +1230,8 @@ function membersDialog(c) {
           }
         }
         toast(t("Added {0}", { 0: picked.map((p) => p.name).join(", ") }));
-        draw();
-      })),
-      itemButton(t("Rename"), t("The group's name (empty: the members' names)"), () => modal(t("Rename the group"), (card2, close2) => {
+      }) },
+      { icon: "pencil-simple", label: t("Rename"), act: () => modal(t("Rename the group"), (card2, close2) => {
         const input = el("input", "field");
         input.value = c.real !== c.title ? "" : c.title;
         card2.appendChild(input);
@@ -1219,19 +1244,20 @@ function membersDialog(c) {
           }
         });
         setTimeout(() => input.focus(), 0);
-      })),
-      itemButton(t("Leave"), t("You stop getting its messages"), () => confirmDialog(t("Leave the group? You stop getting its messages."), t("Leave"), async () => {
+      }) },
+      { icon: "sign-out", label: t("Leave"), act: () => confirmDialog(t("Leave the group? You stop getting its messages."), t("Leave"), async () => {
         try {
           await invoke("leave", { conv: c.id });
-          close();
           toast(t("You left the group"));
         } catch (e) {
           toast(String(e));
         }
-      })),
-    );
-    card.appendChild(tools);
-  });
+      }) },
+    ]) pop.appendChild(menuItem(it, pop));
+  }
+  document.body.appendChild(pop);
+  place();
+  draw();
 }
 
 // a people picker: names as you type (known here, then the organization's)

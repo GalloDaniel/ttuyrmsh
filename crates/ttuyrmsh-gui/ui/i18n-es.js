@@ -248,6 +248,7 @@ DICT.es = {
   "Participants ({n})": "Participantes ({n})",
   "Pause notifications": "Pausar notificaciones",
   "People": "Personas",
+  "People ({0})": "Personas ({0})",
   "People · {0}": "Personas · {0}",
   "Pick a chat": "Elige un chat",
   "Pick someone first": "Elige a alguien primero",

@@ -842,3 +842,18 @@ body.compact .chat .avatar { width: 28px; height: 28px; }
 .fresh-empty { text-align: center; margin: 25vh auto 0; }
 .fresh-empty b { font-size: 16px; }
 .fresh-empty p { margin: 24px 0 0; }
+
+/* a group's people, measured on Teams web: 252 px, 48 px rows, 32 px
+   avatars with presence */
+.people-pop { width: 252px; padding: 8px 4px 4px; gap: 0; }
+.pp-h { padding: 4px 12px 6px; font-size: 12px; color: var(--fg2); }
+.pp-list { max-height: 340px; overflow-y: auto; display: flex; flex-direction: column; }
+.pp-row { min-height: 48px; gap: 12px; padding: 0 12px; position: relative; }
+.pp-row .avatar { width: 32px; height: 32px; font-size: 12px; position: relative; flex: none; }
+.pp-row .lbl { display: flex; flex-direction: column; min-width: 0; line-height: 18px; }
+.pp-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pp-row .detail { font-size: 11px; color: var(--fg); }
+.pp-x { display: none; margin-left: auto; padding: 4px; border-radius: 4px; color: var(--fg-icon); }
+.pp-x .ico { width: 14px; height: 14px; display: block; }
+.pp-row:hover .pp-x { display: block; }
+.pp-x:hover { background: var(--pane); }
