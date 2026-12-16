@@ -162,7 +162,12 @@ function drawDays(list, from, days) {
   days = days || 7;
   list.shownTo = +addDays(from, days);
   // the meeting going on, or the next one within 15 minutes: a card
-  const live = agenda.events.find((e) => busy(e) && !e.all_day && e.start_ms - 15 * 60e3 <= now && now < e.end_ms);
+  // the meeting on now: of those started, the latest one (a long block
+  // started at 10:00 does not hide the 11:10 daily); else the one starting
+  // within 15 minutes
+  const near = agenda.events.filter((e) => busy(e) && !e.all_day && e.start_ms - 15 * 60e3 <= now && now < e.end_ms);
+  const started = near.filter((e) => e.start_ms <= now);
+  const live = started.length ? started.reduce((a, b) => (b.start_ms > a.start_ms ? b : a)) : near[0];
   for (let i = 0; i < days; i++) {
     const d = addDays(from, i);
     const evs = agenda.events.filter((e) => +evDay(e) === +d).sort((a, b) => b.all_day - a.all_day || a.start_ms - b.start_ms);

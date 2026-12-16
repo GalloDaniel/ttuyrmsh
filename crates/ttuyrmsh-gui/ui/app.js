@@ -149,12 +149,12 @@ function sectionOf(id) {
 }
 
 function drawChats() {
-  // your own chat, as Teams calls it: "Your Name (You)"
+  // your own chat, "Your Name (You)" from Rust: "(You)" in your language
   for (const c of chats) {
     if (c.kind !== "notes") continue;
-    const mine = `${window.__TTUYRMSH_MYNAME__ || t("Notes")} (${t("You")})`;
-    if (c.title === "(you) Notes") c.title = mine;
-    if (c.real === "(you) Notes") c.real = mine;
+    const you = (s) => (s && s.endsWith(" (You)") ? `${s.slice(0, -6) === "Notes" ? t("Notes") : s.slice(0, -6)} (${t("You")})` : s);
+    c.title = you(c.title);
+    c.real = you(c.real);
   }
     const f = fold($("filter").value.trim());
   const ul = $("chats");

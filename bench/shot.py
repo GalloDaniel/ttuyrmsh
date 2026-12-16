@@ -22,7 +22,7 @@ def fixtures(now):
     chats = [
         dict(id="19:design@thread.v2", title="Design review", preview="Bia: Ficou ótimo, só ajustaria o espaçamento", ms=now - 60_000, unread=True, muted=False, kind="group"),
         dict(id="19:ana_me@unq.gbl.spaces", title="Ana Souza", preview="You: Combinado, te mando até amanhã", ms=now - 3_600_000, unread=False, muted=False, kind="one"),
-        dict(id="48:notes", title="(you) Notes", preview="You: lista de compras", ms=now - 2 * 3_600_000, unread=False, muted=False, kind="notes"),
+        dict(id="48:notes", title="Mia Prado (You)", preview="You: lista de compras", ms=now - 2 * 3_600_000, unread=False, muted=False, kind="notes"),
         dict(id="19:meeting_x@thread.v2", title="Weekly sync", preview="Caio: Até semana que vem!", ms=now - DAY, unread=False, muted=False, kind="meeting"),
         dict(id="19:caio_me@unq.gbl.spaces", title="Caio Lima", preview="Valeu!", ms=now - 3 * DAY, unread=False, muted=False, kind="one"),
     ]

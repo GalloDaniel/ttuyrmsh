@@ -284,8 +284,9 @@ impl Conversation {
 
     /// Its title as Teams has it, the other person's own name for a 1:1.
     pub fn real_title(&self, me: &str, names: &Names) -> String {
+        // your own chat, as Teams calls it: "Your Name (You)"
         if self.id == NOTES_ID {
-            return "(you) Notes".into();
+            return format!("{} (You)", names.real(me).unwrap_or("Notes"));
         }
         if let Some(t) = self.topic() {
             return t.to_string();
