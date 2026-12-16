@@ -444,11 +444,17 @@ impl ReminderRef {
         !self.is_done() && self.due_ms <= now_ms
     }
 
-    fn from_activity(m: &Value) -> Option<Self> {
+    /// Taken away: "Remove reminder" on a done one marks the record, on an
+    /// open one Teams writes a `deleteReminder` record over it.
+    fn removed(m: &Value) -> bool {
+        let p = &m["properties"];
+        matches!(&p["isReminderDeleted"], Value::Bool(true)) || p["isReminderDeleted"] == "true" || p["activity"]["activitySubtype"] == "deleteReminder"
+    }
+
+    /// The reminder a record speaks of, removed or not.
+    fn record(m: &Value) -> Option<Self> {
         let a = &m["properties"]["activity"];
-        // removed by Teams' "Remove reminder" on a done one
-        let deleted = matches!(&m["properties"]["isReminderDeleted"], Value::Bool(true)) || m["properties"]["isReminderDeleted"] == "true";
-        if a["activityType"] != "reminder" || deleted {
+        if a["activityType"] != "reminder" {
             return None;
         }
         let num = |v: &Value| v.as_i64().or_else(|| v.as_str().and_then(|t| t.parse().ok()));
@@ -1236,13 +1242,20 @@ fn reminders_from(page: &Value) -> Vec<ReminderRef> {
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|m| Some((m, ReminderRef::from_activity(m)?)))
+        .filter_map(|m| Some((m, ReminderRef::record(m)?)))
         .collect();
     let order = |m: &Value| m["version"].as_str().and_then(|v| v.parse::<u64>().ok()).or_else(|| m["id"].as_str()?.parse().ok()).unwrap_or(0);
     entries.sort_by_key(|(m, _)| std::cmp::Reverse(order(m)));
+    // the newest record of a message says what it is now: removed, or not
+    let mut seen: Vec<(String, String)> = Vec::new();
     let mut out: Vec<ReminderRef> = Vec::new();
-    for (_, r) in entries {
-        if !out.iter().any(|o| o.message_id == r.message_id && o.conversation == r.conversation) {
+    for (m, r) in entries {
+        let key = (r.conversation.clone(), r.message_id.clone());
+        if seen.contains(&key) {
+            continue;
+        }
+        seen.push(key);
+        if !ReminderRef::removed(m) {
             out.push(r);
         }
     }
@@ -1298,6 +1311,9 @@ mod tests {
             item("3", 1, "reminder", 900, 0),
             item("4", 2, "reminder", 2000, 0),
             item("2", 3, "reminder", 1000, 0),
+            // an open one taken away: a deleteReminder record over it
+            item("8", 5, "reminder", 1200, 0),
+            item("9", 5, "deleteReminder", 1200, 0),
             json!({ "id": "7", "version": "7", "properties": { "isReminderDeleted": "true", "duedate": 1, "completeddate": 2,
                 "activity": { "activityType": "reminder", "sourceThreadId": "19:a@thread.v2", "sourceMessageId": 4 } } }),
             { "id": "6", "properties": { "activity": { "activityType": "savedMessage" } } },

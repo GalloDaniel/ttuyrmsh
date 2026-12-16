@@ -135,7 +135,8 @@ pub async fn reminder_done(h: AppHandle, conv: String, id: String) -> Result<(),
 #[tauri::command]
 pub async fn reminder_remove(h: AppHandle, conv: String, id: String) -> Result<(), String> {
     let (_, c) = client_of(&h).await?;
-    let r = c.reminders().await.map_err(err)?.into_iter().find(|r| r.conversation == conv && r.message_id == id).ok_or("that reminder is gone")?;
+    // already gone (taken away a moment ago): nothing to do
+    let Some(r) = c.reminders().await.map_err(err)?.into_iter().find(|r| r.conversation == conv && r.message_id == id) else { return Ok(()) };
     c.remove_reminder(&r).await.map_err(err)
 }
 
