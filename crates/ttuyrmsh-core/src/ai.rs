@@ -29,15 +29,29 @@ fn claude() -> String {
 /// shell's own files set comes back from them.
 fn command(args: Vec<String>) -> std::process::Command {
     let shell = std::env::var("SHELL").ok().filter(|s| Path::new(s).is_file());
-    let mut cmd = match shell {
-        Some(sh) if std::env::var_os("TTUYRMSH_CLAUDE").is_none() => {
-            let mut c = std::process::Command::new(sh);
-            c.args(["-l", "-i", "-c", "claude \"$@\"", "claude"]).args(args);
+    let mut line: Vec<std::ffi::OsString> = match shell {
+        Some(sh) if std::env::var_os("TTUYRMSH_CLAUDE").is_none() => ["-l", "-i", "-c", "claude \"$@\"", "claude"].iter().fold(vec![sh.into()], |mut v, a| {
+            v.push(a.into());
+            v
+        }),
+        _ => vec![claude().into()],
+    };
+    line.extend(args.into_iter().map(Into::into));
+    // in a session of its own: away from the terminal ttuyrmsh may run in
+    // (an interactive shell would reach for it), and one process group to
+    // stop with whatever it started (see `stop`)
+    let setsid = ["/usr/bin/setsid", "/bin/setsid"].into_iter().find(|p| Path::new(p).is_file());
+    let mut cmd = match setsid {
+        Some(s) => {
+            let mut c = std::process::Command::new(s);
+            c.args(line);
             c
         }
-        _ => {
-            let mut c = std::process::Command::new(claude());
-            c.args(args);
+        None => {
+            let mut c = std::process::Command::new(&line[0]);
+            c.args(&line[1..]);
+            #[cfg(unix)]
+            std::os::unix::process::CommandExt::process_group(&mut c, 0);
             c
         }
     };
@@ -85,6 +99,40 @@ pub struct Ask {
     pub system: Option<String>,
     /// the MCP config file that gives it `ttuyrmsh mcp`
     pub mcp: Option<PathBuf>,
+    /// a name `stop` knows it by while it runs ("frame:12")
+    pub tag: Option<String>,
+}
+
+/// What runs under a tag (its process group), and the tags stopped.
+static RUNNING: std::sync::Mutex<Vec<(String, u32)>> = std::sync::Mutex::new(Vec::new());
+static STOPPED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// An ask `stop` ended.
+#[derive(Debug)]
+pub struct Stopped;
+
+impl std::fmt::Display for Stopped {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("stopped")
+    }
+}
+
+impl std::error::Error for Stopped {}
+
+/// Stops the ask running under `tag` and all it started (the shell,
+/// Claude Code, its MCP servers): whether one was running.
+pub fn stop(tag: &str) -> bool {
+    let pid = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(t, _)| t == tag).map(|(_, p)| *p);
+    let Some(pid) = pid else { return false };
+    STOPPED.lock().unwrap_or_else(|e| e.into_inner()).push(tag.to_string());
+    let group = format!("-{pid}");
+    let _ = std::process::Command::new("kill").args(["-TERM", "--", &group]).stderr(Stdio::null()).status();
+    // what ignores TERM, a moment later
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        let _ = std::process::Command::new("kill").args(["-KILL", "--", &group]).stderr(Stdio::null()).status();
+    });
+    true
 }
 
 fn args(a: &Ask) -> Vec<String> {
@@ -111,7 +159,7 @@ fn args(a: &Ask) -> Vec<String> {
 
 /// Runs `claude -p` with `prompt` on stdin; its answer.
 pub async fn ask(prompt: &str, a: &Ask) -> Result<Answer> {
-    let (args, dir, prompt) = (args(a), a.dir.clone(), prompt.to_string());
+    let (args, dir, prompt, tag) = (args(a), a.dir.clone(), prompt.to_string(), a.tag.clone());
     tokio::task::spawn_blocking(move || {
         use std::io::Write;
         let mut cmd = command(args);
@@ -120,10 +168,22 @@ pub async fn ask(prompt: &str, a: &Ask) -> Result<Answer> {
             cmd.current_dir(dir);
         }
         let mut child = cmd.spawn().with_context(|| format!("running {} (Claude Code; TTUYRMSH_CLAUDE names another command)", claude()))?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(prompt.as_bytes())?;
+        if let Some(tag) = &tag {
+            RUNNING.lock().unwrap_or_else(|e| e.into_inner()).push((tag.clone(), child.id()));
         }
-        let out = child.wait_with_output()?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(prompt.as_bytes());
+        }
+        let out = child.wait_with_output();
+        if let Some(tag) = &tag {
+            RUNNING.lock().unwrap_or_else(|e| e.into_inner()).retain(|(t, _)| t != tag);
+            let mut stopped = STOPPED.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(i) = stopped.iter().position(|t| t == tag) {
+                stopped.remove(i);
+                return Err(Stopped.into());
+            }
+        }
+        let out = out?;
         parse(&out.stdout, &out.stderr, out.status.success())
     })
     .await?
@@ -242,6 +302,11 @@ pub fn talk_system(name: &str, title: &str, conv: &str) -> String {
     )
 }
 
+/// The tag a frame's ask runs under (see `stop`).
+pub fn frame_tag(id: i64) -> String {
+    format!("frame:{id}")
+}
+
 /// The question as Claude gets it: the framed messages first when Claude
 /// has not seen this span yet.
 pub fn frame_prompt(frame: &Frame, transcript: &str, text: &str) -> String {
@@ -263,7 +328,7 @@ pub async fn talk_frame(cache: &Cache, id: i64, text: &str, transcript: &str, sy
     let dir = folder(&dir_key(&frame.conv)).or_else(|| folder(&dir_key("*"))).or(dir);
     let resume = !frame.session.is_empty();
     let mut sent = frame.clone();
-    let mut ask_ = Ask { session: Some((if resume { frame.session.clone() } else { new_uuid() }, resume)), dir, system: Some(system), mcp: Some(mcp) };
+    let mut ask_ = Ask { session: Some((if resume { frame.session.clone() } else { new_uuid() }, resume)), dir, system: Some(system), mcp: Some(mcp), tag: Some(frame_tag(id)) };
     let answer = match ask(&frame_prompt(&frame, transcript, text), &ask_).await {
         // the session is gone (another account, another folder): a new one,
         // told about the messages again
@@ -411,7 +476,7 @@ mod tests {
         cache.set_meta(&dir_key("*"), &dir.display().to_string()).unwrap();
         let f = cache.open_frame("19:a", 10).unwrap();
         let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
-        let said = |text| rt.block_on(talk_frame(&cache, f.id, text, "[10:00] Ana: a\n[10:01] Ana: b\n", talk_system("Mia", "Ana", "19:a"), dir.join("m.json"), None)).unwrap();
+        let said = |text: &str| rt.block_on(talk_frame(&cache, f.id, text, "[10:00] Ana: a\n[10:01] Ana: b\n", talk_system("Mia", "Ana", "19:a"), dir.join("m.json"), None)).unwrap();
         said("what does Ana want?");
         said("and then?");
         cache.set_frame_span(f.id, 5, 10).unwrap();
@@ -427,6 +492,33 @@ mod tests {
         assert_eq!(lines[1].text, "Oi, Ana!");
         let f = cache.frame(f.id).unwrap().unwrap();
         assert_eq!((f.session.as_str(), f.sent.as_str()), ("s-9", "5-10"));
+
+        // stopped: a Claude that hangs, and what it started, go at once
+        let hang = dir.join("hang");
+        let mark = dir.join("child.pid");
+        std::fs::write(&hang, format!("#!/bin/sh\nsleep 60 &\necho $! > {}\nwait\n", mark.display())).unwrap();
+        std::fs::set_permissions(&hang, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::env::set_var("TTUYRMSH_CLAUDE", &hang);
+        let tag = frame_tag(f.id);
+        let stopper = std::thread::spawn(move || {
+            for _ in 0..50 {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                if stop(&tag) {
+                    return true;
+                }
+            }
+            false
+        });
+        let t0 = std::time::Instant::now();
+        let err = rt.block_on(talk_frame(&cache, f.id, "and now?", "", String::new(), dir.join("m.json"), None)).unwrap_err();
+        std::env::remove_var("TTUYRMSH_CLAUDE");
+        assert!(stopper.join().unwrap() && err.downcast_ref::<Stopped>().is_some(), "{err}");
+        assert!(t0.elapsed() < std::time::Duration::from_secs(10));
+        // its child went with it
+        let child = std::fs::read_to_string(&mark).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!Path::new(&format!("/proc/{}", child.trim())).exists(), "the child of a stopped ask still runs");
+        assert!(!stop(&frame_tag(f.id)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

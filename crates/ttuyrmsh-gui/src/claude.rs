@@ -109,6 +109,12 @@ pub fn frame_close(h: AppHandle, id: i64) -> Result<(), String> {
     h.state::<App>().cache.close_frame(id).map_err(err)
 }
 
+/// Stops Claude answering in frame `id`: whether it was.
+#[tauri::command]
+pub fn frame_stop(id: i64) -> bool {
+    ai::stop(&ai::frame_tag(id))
+}
+
 /// What a frame's line did: "say" (your line, kept: now ask for the
 /// answer), or a note ("dir", "dirall", "new").
 #[derive(Serialize)]

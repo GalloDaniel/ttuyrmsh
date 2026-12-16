@@ -532,6 +532,7 @@ fn main() {
             claude::frame_close,
             claude::frame_say,
             claude::frame_answer,
+            claude::frame_stop,
             list::sections,
             list::move_chat,
             list::mute,

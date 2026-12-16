@@ -1170,12 +1170,11 @@ function buildFoot(f) {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       frameAsk(f, foot);
-    } else if (e.key === "Escape") input.blur();
+    } else if (e.key === "Escape" && frameBusy.has(f.id)) invoke("frame_stop", { id: f.id });
+    else if (e.key === "Escape") input.blur();
   });
-  const send = el("button", "icon-btn");
-  send.title = t("Ask Claude (Enter)");
-  send.appendChild(icon("paper-plane-right"));
-  send.addEventListener("click", () => frameAsk(f, foot));
+  const send = el("button", "icon-btn ff-send");
+  send.addEventListener("click", () => (frameBusy.has(f.id) ? invoke("frame_stop", { id: f.id }) : frameAsk(f, foot)));
   box.append(input, send);
   foot.append(head, lines, box);
   fillFoot(foot);
@@ -1200,6 +1199,12 @@ function fillFoot(foot) {
     wait.append(sparkleAvatar(), dots, el("span", null, t("Claude is reading…")));
     lines.appendChild(wait);
   }
+  // while it answers the send button stops it
+  const send = foot.querySelector(".ff-send");
+  const busy = frameBusy.has(f.id);
+  send.classList.toggle("stop", busy);
+  send.title = busy ? t("Stop Claude") : t("Ask Claude (Enter)");
+  send.replaceChildren(icon(busy ? "stop" : "paper-plane-right"));
   countFoot(foot);
 }
 
@@ -1296,7 +1301,7 @@ async function frameAsk(f, foot) {
       toast(t("✦ Claude answered about {0}", { 0: c.title }));
     }
   } catch (e) {
-    toast(`✦ ${e}`);
+    toast(String(e) === "stopped" ? t("✦ Claude stopped") : `✦ ${e}`);
   }
   frameBusy.delete(f.id);
   if (current === c) {

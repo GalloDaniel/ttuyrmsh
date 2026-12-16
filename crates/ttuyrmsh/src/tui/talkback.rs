@@ -293,6 +293,10 @@ impl App {
 
     pub(super) fn frame_done(&mut self, conv: String, id: i64, res: Result<String>) {
         self.talkback.asking.remove(&id);
+        let res = match res {
+            Err(e) if e.downcast_ref::<ai::Stopped>().is_some() => Ok("✦ Claude stopped".to_string()),
+            r => r,
+        };
         self.private_done(conv, res);
     }
 
