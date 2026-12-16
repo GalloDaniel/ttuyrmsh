@@ -136,6 +136,25 @@ impl Message {
             .collect()
     }
 
+    /// (itemid, MRI) of each mention, from the `mentions` property.
+    pub fn mention_mris(&self) -> Vec<(String, String)> {
+        let list: Vec<Value> = match &self.properties["mentions"] {
+            Value::String(t) => serde_json::from_str(t).unwrap_or_default(),
+            Value::Array(a) => a.clone(),
+            _ => Vec::new(),
+        };
+        list.iter()
+            .filter_map(|x| {
+                let item = match &x["itemid"] {
+                    Value::String(s) => s.clone(),
+                    Value::Number(n) => n.to_string(),
+                    _ => return None,
+                };
+                Some((item, x["mri"].as_str()?.to_string()))
+            })
+            .collect()
+    }
+
     /// For forwarded messages, the original sender's MRI (the first one).
     pub fn forwarded_from(&self) -> Option<String> {
         self.forwarded_senders().into_iter().next()

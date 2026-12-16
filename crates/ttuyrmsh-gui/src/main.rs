@@ -97,6 +97,8 @@ pub(crate) struct MessageRow {
     event_icon: Option<&'static str>,
     /// who wrote each forwarded message in it, and when (ms), in order
     forwards: Vec<Forwarded>,
+    /// whom each mention stands for: (its number, MRI)
+    mentions: Vec<(String, String)>,
 }
 
 /// The icon Teams shows by an event line.
@@ -293,6 +295,7 @@ pub(crate) fn row(app: &App, m: &Message) -> Option<MessageRow> {
         event,
         event_url,
         event_icon: activity.as_ref().map(event_icon),
+        mentions: m.mention_mris(),
         forwards: m
             .forwarded()
             .into_iter()
@@ -309,7 +312,7 @@ pub(crate) fn row(app: &App, m: &Message) -> Option<MessageRow> {
 /// text; other images (they need the Teams token) a placeholder; mentions
 /// get a class. Everything else passes ammonia's whitelist.
 pub(crate) fn sanitize(src: &str) -> String {
-    let pre = quotes(&images(src)).replace(
+    let pre = mention_ids(&quotes(&images(src))).replace(
         r#"itemtype="http://schema.skype.com/Mention""#,
         r#"class="mention""#,
     );
@@ -323,6 +326,7 @@ pub(crate) fn sanitize(src: &str) -> String {
         .tags(tags)
         .add_tag_attributes("img", ["src", "width", "height", "alt", "loading", "data-full"])
         .add_tag_attributes("blockquote", ["data-mid"])
+        .add_tag_attributes("span", ["data-item"])
         .allowed_classes(
             [
                 ("span", ["mention", "imgph"].into_iter().collect()),
@@ -336,6 +340,25 @@ pub(crate) fn sanitize(src: &str) -> String {
         .link_rel(Some("noopener noreferrer"))
         .clean(&pre)
         .to_string()
+}
+
+/// A mention keeps its number (`data-item`): the message's `mentions` says
+/// whom it stands for (an edit makes it a mention again).
+fn mention_ids(src: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    let mut rest = src;
+    while let Some(i) = rest.find("<span") {
+        out.push_str(&rest[..i]);
+        let end = rest[i..].find('>').map_or(rest.len(), |e| i + e + 1);
+        let tag = &rest[i..end];
+        match attr(tag, "itemid").filter(|id| tag.contains("schema.skype.com/Mention") && id.bytes().all(|b| b.is_ascii_digit())) {
+            Some(id) => out.push_str(&format!(r#"<span itemtype="http://schema.skype.com/Mention" data-item="{id}">"#)),
+            None => out.push_str(tag),
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// A reply's quote keeps the id of the message it quotes (a click goes there).
@@ -621,7 +644,7 @@ mod tests {
         let html = sanitize(
             r#"<span itemscope="" itemtype="http://schema.skype.com/Mention" itemid="0">Ana</span> <img itemtype="http://schema.skype.com/Emoji" alt="😀" src="https://x/e.png">"#,
         );
-        assert_eq!(html, r#"<span class="mention">Ana</span> 😀"#);
+        assert_eq!(html, r#"<span class="mention" data-item="0">Ana</span> 😀"#);
     }
 }
 

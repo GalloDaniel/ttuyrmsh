@@ -285,6 +285,12 @@ impl Composer {
     /// Pasted text: as it is, no shortcuts. In a table row, line breaks
     /// become spaces.
     pub fn paste(&mut self, s: &str) {
+        // a link: over the selection it links that text, else it goes in
+        // as a link (as Teams)
+        let url = s.trim();
+        if (url.starts_with("https://") || url.starts_with("http://")) && !url.contains(char::is_whitespace) && !self.block().kind.is_row() {
+            return self.set_link(url, "");
+        }
         self.checkpoint(Edit::None);
         self.take_selection();
         let row = self.block().kind.is_row();
@@ -400,6 +406,18 @@ impl Composer {
         }
         self.checkpoint(Edit::Deleting);
         let a = self.cursor - 1;
+        // right after a mention: its last word, as Teams ("Ana Souza"
+        // becomes "Ana", still a mention); the last word takes it whole
+        if let Some((s, e)) = self.d.mention_run(a).filter(|(_, e)| *e == self.cursor) {
+            let run = &self.text()[s..e];
+            let lead = run.iter().take_while(|c| **c == '@').count();
+            if let Some(i) = run.iter().rposition(|c| *c == ' ').filter(|&i| i > lead) {
+                // not `remove`, which takes a mention whole
+                self.d.remove(s + i, e);
+                self.cursor = s + i;
+                return;
+            }
+        }
         let start = self.d.mention_run(a).map_or(a, |(s, _)| s);
         self.cursor = self.remove(start, self.cursor);
     }
@@ -1460,11 +1478,29 @@ mod tests {
     }
 
     #[test]
-    fn mentions_go_whole() {
+    fn pasted_links_are_links() {
+        let mut c = typed("veja ");
+        c.paste("https://example.com/a?b=1\n");
+        assert!(c.d.to_html().0.contains(r#"title="https://example.com/a?b=1">https://example.com/a?b=1</a>"#), "{:?}", c.d.to_html());
+        let mut c = typed("a demanda aqui");
+        c.anchor = Some(2);
+        c.move_to(9);
+        c.anchor = Some(2);
+        c.paste("https://example.com/d/1");
+        let html = c.d.to_html().0;
+        assert!(html.contains(r#"<a href="https://example.com/d/1""#) && html.contains(">demanda</a>") && html.contains(" aqui"), "{html}");
+    }
+
+    #[test]
+    fn mentions_go_a_word_at_a_time() {
         let mut c = typed("oi @an");
         c.put_mention(3, Mention { name: "Ana Souza".into(), mri: "8:a".into(), contact: false });
         assert_eq!(c.plain(), "oi Ana Souza ");
+        // the space, then the last word: still a mention of Ana, as Teams
         c.backspace();
+        c.backspace();
+        assert_eq!(c.plain(), "oi Ana");
+        assert_eq!(c.mentioned().len(), 1);
         c.backspace();
         assert_eq!(c.plain(), "oi ");
         assert!(c.mentioned().is_empty());

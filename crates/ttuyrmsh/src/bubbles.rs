@@ -108,21 +108,7 @@ pub const PERSON_LINK: &str = "person:";
 
 /// (itemid, mri) of each mention in a message's `mentions` property.
 fn mention_mris(m: &Message) -> Vec<(String, String)> {
-    let list: Vec<serde_json::Value> = match &m.properties["mentions"] {
-        serde_json::Value::String(t) => serde_json::from_str(t).unwrap_or_default(),
-        serde_json::Value::Array(a) => a.clone(),
-        _ => Vec::new(),
-    };
-    list.iter()
-        .filter_map(|x| {
-            let item = match &x["itemid"] {
-                serde_json::Value::String(s) => s.clone(),
-                serde_json::Value::Number(n) => n.to_string(),
-                _ => return None,
-            };
-            Some((item, x["mri"].as_str()?.to_string()))
-        })
-        .collect()
+    m.mention_mris()
 }
 
 /// Stable identity of a message in the UI: the server id, or for local

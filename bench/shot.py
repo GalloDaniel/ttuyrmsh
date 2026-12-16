@@ -35,7 +35,7 @@ def fixtures(now):
     chats[3]["claude"] = 1
     def msg(i, ms, sender, html, mine=False, **kw):
         return dict(dict(id=ms, cmid=f"c{i}", sender=sender, sender_mri=f"8:orgid:{i}", mine=mine, ms=ms, html=html, edited=False,
-                         deleted=False, reactions=[], files=[], event=None, event_url=None, event_icon=None, forwards=[]), **kw)
+                         deleted=False, reactions=[], files=[], event=None, event_url=None, event_icon=None, forwards=[], mentions=[]), **kw)
     def react(emoji, n, mine=False):
         return dict(key=emoji, emoji=emoji, n=n, mine=mine, who=(["You"] if mine else []) + ["Ana Souza", "Caio Lima"][:n - mine])
     pic = ('<img class="pic" src="data:image/svg+xml;base64,' + base64.b64encode(

@@ -2978,6 +2978,7 @@ compose.addEventListener("input", () => {
 
 compose.addEventListener("keydown", (e) => {
   if (mention && mentionKey(e)) return;
+  if (e.key === "Backspace" && !e.ctrlKey && !e.altKey && trimMention(e)) return;
   const fmt = !$("fmt").hidden;
   if (e.key === "Enter" && !e.isComposing && (e.ctrlKey || (!e.shiftKey && !fmt))) {
     // with the formatting bar open Enter is a new line and Ctrl+Enter sends, as in Teams
@@ -3001,7 +3002,17 @@ compose.addEventListener("paste", async (e) => {
   const file = [...(e.clipboardData.files || [])].find((f) => f.type.startsWith("image/"));
   e.preventDefault();
   if (!file) {
-    document.execCommand("insertText", false, e.clipboardData.getData("text/plain"));
+    const text = e.clipboardData.getData("text/plain");
+    // a link: over marked text it links that text; else it goes in as a link
+    if (/^https?:\/\/\S+$/i.test(text.trim())) {
+      const url = text.trim();
+      const sel = window.getSelection();
+      if (sel.rangeCount && !sel.isCollapsed && compose.contains(sel.anchorNode)) document.execCommand("createLink", false, url);
+      else document.execCommand("insertHTML", false, `<a href="${escapeHtml(url)}">${escapeHtml(url)}</a>&nbsp;`);
+      placeholder();
+      return;
+    }
+    document.execCommand("insertText", false, text);
     return;
   }
   const data = await new Promise((ok) => {
@@ -3159,6 +3170,70 @@ function mentionKey(e) {
   return true;
 }
 
+// a mention as the box keeps it: a chip that stands for someone
+function mentionChip(mri, name) {
+  const chip = el("span", "mention", name);
+  chip.contentEditable = "false";
+  chip.dataset.mri = mri;
+  chip.dataset.name = name;
+  return chip;
+}
+
+// an edited message's mentions, chips again: Teams writes a name's parts as
+// mentions of their own ("Ana", "Souza"), side by side, one chip here
+function chipMentions(mentions) {
+  const who = new Map(mentions);
+  for (const span of [...compose.querySelectorAll("span.mention[data-item]")]) {
+    if (!span.isConnected) continue;
+    const mri = who.get(span.dataset.item);
+    if (!mri) continue;
+    const parts = [span.textContent.trim()];
+    // the next parts: only spaces between, the same person
+    let next = span.nextSibling;
+    const gone = [];
+    while (next) {
+      if (next.nodeType === 3 && !next.textContent.trim()) {
+        gone.push(next);
+        next = next.nextSibling;
+        continue;
+      }
+      if (next.nodeType === 1 && next.matches("span.mention[data-item]") && who.get(next.dataset.item) === mri) {
+        parts.push(next.textContent.trim());
+        gone.push(next);
+        next = next.nextSibling;
+        continue;
+      }
+      break;
+    }
+    // the spaces after the last part stay
+    while (gone.length && gone[gone.length - 1].nodeType === 3) gone.pop();
+    gone.forEach((n) => n.remove());
+    span.replaceWith(mentionChip(mri, parts.filter(Boolean).join(" ")));
+  }
+  placeholder();
+}
+
+// Backspace right after a mention takes its last word, as Teams: "Ana
+// Souza" becomes "Ana", still a mention; the last word takes the chip
+function trimMention(e) {
+  const sel = window.getSelection();
+  if (!sel.rangeCount || !sel.isCollapsed) return false;
+  const { startContainer: node, startOffset: at } = sel.getRangeAt(0);
+  let prev = null;
+  if (node.nodeType === 3 && at === 0) prev = node.previousSibling;
+  else if (node.nodeType === 1) prev = node.childNodes[at - 1] || null;
+  if (!prev || prev.nodeType !== 1 || !prev.classList.contains("mention")) return false;
+  e.preventDefault();
+  const words = (prev.dataset.name || prev.textContent).trim().split(/\s+/);
+  words.pop();
+  if (words.length) {
+    prev.dataset.name = words.join(" ");
+    prev.textContent = prev.dataset.name;
+  } else prev.remove();
+  placeholder();
+  return true;
+}
+
 function pickMention(i) {
   const { node, start, end, list } = mention;
   const [mri, name] = list[i];
@@ -3167,10 +3242,7 @@ function pickMention(i) {
   range.setStart(node, start);
   range.setEnd(node, end);
   range.deleteContents();
-  const chip = el("span", "mention", name);
-  chip.contentEditable = "false";
-  chip.dataset.mri = mri;
-  chip.dataset.name = name;
+  const chip = mentionChip(mri, name);
   const space = document.createTextNode("\u00a0");
   range.insertNode(space);
   range.insertNode(chip);
@@ -3290,7 +3362,10 @@ function setContext(kind, m) {
   bar.hidden = !context;
   if (!context) return;
   $("context-text").textContent = kind === "edit" ? t("Editing your message") : t("Replying to {0}: {1}", { 0: m.sender || t("yourself"), 1: textOf(m).slice(0, 120) });
-  if (kind === "edit") setEditor(m.html); // sanitized in Rust
+  if (kind === "edit") {
+    setEditor(m.html); // sanitized in Rust
+    chipMentions(m.mentions || []);
+  }
   compose.focus();
 }
 $("context-x").addEventListener("click", () => {
