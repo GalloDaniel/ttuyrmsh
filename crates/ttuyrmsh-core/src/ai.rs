@@ -2,8 +2,11 @@
 //! user's own login, no API key, a process only while it answers. Plain
 //! asks (a summary, a rewrite) run with no tools and keep no session; the
 //! talkback keeps one Claude Code conversation per chat, resumed each turn,
-//! reading the chat through `ttuyrmsh mcp` with read-only tools. Both
-//! front-ends use it; the TUI's talkback adds its MCP config.
+//! as able as a new session you would start in the chat's folder: your
+//! shell's `claude` (its functions and wrappers too), that folder's
+//! settings, CLAUDE.md, skills and MCP servers, plus `ttuyrmsh mcp` to read
+//! the chat; what would ask for permission goes to Claude Code's auto mode.
+//! Both front-ends use it.
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::Value;
@@ -15,6 +18,36 @@ use crate::cache::Cache;
 /// The command: `TTUYRMSH_CLAUDE` when set, else `claude` on the PATH.
 fn claude() -> String {
     std::env::var("TTUYRMSH_CLAUDE").ok().filter(|c| !c.trim().is_empty()).unwrap_or_else(|| "claude".into())
+}
+
+/// `claude` with `args`, as a new terminal would run it: through your
+/// login shell (`$SHELL -l -i`), so a `claude` function or alias there
+/// (choosing an account, a model) applies; `TTUYRMSH_CLAUDE` runs as it
+/// is. Without what the session ttuyrmsh may have been started from passes
+/// down (a Claude Code one, or a wrapper's): its config folder (another
+/// account's), its session marks, its git rules and GitHub token; what your
+/// shell's own files set comes back from them.
+fn command(args: Vec<String>) -> std::process::Command {
+    let shell = std::env::var("SHELL").ok().filter(|s| Path::new(s).is_file());
+    let mut cmd = match shell {
+        Some(sh) if std::env::var_os("TTUYRMSH_CLAUDE").is_none() => {
+            let mut c = std::process::Command::new(sh);
+            c.args(["-l", "-i", "-c", "claude \"$@\"", "claude"]).args(args);
+            c
+        }
+        _ => {
+            let mut c = std::process::Command::new(claude());
+            c.args(args);
+            c
+        }
+    };
+    for (k, _) in std::env::vars_os() {
+        let k = k.to_string_lossy();
+        if k.starts_with("CLAUDE") || k.starts_with("GIT_CONFIG_") || k == "GIT_CONFIG_COUNT" || k == "GH_TOKEN" {
+            cmd.env_remove(&*k);
+        }
+    }
+    cmd
 }
 
 /// What the talkback may use without asking (`claude -p` cannot ask):
@@ -62,7 +95,9 @@ fn args(a: &Ask) -> Vec<String> {
         None => v.extend(["--no-session-persistence".into(), "--tools".into(), String::new()]),
     }
     if let Some(mcp) = &a.mcp {
-        v.extend(["--mcp-config".into(), mcp.display().to_string(), "--strict-mcp-config".into()]);
+        // with the folder's and your own MCP servers, as a new session
+        v.extend(["--mcp-config".into(), mcp.display().to_string()]);
+        v.extend(["--permission-mode".into(), "auto".into()]);
         v.push("--allowedTools".into());
         v.push(READ_ONLY_TOOLS.join(","));
         v.push("--disallowedTools".into());
@@ -79,8 +114,8 @@ pub async fn ask(prompt: &str, a: &Ask) -> Result<Answer> {
     let (args, dir, prompt) = (args(a), a.dir.clone(), prompt.to_string());
     tokio::task::spawn_blocking(move || {
         use std::io::Write;
-        let mut cmd = std::process::Command::new(claude());
-        cmd.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut cmd = command(args);
+        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         if let Some(dir) = dir {
             cmd.current_dir(dir);
         }
@@ -95,7 +130,9 @@ pub async fn ask(prompt: &str, a: &Ask) -> Result<Answer> {
 }
 
 fn parse(stdout: &[u8], stderr: &[u8], ok: bool) -> Result<Answer> {
-    let v: Value = match serde_json::from_slice(stdout) {
+    // the shell may say something first: the answer is the last line
+    let line = stdout.split(|&b| b == b'\n').rev().find(|l| l.trim_ascii_start().starts_with(b"{")).unwrap_or(stdout);
+    let v: Value = match serde_json::from_slice(line) {
         Ok(v) => v,
         Err(_) if !ok => bail!("Claude Code: {}", String::from_utf8_lossy(stderr).lines().last().unwrap_or("failed")),
         Err(e) => return Err(anyhow!("Claude Code's answer: {e}")),
@@ -165,6 +202,8 @@ pub fn mcp_config(dir: &Path, exe: &Path, file: &str) -> Result<PathBuf> {
 pub enum Talk {
     /// `/dir <folder>`: this chat's talkback runs there
     Dir(PathBuf),
+    /// `/dir all <folder>`: every chat's without a folder of its own
+    DirAll(PathBuf),
     /// `/new`: the next line starts a new Claude conversation
     New,
     /// `/summary [span]`
@@ -179,11 +218,15 @@ impl Talk {
         let text = text.trim();
         if let Some(path) = text.strip_prefix("/dir") {
             let path = path.trim();
+            let (all, path) = match path.strip_prefix("all ") {
+                Some(p) => (true, p.trim()),
+                None => (false, path),
+            };
             let dir = expand_home(path);
             if path.is_empty() || !dir.is_dir() {
-                bail!("/dir: no folder {path}");
+                bail!("/dir: no folder {path} (/dir <folder> for this chat, /dir all <folder> for every chat)");
             }
-            return Ok(Talk::Dir(dir));
+            return Ok(if all { Talk::DirAll(dir) } else { Talk::Dir(dir) });
         }
         if let Some(span) = text.strip_prefix("/summary") {
             return Span::parse(span).map(Talk::Summary).ok_or_else(|| anyhow!("/summary, /summary 50 (messages), /summary 6h or /summary 3d"));
@@ -204,13 +247,22 @@ pub fn talk_system(name: &str, title: &str, conv: &str) -> String {
 /// (else `dir`); its answer and the reply it proposes kept as private lines.
 pub async fn talk(cache: &Cache, conv: &str, text: &str, system: String, mcp: PathBuf, dir: Option<PathBuf>) -> Result<()> {
     let session = cache.meta(&session_key(conv)).ok().flatten().filter(|s| !s.is_empty());
-    let dir = cache.meta(&dir_key(conv)).ok().flatten().map(PathBuf::from).filter(|d| d.is_dir()).or(dir);
+    let folder = |k: &str| cache.meta(k).ok().flatten().map(PathBuf::from).filter(|d| d.is_dir());
+    let dir = folder(&dir_key(conv)).or_else(|| folder(&dir_key("*"))).or(dir);
     let (id, resume) = match session {
         Some(id) => (id, true),
         None => (new_uuid(), false),
     };
-    let ask_ = Ask { session: Some((id.clone(), resume)), dir, system: Some(system), mcp: Some(mcp) };
-    let answer = ask(text, &ask_).await?;
+    let mut ask_ = Ask { session: Some((id.clone(), resume)), dir, system: Some(system), mcp: Some(mcp) };
+    let answer = match ask(text, &ask_).await {
+        // the session is gone (another account, another folder): a new one
+        Err(e) if resume && e.to_string().contains("No conversation found") => {
+            let id = new_uuid();
+            ask_.session = Some((id, false));
+            ask(text, &ask_).await?
+        }
+        r => r?,
+    };
     cache.set_meta(&session_key(conv), answer.session.as_deref().unwrap_or(&id))?;
     let (said, reply) = split_reply(&answer.text);
     if !said.is_empty() {
@@ -388,6 +440,9 @@ mod tests {
         assert_eq!(Talk::parse(" /summary 6h").unwrap(), Talk::Summary(Span::Hours(6)));
         assert!(Talk::parse("/summary x").is_err() && Talk::parse("/dir /no/such/folder").is_err());
         assert_eq!(Talk::parse("/dir /").unwrap(), Talk::Dir("/".into()));
+        assert_eq!(Talk::parse("/dir all /").unwrap(), Talk::DirAll("/".into()));
+        // what a shell says before the answer is left out
+        assert_eq!(parse(b"zsh: no job control\n{\"result\":\"ok\"}\n", b"", true).unwrap().text, "ok");
         assert_eq!(Talk::parse("what does Ana want?").unwrap(), Talk::Say);
         let u = new_uuid();
         assert_eq!((u.len(), &u[14..15], &u[19..20]), (36, "4", "a"));

@@ -128,6 +128,12 @@ impl App {
                 self.status = format!("this chat's talkback runs in {}", dir.display());
                 return;
             }
+            Ok(ai::Talk::DirAll(dir)) => {
+                let _ = cache.set_meta(&ai::dir_key("*"), &dir.display().to_string());
+                self.clear_input();
+                self.status = format!("talkbacks without a /dir of their own run in {}", dir.display());
+                return;
+            }
             Ok(ai::Talk::Summary(span)) => {
                 self.clear_input();
                 return self.summarize(&conv, span);

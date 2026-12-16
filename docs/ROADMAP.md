@@ -576,7 +576,8 @@ to be confirmed with `inventory`):
       Code session per chat (`--session-id`, then `--resume`), in the
       folder `/dir <folder>` links to the chat (else where ttuyrmsh
       started), `/new` starts over; it reads through `ttuyrmsh mcp`
-      (`--mcp-config`, `--strict-mcp-config`) with the read-only tools and
+      (`--mcp-config`; since 2026-12-16 with your other MCP servers and
+      auto mode, see the GUI's talkback below) with the read-only tools and
       Read/Grep/Glob pre-allowed and `send_message`, `react`, `save_draft`
       refused. Drafts: `save_draft` in the MCP puts an agent's reply in the
       same lane. `ttuyrmsh send me` was already there. Left out: approving
@@ -715,6 +716,15 @@ there when the other needs it. Checked items are done in the GUI.
       proposes is a draft whose "Use in the box" moves it to the composer.
       The list marks a chat with a talkback (dim ✦) or a reply waiting.
       Left out: F4's hiding (Remove drops a line)
+- [x] The talkback as able as a new Claude Code session in the chat's
+      folder (`/dir`, or `/dir all` for every chat without one): your
+      shell's `claude` (`$SHELL -l -i`, so a wrapper choosing the account
+      applies), without what the session ttuyrmsh started from passes down
+      (`CLAUDE*`, `GIT_CONFIG_*`, `GH_TOKEN`); the folder's and your MCP
+      servers along with `ttuyrmsh mcp`, the folder's settings, CLAUDE.md
+      and skills; Claude Code's auto mode for what would ask (sending,
+      reacting and saving drafts to Teams stay refused). A session another
+      account or folder doesn't know starts again
 
 
 - **Benchmark against Teams web**, same machine, same chats: start-up

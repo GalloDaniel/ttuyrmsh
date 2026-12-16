@@ -426,6 +426,7 @@ DICT.pt = {
   "✦ Claude is still answering": "✦ O Claude ainda está respondendo",
   "✦ Claude is summarizing {0}…": "✦ O Claude está resumindo {0}…",
   "✦ Rewritten · Ctrl+Z undoes it": "✦ Reescrito · Ctrl+Z desfaz",
+  "✦ Talkbacks without a folder of their own run in {0}": "✦ As conversas com o Claude sem pasta própria rodam em {0}",
   "✦ The box changed meanwhile: rewrite left out": "✦ A caixa mudou nesse meio-tempo: reescrita descartada",
   "✦ The next line starts a new conversation with Claude": "✦ A próxima mensagem começa uma nova conversa com o Claude",
   "✦ The summary of {0} is ready": "✦ O resumo de {0} está pronto",

@@ -1089,6 +1089,7 @@ async function talkNow() {
   }
   setEditor("");
   if (said.kind === "dir") return toast(t("✦ This chat's talkback runs in {0}", { 0: said.note }));
+  if (said.kind === "dirall") return toast(t("✦ Talkbacks without a folder of their own run in {0}", { 0: said.note }));
   if (said.kind === "new") return toast(t("✦ The next line starts a new conversation with Claude"));
   if (said.kind === "summary") {
     const span = text.replace(/^\/summary/, "").trim();

@@ -97,6 +97,10 @@ pub fn talk_say(h: AppHandle, conv: String, text: String) -> Result<Said, String
             app.cache.set_meta(&ai::dir_key(&conv), &dir.display().to_string()).map_err(err)?;
             said("dir", None, Some(dir.display().to_string()))
         }
+        Talk::DirAll(dir) => {
+            app.cache.set_meta(&ai::dir_key("*"), &dir.display().to_string()).map_err(err)?;
+            said("dirall", None, Some(dir.display().to_string()))
+        }
         Talk::New => {
             app.cache.set_meta(&ai::session_key(&conv), "").map_err(err)?;
             said("new", None, None)
