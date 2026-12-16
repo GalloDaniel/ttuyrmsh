@@ -207,7 +207,8 @@ SCENES = {
   closeMention();
   newChat();
   await new Promise((r) => setTimeout(r, 50));
-  const i = document.querySelector(".modal input.field");
+  await new Promise((r) => setTimeout(r, 100));
+  const i = document.querySelector("#to-bar input");
   i.value = "ana";
   i.dispatchEvent(new Event("input"));
   await new Promise((r) => setTimeout(r, 400));

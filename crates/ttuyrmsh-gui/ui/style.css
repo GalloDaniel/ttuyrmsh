@@ -823,3 +823,22 @@ body.compact .chat .avatar { width: 28px; height: 28px; }
 .new-btn { display: inline-flex; align-items: center; gap: 2px; width: auto; padding: 0 6px; }
 .new-btn .caret-i { width: 12px !important; height: 12px !important; }
 .list:has(#filters:not([hidden])) .list-head { border-bottom-color: transparent; }
+
+/* a new chat's draft, as Teams': "To:" in the header's place, the people
+   found under it, a word in the middle */
+#conv.drafting .conv-head > :not(.to-bar) { display: none; }
+.to-bar { flex: 1; position: relative; padding-left: 12px; align-self: stretch; display: flex; align-items: center; }
+.to-field { flex: 1; display: flex; align-items: center; flex-wrap: wrap; gap: 6px; cursor: text; }
+.to-k { margin-right: 6px; color: var(--fg); }
+.to-chips { display: contents; }
+.to-chips .chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 4px 2px 2px; border-radius: 999px; background: var(--pane); }
+.to-chips .chip .avatar { width: 20px; height: 20px; font-size: 8px; }
+.to-field input { flex: 1; min-width: 200px; border: 0; outline: 0; background: none; font: inherit; color: var(--fg); height: 32px; }
+.to-found { position: absolute; top: 100%; left: 43px; right: 40px; max-height: 300px; overflow-y: auto; padding: 4px 0; }
+.to-found .mi { min-height: 52px; padding: 0 16px; gap: 12px; }
+.to-found .avatar { width: 32px; height: 32px; }
+.to-found .lbl { display: flex; flex-direction: column; line-height: 18px; }
+.to-found .detail { font-size: 12px; color: var(--fg2); }
+.fresh-empty { text-align: center; margin: 25vh auto 0; }
+.fresh-empty b { font-size: 16px; }
+.fresh-empty p { margin: 24px 0 0; }

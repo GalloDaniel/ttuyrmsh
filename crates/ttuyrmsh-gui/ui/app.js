@@ -320,6 +320,10 @@ async function openChat(id) {
   const c = chats.find((x) => x.id === id);
   if (!c) return;
   if (current && current !== c) stashDraft(current);
+  if (current && current !== c && current.fresh && !current.fresh.members.length) {
+    chats.splice(chats.indexOf(current), 1);
+    drawChats();
+  }
   closeResults();
   closePanel();
   current = c;
@@ -343,6 +347,8 @@ async function openChat(id) {
   $("conv-avatar").replaceWith(Object.assign(avatar(c.title, c.kind), { id: "conv-avatar" }));
   $("msgs").replaceChildren();
   drawTyping();
+  drawToBar(c);
+  if (c.fresh) return;
   const page = await invoke("messages", { conv: id, before: null, after: null, limit: PAGE });
   if (current !== c) return;
   atOldest = page.length < PAGE;
@@ -1279,29 +1285,100 @@ function pickPeople(title, label, start, done, extra, nobodyOk) {
   });
 }
 
-// a new chat: one person opens your 1:1; more make a group with its first
-// message, as Teams
+// a new chat, as Teams': a draft in the conversation's place with "To:"
+// on top; the first message makes it (your 1:1 with one person, a group
+// with more)
 function newChat() {
   if (!LIVE) return toast(t("Offline: showing the cache"));
-  pickPeople(t("New chat"), t("Start chat"), [], async (picked, nameBox) => {
-    if (picked.length === 1) {
-      const [id, title] = await invoke("chat_with", { mri: picked[0].mri });
-      return openById(id, title, "one");
-    }
-    const topic = nameBox.value.trim();
+  let c = chats.find((x) => x.fresh && x.id.startsWith("new:"));
+  if (!c) {
     const id = `new:group:${Date.now()}`;
-    const title = topic || picked.map((p) => p.name.split(" ")[0]).join(", ");
-    chats.unshift({ id, title, real: title, kind: "group", preview: "", ms: Date.now(), unread: false, muted: false, tags: [], hidden: false, read_ms: 0, key: id, link: "", fresh: { members: picked.map((p) => p.mri), topic } });
+    c = { id, title: t("New chat"), real: t("New chat"), kind: "group", preview: "", ms: Date.now(), unread: false, muted: false, tags: [], hidden: false, read_ms: 0, key: id, link: "", fresh: { members: [], people: [], topic: "" } };
+    chats.unshift(c);
     drawChats();
-    await openChat(id);
-    toast(t("The group is made with its first message"));
-  }, (card) => {
-    const name = el("input", "field");
-    name.placeholder = t("Group name (optional, for more than one person)");
-    card.appendChild(name);
-    return name;
-  });
+  }
+  openChat(c.id);
 }
+
+// the "To:" line of a draft: chips, a box, suggestions under it
+function drawToBar(c) {
+  $("to-bar")?.remove();
+  $("conv").classList.toggle("drafting", !!c.fresh);
+  if (!c.fresh) return;
+  $("privates").hidden = true;
+  $("scheduled").hidden = true;
+  const bar = el("div", "to-bar");
+  bar.id = "to-bar";
+  const chips = el("div", "to-chips");
+  const input = el("input");
+  input.placeholder = t("Enter a name or email");
+  const found = el("div", "menu to-found");
+  found.hidden = true;
+  const sync = () => {
+    c.fresh.members = c.fresh.people.map((p) => p.mri);
+    c.title = c.real = c.fresh.people.length ? c.fresh.people.map((p) => p.name.split(" ")[0]).join(", ") : t("New chat");
+    drawChats();
+  };
+  const drawChips = () => chips.replaceChildren(...c.fresh.people.map((p, i) => {
+    const chip = el("span", "chip");
+    chip.append(avatar(p.name, "one"), el("span", null, p.name));
+    const x = el("button", "x", "×");
+    x.title = t("Remove");
+    x.addEventListener("click", () => {
+      c.fresh.people.splice(i, 1);
+      drawChips();
+      sync();
+    });
+    chip.appendChild(x);
+    return chip;
+  }));
+  let timer, asked = 0;
+  input.addEventListener("input", () => {
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      const q = input.value.trim();
+      const n = ++asked;
+      const list = q ? await invoke("people_search", { q }).catch(() => []) : [];
+      if (n !== asked) return;
+      const rows = list.filter((p) => !c.fresh.people.some((x) => x.mri === p.mri)).map((p) => {
+        const b = el("button", "mi");
+        const txt = el("span", "lbl");
+        txt.append(el("span", null, p.name), el("span", "detail", p.detail || ""));
+        b.append(avatar(p.name, "one"), txt);
+        b.addEventListener("mousedown", (e) => e.preventDefault());
+        b.addEventListener("click", () => {
+          c.fresh.people.push(p);
+          drawChips();
+          sync();
+          input.value = "";
+          found.hidden = true;
+          input.focus();
+        });
+        return b;
+      });
+      found.replaceChildren(...rows);
+      found.hidden = !rows.length;
+    }, 200);
+  });
+  input.addEventListener("blur", () => setTimeout(() => (found.hidden = true), 150));
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Backspace" && !input.value && c.fresh.people.length) {
+      c.fresh.people.pop();
+      drawChips();
+      sync();
+    }
+  });
+  const field = el("label", "to-field");
+  field.append(el("span", "to-k", t("To:")), chips, input);
+  bar.append(field, found);
+  $("conv").querySelector(".conv-head").appendChild(bar);
+  drawChips();
+  const empty = el("div", "fresh-empty");
+  empty.append(el("b", null, t("You're starting a new conversation")), el("p", null, t("Type your first message below.")));
+  $("msgs").appendChild(empty);
+  setTimeout(() => input.focus(), 0);
+}
+
 $("new-chat").addEventListener("click", (e) => {
   // the caret: a chat or a meeting, as Teams' menu
   if (e.target.closest("#new-caret")) {
@@ -2745,12 +2822,22 @@ async function sendNow(atMs) {
 async function deliver(chat, echo) {
   try {
     if (chat.fresh) {
-      // a new group: made now, with its first message
-      const id = await invoke("create_group", { members: chat.fresh.members, topic: chat.fresh.topic || null });
+      // a new chat: one person is your 1:1 with them; more, a group made now
+      // with its first message
+      if (!chat.fresh.members.length) throw t("Pick someone first");
+      const one = chat.fresh.members.length === 1;
+      const id = one ? (await invoke("chat_with", { mri: chat.fresh.members[0] }))[0] : await invoke("create_group", { members: chat.fresh.members, topic: chat.fresh.topic || null });
+      if (one) {
+        chat.kind = "one";
+        chat.key = chat.fresh.members[0];
+      }
       delete chat.fresh;
+      const dup = chats.findIndex((x) => x.id === id && x !== chat);
+      if (dup >= 0) chats.splice(dup, 1);
       chat.id = id;
-      chat.key = id;
+      if (!one) chat.key = id;
       drawChats();
+      if (current === chat) drawToBar(chat);
     }
     await invoke("send", { conv: chat.id, html: echo.raw, people: echo.people, cmid: echo.cmid, reply: echo.reply, attachments: echo.attachments, atMs: null });
   } catch (e) {
