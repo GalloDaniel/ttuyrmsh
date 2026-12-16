@@ -1,0 +1,977 @@
+openapi: 3.1.0
+info:
+  title: Microsoft Teams internal APIs (unofficial)
+  version: "2026-12"
+  summary: What Teams web speaks to, as ttuyrmsh found and uses it.
+  description: |
+    **Unofficial. Undocumented by Microsoft. May change any day.**
+
+    These are the endpoints Teams' own web client calls, written down from
+    watching it and from what [ttuyrmsh](https://github.com/rafaelsolli/ttuyrmsh)
+    does with them every day. Every operation names the Rust function that
+    calls it (`x-ttuyrmsh`), in `crates/ttuyrmsh-teams`: when this file
+    and the code disagree, the code is right (it is tested against the real
+    thing).
+
+    ## The services
+
+    | Service | Host | Token |
+    |---|---|---|
+    | Auth service | `teams.microsoft.com/api/authsvc` | AAD token for `https://api.spaces.skype.com` |
+    | Chat service | `{region}.ng.msg.teams.microsoft.com` | skypetoken |
+    | Middle tier | `teams.microsoft.com/api/mt/{region}` | AAD (`api.spaces.skype.com`) + skypetoken |
+    | Chat service aggregator (CSA) | `teams.microsoft.com/api/csa/{region}` | AAD for `https://chatsvcagg.teams.microsoft.com` |
+    | Presence | `presence.teams.microsoft.com` | AAD for `https://presence.teams.microsoft.com` |
+    | Media (AMS) | `{region}-prod.asyncgw.teams.microsoft.com` | `skype_token …` |
+    | Trouter (push) | `go.trouter.teams.microsoft.com` | skypetoken, then AAD for `https://ic3.teams.office.com` |
+    | Substrate search | `substrate.office.com` | AAD for `https://substrate.office.com` |
+    | Microsoft Graph | `graph.microsoft.com` | AAD for `https://graph.microsoft.com` (documented by Microsoft) |
+
+    The region and every regional host come from the auth service's answer
+    (`regionGtms`): never guess them.
+
+    ## Logging in
+
+    1. Azure AD authorization code flow with PKCE, with Teams' own public
+       client id (`1fec8e78-bce4-4aaf-ab1b-5451cc387264`) and redirect
+       `https://login.microsoftonline.com/common/oauth2/nativeclient`, scope
+       `https://api.spaces.skype.com/.default openid profile offline_access`.
+       A real browser does the sign-in (MFA, conditional access, SSO).
+    2. `POST /api/authsvc/v1.0/authz` with that token: the skypetoken and
+       the regional hosts.
+    3. Tokens for the other resources come from the same refresh token
+       (`grant_type=refresh_token`, `scope={resource}/.default`).
+
+    ## Ids
+
+    - People: MRIs, `8:orgid:{AAD object id}`; bots `28:…`.
+    - Chats: `19:{a}_{b}@unq.gbl.spaces` (1:1, the two object ids sorted),
+      `19:…@thread.v2` (groups, meetings, channels), `48:notes`,
+      `48:saved`, `48:reminders`, `48:calllogs` (streams of your own).
+    - A message's id is its arrival time in ms; `version` is the time of
+      its last change.
+  license:
+    name: MIT
+    identifier: MIT
+
+servers:
+  - url: https://{region}.ng.msg.teams.microsoft.com
+    description: Chat service (from authz `regionGtms.chatService`)
+    variables:
+      region:
+        default: amer
+
+tags:
+  - name: Auth
+  - name: Conversations
+  - name: Messages
+  - name: Reading
+  - name: Saved and reminders
+  - name: Group chats
+  - name: Scheduled send
+  - name: Sections
+  - name: People and presence
+  - name: Media
+  - name: Push
+  - name: Search
+  - name: Graph (documented)
+    description: Microsoft Graph, documented by Microsoft; listed for what Teams features use it.
+
+security:
+  - skypetoken: []
+
+paths:
+
+  # ------------------------------------------------------------------ auth
+
+  /api/authsvc/v1.0/authz:
+    servers: [{ url: https://teams.microsoft.com }]
+    post:
+      tags: [Auth]
+      summary: Exchange an AAD token for a skypetoken and your regional hosts
+      x-ttuyrmsh: auth::skype_token
+      security: [{ aad: [] }]
+      responses:
+        "200":
+          description: The skypetoken and where everything lives.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tokens:
+                    type: object
+                    properties:
+                      skypeToken: { type: string }
+                      expiresIn: { type: integer, description: seconds }
+                  region: { type: string, examples: [amer] }
+                  regionGtms:
+                    type: object
+                    properties:
+                      chatService: { type: string, examples: ["https://amer.ng.msg.teams.microsoft.com"] }
+                      middleTier: { type: string, examples: ["https://teams.microsoft.com/api/mt/amer"] }
+                      amsV2: { type: string, examples: ["https://amer-prod.asyncgw.teams.microsoft.com"] }
+                      presenceUPS: { type: string, examples: ["https://teams.microsoft.com/ups/noam"] }
+
+  # --------------------------------------------------------- conversations
+
+  /v1/users/ME/conversations:
+    get:
+      tags: [Conversations]
+      summary: Your chats, most recently active first
+      description: |
+        Paged by `_metadata.backwardLink`. With `startTime` (ms), only the
+        chats active since then: the first half of an incremental sync.
+      x-ttuyrmsh: chatsvc::ChatClient::{conversations, conversations_since, conversations_page}
+      parameters:
+        - { $ref: "#/components/parameters/view" }
+        - { name: pageSize, in: query, schema: { type: integer, maximum: 200 } }
+        - { name: startTime, in: query, schema: { type: integer }, description: "ms; 0 for all" }
+        - name: targetType
+          in: query
+          schema: { type: string }
+          example: Passport|Skype|Lync|Thread|Agent|ShortCircuit|PSTN|Flxt|NotificationStream|ModernBots|secureConversation|InteropMessage
+      responses:
+        "200":
+          description: A page of conversations.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  conversations: { type: array, items: { $ref: "#/components/schemas/Conversation" } }
+                  _metadata:
+                    type: object
+                    properties:
+                      backwardLink: { type: string }
+                      syncState: { type: string }
+
+  /v1/users/ME/conversations/{conversation}/properties:
+    parameters: [{ $ref: "#/components/parameters/conversation" }]
+    put:
+      tags: [Reading, Conversations]
+      summary: Set one of your properties of a chat
+      description: |
+        `name` says which; the body carries it under the same key.
+
+        | name | body | what it does |
+        |---|---|---|
+        | `consumptionhorizon` | `"{id};{now ms};{clientmessageid}"` | read up to message `id` (others see a read receipt) |
+        | `consumptionHorizonBookmark` | `"{id-1};{now};{cmid}"`, or `"0;{now};0"` to clear | Teams' "Mark as unread" from `id` on |
+        | `alerts` | `"false"` muted, `"true"` not | Mute (threads only, not `48:notes`) |
+        | `unpinnedTime` | ms (number), 0 to undo | Hide: out of the list until something new comes |
+        | `historyHiddenTime` | ms (string), `"0"` to undo | Hide: history up to then hidden |
+      x-ttuyrmsh: chatsvc::ChatClient::{mark_read, mark_unread, clear_unread_mark, set_muted, hide_chat, unhide_chat}
+      parameters:
+        - name: name
+          in: query
+          required: true
+          schema: { enum: [consumptionhorizon, consumptionHorizonBookmark, alerts, unpinnedTime, historyHiddenTime] }
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: true }
+            examples:
+              read: { value: { consumptionhorizon: "1765900000000;1765900005000;1234567890" } }
+              mute: { value: { alerts: "false" } }
+      responses:
+        "200": { description: Set. }
+
+  # -------------------------------------------------------------- messages
+
+  /v1/users/ME/conversations/{conversation}/messages:
+    parameters: [{ $ref: "#/components/parameters/conversation" }]
+    get:
+      tags: [Messages]
+      summary: A page of messages, newest first
+      description: |
+        `startTime=1` gives the latest page; `_metadata.backwardLink` the
+        one before. With `startTime={ms}` only messages *changed* since then
+        come back (by `version`): edits, deletions and reactions on old
+        messages included. That is how a sync catches up after a push.
+      x-ttuyrmsh: chatsvc::ChatClient::{latest_page, older_page, messages_since}
+      parameters:
+        - { $ref: "#/components/parameters/view" }
+        - { name: pageSize, in: query, schema: { type: integer, maximum: 200 } }
+        - { name: startTime, in: query, schema: { type: integer } }
+      responses:
+        "200":
+          description: A page.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  messages: { type: array, items: { $ref: "#/components/schemas/Message" } }
+                  _metadata:
+                    type: object
+                    properties:
+                      backwardLink: { type: string, description: absolute URL of the page before }
+    post:
+      tags: [Messages]
+      summary: Send a message, or a typing signal
+      description: |
+        A message is HTML (`RichText/Html`). Emoji go as Teams' own
+        `<img itemtype="http://schema.skype.com/Emoji">`; mentions as
+        `<span itemtype="http://schema.skype.com/Mention" itemid="{n}">`
+        with `properties.mentions` (a JSON *string*) listing who each `n` is.
+        Pasted images are AMS objects referenced in `amsreferences`.
+
+        `messagetype: Control/Typing` (or `Control/ClearTyping`) with an
+        empty content is the "typing…" signal.
+      x-ttuyrmsh: chatsvc::ChatClient::{send_html, send_with_properties, typing}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NewMessage" }
+            examples:
+              text:
+                value:
+                  content: "<p>Oi, Ana!</p>"
+                  messagetype: RichText/Html
+                  contenttype: text
+                  amsreferences: []
+                  clientmessageid: "7314159265358979323"
+                  imdisplayname: Bia
+                  properties: { importance: "", subject: "" }
+              typing:
+                value: { content: "", messagetype: Control/Typing, contenttype: Application/Message, imdisplayname: Bia }
+      responses:
+        "201":
+          description: Taken. The new message's id is its arrival time.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  OriginalArrivalTime: { type: integer }
+
+  /v1/users/ME/conversations/{conversation}/messages/{message}:
+    parameters:
+      - { $ref: "#/components/parameters/conversation" }
+      - { $ref: "#/components/parameters/message" }
+    get:
+      tags: [Messages]
+      summary: One message
+      x-ttuyrmsh: chatsvc::ChatClient::message
+      parameters:
+        - { name: view, in: query, schema: { const: supportsMessageProperties } }
+      responses:
+        "200":
+          description: The message.
+          content: { application/json: { schema: { $ref: "#/components/schemas/Message" } } }
+    put:
+      tags: [Messages]
+      summary: Edit one of your messages
+      description: The same body as a send, without `clientmessageid`. Teams shows "Edited".
+      x-ttuyrmsh: chatsvc::ChatClient::edit
+      requestBody:
+        content: { application/json: { schema: { $ref: "#/components/schemas/NewMessage" } } }
+      responses:
+        "200": { description: Edited. }
+    delete:
+      tags: [Messages]
+      summary: Delete one of your messages
+      description: '"This message has been deleted"; the message keeps its id, with `deletetime` set.'
+      x-ttuyrmsh: chatsvc::ChatClient::delete
+      parameters:
+        - { name: behavior, in: query, schema: { const: softDelete } }
+      responses:
+        "200": { description: Deleted. }
+
+  /v1/users/ME/conversations/{conversation}/messages/{message}/properties:
+    parameters:
+      - { $ref: "#/components/parameters/conversation" }
+      - { $ref: "#/components/parameters/message" }
+      - { name: name, in: query, required: true, schema: { enum: [emotions, isReminderDeleted] } }
+    put:
+      tags: [Messages]
+      summary: React to a message
+      description: |
+        `key` is Teams' reaction key: `like`, `heart`, `laugh`,
+        `surprised`, `sad`, `angry`, or any of its ~1800 emoji keys
+        (e.g. `1f44d_thumbsup`). `value` is now, in ms.
+
+        On the `48:reminders` stream, `name=isReminderDeleted` with
+        `{"isReminderDeleted": "true"}` takes away a reminder that was done.
+      x-ttuyrmsh: chatsvc::ChatClient::{react, remove_reminder}
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                emotions:
+                  type: object
+                  properties:
+                    key: { type: string, examples: [heart] }
+                    value: { type: integer }
+      responses:
+        "200": { description: Reacted. }
+    delete:
+      tags: [Messages]
+      summary: Take your reaction back
+      x-ttuyrmsh: chatsvc::ChatClient::react
+      requestBody:
+        content:
+          application/json:
+            example: { emotions: { key: heart } }
+      responses:
+        "200": { description: Taken back. }
+
+  /v1/users/ME/conversations/{conversation}/messages/forward:
+    parameters: [{ $ref: "#/components/parameters/conversation" }]
+    post:
+      tags: [Messages]
+      summary: Forward messages to other chats
+      description: |
+        One new message per target, each forwarded message a quote in it,
+        with author and date. At most 5 messages a call (6 with a comment;
+        the server fails with 500 on a 6th without one).
+      x-ttuyrmsh: chatsvc::ChatClient::forward_many
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [targetThreadIds, messageIds, templateId]
+              properties:
+                targetThreadIds: { type: array, items: { type: string } }
+                messageIds: { type: array, items: { type: string }, maxItems: 5, description: oldest first }
+                templateId: { const: basic_forward_message_template }
+                additionalMessage: { $ref: "#/components/schemas/NewMessage" }
+      responses:
+        "200":
+          description: One result per target.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    statusCode: { type: integer }
+                    messageId: { type: string }
+
+  # ------------------------------------------------------ saved, reminders
+
+  /v1/users/ME/conversations/{conversation}/rcmetadata/{message}:
+    parameters:
+      - { $ref: "#/components/parameters/conversation" }
+      - { $ref: "#/components/parameters/message" }
+    put:
+      tags: [Saved and reminders]
+      summary: Save a message, or set, complete or remove its reminder
+      description: |
+        "rcm": your own metadata on someone's message. One endpoint, the body says what:
+
+        | body | Teams' button |
+        |---|---|
+        | `{"s": 1, "mid": id}` / `{"s": 0, …}` | Save / Unsave (404 when already unsaved) |
+        | `{"r": ms, "mid": id}` | Remind me at `ms` (again: moves it) |
+        | `{"r": 0, "mid": id}` | Mark as completed |
+        | `{"dr": true, "mid": id}` | Remove reminder (404 `RcmNotFound` once done: see `isReminderDeleted`) |
+
+        Saved messages then show in `48:saved`, reminders in `48:reminders`
+        (one record per change: the newest per message decides; a removed
+        one has `activity.activitySubtype: deleteReminder`).
+      x-ttuyrmsh: chatsvc::ChatClient::{set_saved, remind, complete_reminder, remove_reminder}
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mid]
+              properties:
+                mid: { type: integer }
+                s: { enum: [0, 1] }
+                r: { type: integer }
+                dr: { type: boolean }
+      responses:
+        "200": { description: Done. }
+        "404": { description: Nothing to take away. }
+
+  # ----------------------------------------------------------- group chats
+
+  /v1/threads:
+    post:
+      tags: [Group chats]
+      summary: Make a group chat
+      description: Everyone an admin, as Teams does. Nobody sees it before its first message. The new id is in `Location`.
+      x-ttuyrmsh: chatsvc::ChatClient::create_group
+      requestBody:
+        content:
+          application/json:
+            example:
+              members: [{ id: "8:orgid:00000000-0000-0000-0000-00000000000a", role: Admin }]
+              properties: { threadType: chat, fixedRoster: "false", chatFilesIndexId: "2", topic: Lunch }
+      responses:
+        "201":
+          description: Made.
+          headers:
+            Location: { schema: { type: string }, description: ".../v1/threads/19:…@thread.v2" }
+
+  /v1/threads/{conversation}:
+    parameters: [{ $ref: "#/components/parameters/conversation" }]
+    get:
+      tags: [Group chats]
+      summary: Members, roles, topic, meeting and pins of a chat
+      x-ttuyrmsh: chatsvc::ChatClient::thread_info
+      parameters: [{ $ref: "#/components/parameters/view" }]
+      responses:
+        "200":
+          description: |
+            `properties.meeting` and `properties.pinnedItems` are JSON *strings*.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  members:
+                    type: array
+                    items: { type: object, properties: { id: { type: string }, role: { type: string } } }
+                  properties:
+                    type: object
+                    properties:
+                      topic: { type: string }
+                      meeting: { type: string, description: "JSON: subject, startTime, endTime, meetingJoinUrl, organizerId, isCancelled" }
+                      pinnedItems: { type: string, description: 'JSON: [{"itemId": "<message id>", "itemType": "Message"}]' }
+
+  /v1/threads/{conversation}/properties:
+    parameters:
+      - { $ref: "#/components/parameters/conversation" }
+      - { name: name, in: query, required: true, schema: { enum: [topic, pinnedItems] } }
+    put:
+      tags: [Group chats]
+      summary: Rename a chat, or set its pinned messages (for everyone)
+      description: "Pins are the whole list, newest first: read, change, write back."
+      x-ttuyrmsh: chatsvc::ChatClient::{rename, set_pinned}
+      requestBody:
+        content:
+          application/json:
+            examples:
+              topic: { value: { topic: Lunch } }
+              pins: { value: { pinnedItems: '[{"itemId":"1765900000000","itemType":"Message"}]' } }
+      responses:
+        "200": { description: Set. }
+
+  /v1/threads/{conversation}/members/{member}:
+    parameters:
+      - { $ref: "#/components/parameters/conversation" }
+      - { name: member, in: path, required: true, schema: { type: string }, example: "8:orgid:00000000-0000-0000-0000-00000000000a" }
+    put:
+      tags: [Group chats]
+      summary: Add someone
+      x-ttuyrmsh: chatsvc::ChatClient::add_member
+      requestBody:
+        content: { application/json: { example: { role: Admin } } }
+      responses:
+        "200": { description: Added. }
+    delete:
+      tags: [Group chats]
+      summary: "Take someone out (yourself: leave)"
+      x-ttuyrmsh: chatsvc::ChatClient::remove_member
+      responses:
+        "200": { description: Out. }
+
+  /v1/threads/{conversation}/consumptionhorizons:
+    parameters: [{ $ref: "#/components/parameters/conversation" }]
+    get:
+      tags: [Reading]
+      summary: How far each member has read (read receipts)
+      description: Members who turned read receipts off are not listed.
+      x-ttuyrmsh: chatsvc::ChatClient::read_horizons
+      responses:
+        "200":
+          description: One horizon per member.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  consumptionhorizons:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string, description: MRI }
+                        consumptionhorizon: { type: string, description: "{message id};{time};{clientmessageid}" }
+
+  # -------------------------------------------------------- scheduled send
+
+  /v1/users/ME/drafts:
+    get:
+      tags: [Scheduled send]
+      summary: Your drafts, scheduled ones included
+      description: |
+        A scheduled message is a draft with `draftType: ScheduledDraft`,
+        `draftDetails.sendAt` (ms, as a string) and `innerThreadId` the
+        chat. The service sends it at that time, computer off. Cancelled or
+        sent ones stay a while with a `deletetime`. Notes' drafts name its
+        real thread (`threadProperties.originalThreadId` of `48:notes`).
+      x-ttuyrmsh: scheduled::ChatClient::scheduled
+      responses:
+        "200": { description: "{ drafts: [...] }" }
+    post:
+      tags: [Scheduled send]
+      summary: Schedule a message
+      x-ttuyrmsh: scheduled::ChatClient::schedule
+      requestBody:
+        content:
+          application/json:
+            example:
+              innerThreadId: "19:00000000000000000000000000000000@thread.v2"
+              draftDetails: { sendAt: "1797303600000" }
+              draftType: ScheduledDraft
+              message:
+                content: "<p>Bom dia!</p>"
+                messagetype: RichText/Html
+                contenttype: Text
+                threadtype: streamofdrafts
+                draftDetails: { sendAt: "2026-12-15T03:00:00.000Z" }
+                properties: { draftId: "7314159265358979323" }
+      responses:
+        "201": { description: "Scheduled; the draft's id." }
+
+  /v1/users/ME/drafts/{draft}:
+    parameters: [{ name: draft, in: path, required: true, schema: { type: string } }]
+    put:
+      tags: [Scheduled send]
+      summary: Change a scheduled message (text or time)
+      x-ttuyrmsh: scheduled::ChatClient::update_scheduled
+      responses:
+        "200": { description: Changed. }
+    delete:
+      tags: [Scheduled send]
+      summary: Cancel a scheduled message
+      x-ttuyrmsh: scheduled::ChatClient::cancel_scheduled
+      responses:
+        "200": { description: Cancelled. }
+
+  # -------------------------------------------------------------- sections
+
+  /api/csa/{region}/api/v1/teams/users/me/conversationFolders:
+    servers: [{ url: https://teams.microsoft.com }]
+    parameters:
+      - { name: region, in: path, required: true, schema: { type: string }, example: amer }
+      - { name: supportsAdditionalSystemGeneratedFolders, in: query, schema: { const: true } }
+      - { name: supportsSliceItems, in: query, schema: { const: true } }
+    get:
+      tags: [Sections]
+      summary: Your chat list sections (Favorites, your own, Chats…)
+      x-ttuyrmsh: teams::folders
+      security: [{ aad: [] }]
+      responses:
+        "200":
+          description: The folders and their version.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  folderHierarchyVersion: { type: integer }
+                  conversationFolders:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        name: { type: string }
+                        folderType: { enum: [Favorites, UserCreated, RecentChats, MeetingChats, MutedChats, QuickViews, TeamsAndChannels] }
+                        sortType: { type: string }
+                        conversationFolderItems: { type: array, items: { type: object, properties: { conversationId: { type: string } } } }
+                        isExpanded: { type: boolean }
+                        isDeleted: { type: boolean }
+    post:
+      tags: [Sections]
+      summary: Change sections (move chats, reorder, make one)
+      description: |
+        Every change carries the current `folderHierarchyVersion` (read it
+        first). Moving a chat is `RemoveItem` from one and `AddItem` to the
+        other in one call. A new section: `folderName` at the top level and
+        one `{"action": "AddFolder"}`; the answer is the whole new list.
+
+        Errors: `InvalidFolderName`, `DuplicateFolderNamesNotAllowed`,
+        `MaxFolderThreshold`.
+      x-ttuyrmsh: teams::{change_folders, add_folder}
+      security: [{ aad: [] }]
+      requestBody:
+        content:
+          application/json:
+            examples:
+              move:
+                value:
+                  folderHierarchyVersion: 42
+                  supportsAdditionalSystemGeneratedFolders: true
+                  supportsSliceItems: true
+                  actions:
+                    - { action: RemoveItem, folderId: "a", itemId: "19:x@thread.v2" }
+                    - { action: AddItem, folderId: "b", itemId: "19:x@thread.v2" }
+              new:
+                value:
+                  folderHierarchyVersion: 42
+                  supportsAdditionalSystemGeneratedFolders: true
+                  supportsSliceItems: true
+                  folderName: Projects
+                  actions: [{ action: AddFolder }]
+      responses:
+        "200": { description: Changed. }
+
+  /api/csa/{region}/api/v1/teams/users/me/conversationFolders/{folder}:
+    servers: [{ url: https://teams.microsoft.com }]
+    parameters:
+      - { name: region, in: path, required: true, schema: { type: string } }
+      - { name: folder, in: path, required: true, schema: { type: string } }
+    delete:
+      tags: [Sections]
+      summary: Delete a section of yours (its chats go back to Chats)
+      description: Needs a JSON body (415 without one).
+      x-ttuyrmsh: teams::delete_folder
+      security: [{ aad: [] }]
+      requestBody:
+        content:
+          application/json:
+            example: { folderHierarchyVersion: 42, supportsAdditionalSystemGeneratedFolders: true, supportsSliceItems: true }
+      responses:
+        "200": { description: Gone. }
+
+  # ---------------------------------------------------- people and presence
+
+  /api/mt/{region}/beta/users/fetchShortProfile:
+    servers: [{ url: https://teams.microsoft.com }]
+    parameters: [{ name: region, in: path, required: true, schema: { type: string } }]
+    post:
+      tags: [People and presence]
+      summary: Names, e-mails and titles of people, by MRI
+      x-ttuyrmsh: profiles::fetch_short_profiles
+      security: [{ aad: [], skypetoken: [] }]
+      requestBody:
+        content: { application/json: { example: ["8:orgid:00000000-0000-0000-0000-00000000000a"] } }
+      responses:
+        "200":
+          description: "{ value: [ShortProfile] }"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { value: { type: array, items: { $ref: "#/components/schemas/ShortProfile" } } }
+
+  /api/mt/{region}/beta/users/searchV2:
+    servers: [{ url: https://teams.microsoft.com }]
+    parameters: [{ name: region, in: path, required: true, schema: { type: string } }]
+    post:
+      tags: [People and presence]
+      summary: People search (the "To:" box of a new chat)
+      x-ttuyrmsh: profiles::search
+      security: [{ aad: [], skypetoken: [] }]
+      parameters:
+        - { name: source, in: query, schema: { const: newChat } }
+      requestBody:
+        content: { application/json: { schema: { type: string }, example: "ana" } }
+      responses:
+        "200": { description: "{ value: [ShortProfile] }, best first" }
+
+  /v1/presence/getpresence/:
+    servers: [{ url: https://presence.teams.microsoft.com }]
+    post:
+      tags: [People and presence]
+      summary: Presence of people
+      x-ttuyrmsh: teams::presence
+      security: [{ aad: [] }]
+      requestBody:
+        content: { application/json: { example: [{ mri: "8:orgid:00000000-0000-0000-0000-00000000000a", source: ups }] } }
+      responses:
+        "200":
+          description: One per person.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    mri: { type: string }
+                    presence:
+                      type: object
+                      properties:
+                        availability: { enum: [Available, Busy, DoNotDisturb, BeRightBack, Away, Offline, PresenceUnknown] }
+                        activity: { type: string }
+                        note: { type: object, properties: { message: { type: string } } }
+                        calendarData: { type: object, properties: { isOutOfOffice: { type: boolean } } }
+
+  /v1/me/forceavailability/:
+    servers: [{ url: "{presenceUPS}", variables: { presenceUPS: { default: "https://teams.microsoft.com/ups/noam" } } }]
+    put:
+      tags: [People and presence]
+      summary: Set your status (no body resets it)
+      x-ttuyrmsh: teams::set_status
+      security: [{ aad: [] }]
+      requestBody:
+        content:
+          application/json:
+            example: { availability: Busy, desiredExpirationTime: "2026-12-16T18:00:00Z" }
+      responses:
+        "200": { description: Set. }
+
+  /v1/me/publishnote:
+    servers: [{ url: "{presenceUPS}", variables: { presenceUPS: { default: "https://teams.microsoft.com/ups/noam" } } }]
+    put:
+      tags: [People and presence]
+      summary: Set your status message ("" clears it)
+      x-ttuyrmsh: teams::set_status_message
+      security: [{ aad: [] }]
+      requestBody:
+        content: { application/json: { example: { message: "Focus time", expiry: "2026-12-16T18:00:00Z" } } }
+      responses:
+        "200": { description: Set. }
+
+  # ----------------------------------------------------------------- media
+
+  /v1/objects:
+    servers: [{ url: "https://{region}-prod.asyncgw.teams.microsoft.com", variables: { region: { default: amer } } }]
+    post:
+      tags: [Media]
+      summary: Make an image object (step 1 of pasting an image)
+      x-ttuyrmsh: upload::image
+      security: [{ amsToken: [] }]
+      requestBody:
+        content:
+          application/json:
+            example: { type: pish/image, permissions: { "19:x@thread.v2": [read] }, filename: shot.png, sharingMode: Inline }
+      responses:
+        "201": { description: "{ id }" }
+
+  /v1/objects/{object}/content/imgpsh:
+    servers: [{ url: "https://{region}-prod.asyncgw.teams.microsoft.com", variables: { region: { default: amer } } }]
+    parameters: [{ name: object, in: path, required: true, schema: { type: string } }]
+    put:
+      tags: [Media]
+      summary: Upload the image's bytes (step 2)
+      description: Then the message carries `<img src="{base}/v1/objects/{id}/views/imgo">` and the id in `amsreferences`.
+      x-ttuyrmsh: upload::image
+      security: [{ amsToken: [] }]
+      requestBody:
+        content: { image/png: {}, image/jpeg: {}, image/gif: {} }
+      responses:
+        "201": { description: Uploaded. }
+
+  /v1/objects/{object}/views/{view}:
+    servers: [{ url: "https://{region}-prod.asyncgw.teams.microsoft.com", variables: { region: { default: amer } } }]
+    parameters:
+      - { name: object, in: path, required: true, schema: { type: string } }
+      - { name: view, in: path, required: true, schema: { enum: [imgo, imgpsh_fullsize_anim, imgpsh_thumbnail_sx] } }
+    get:
+      tags: [Media]
+      summary: An image in a message
+      x-ttuyrmsh: media::fetch_image
+      security: [{ amsToken: [] }]
+      responses:
+        "200": { description: The picture. }
+
+  # ------------------------------------------------------------------ push
+
+  /v4/a:
+    servers: [{ url: https://go.trouter.teams.microsoft.com }]
+    get:
+      tags: [Push]
+      summary: Allocate a push endpoint (Trouter)
+      description: |
+        Then: `GET {socketio}socket.io/1/?{connectparams}&v=v4&epid=…&auth=true`
+        (the session id before the first `:`), open
+        `wss://…/socket.io/1/websocket/{sid}?…`, answer `1::` with a
+        `user.authenticate` event (`Authorization: Bearer {ic3 token}`),
+        wait for `trouter.connected`, then register the endpoint with
+        `POST https://teams.microsoft.com/registrar/prod/V2/registrations`
+        (`transports.TROUTER[0].path` = `surl`). Pushes then come as
+        socket.io `3:::` frames with an HTTP-like request inside; each must
+        be acknowledged. Ping every 30 s.
+      x-ttuyrmsh: trouter::Connection::open
+      parameters: [{ name: epid, in: query, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        "200":
+          description: Where to connect.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  socketio: { type: string }
+                  surl: { type: string }
+                  registrarUrl: { type: string }
+                  connectparams: { type: object }
+
+  # ---------------------------------------------------------------- search
+
+  /searchservice/api/v2/query:
+    servers: [{ url: https://substrate.office.com }]
+    post:
+      tags: [Search]
+      summary: Message search, as Teams' search box (Microsoft Search on Substrate)
+      x-ttuyrmsh: search::messages
+      security: [{ aad: [] }]
+      requestBody:
+        content:
+          application/json:
+            example:
+              EntityRequests:
+                - entityType: Message
+                  contentSources: [Teams]
+                  propertySet: Optimized
+                  query: { queryString: "NOT (isClientSoftDeleted:TRUE) AND deploy", displayQueryString: deploy }
+                  from: 0
+                  size: 25
+              cvid: "00000000-0000-4000-a000-000000000000"
+              logicalId: "00000000-0000-4000-a000-000000000001"
+              scenario: { Name: powerbar }
+      responses:
+        "200": { description: "EntitySets[0].ResultSets[0].Results[].Source: ClientThreadId, InternetMessageId, Preview, From, DateTimeSent" }
+
+  # ----------------------------------------------------------------- graph
+
+  /v1.0/me/calendarView:
+    servers: [{ url: https://graph.microsoft.com }]
+    get:
+      tags: [Graph (documented)]
+      summary: The agenda
+      x-ttuyrmsh: calendar::events
+      security: [{ aad: [] }]
+      externalDocs: { url: https://learn.microsoft.com/graph/api/user-list-calendarview }
+      responses: { "200": { description: Events. } }
+
+  /v1.0/me/events:
+    servers: [{ url: https://graph.microsoft.com }]
+    post:
+      tags: [Graph (documented)]
+      summary: New Teams meeting (isOnlineMeeting, teamsForBusiness)
+      x-ttuyrmsh: calendar::create_meeting
+      security: [{ aad: [] }]
+      externalDocs: { url: https://learn.microsoft.com/graph/api/user-post-events }
+      responses: { "201": { description: The event, with its join link. } }
+
+  /v1.0/me/drive/items/{folder}:/{filename}:/content:
+    servers: [{ url: https://graph.microsoft.com }]
+    parameters:
+      - { name: folder, in: path, required: true, schema: { type: string } }
+      - { name: filename, in: path, required: true, schema: { type: string } }
+    put:
+      tags: [Graph (documented)]
+      summary: 'Send a file: into "Microsoft Teams Chat Files", then createLink (edit, organization), then properties.files on the message'
+      x-ttuyrmsh: share::file
+      security: [{ aad: [] }]
+      externalDocs: { url: https://learn.microsoft.com/graph/api/driveitem-put-content }
+      responses: { "201": { description: The drive item. } }
+
+components:
+  securitySchemes:
+    skypetoken:
+      type: apiKey
+      in: header
+      name: Authentication
+      description: '`skypetoken={token}` (Teams also sends it as `X-Skypetoken`). From `/api/authsvc/v1.0/authz`.'
+    aad:
+      type: http
+      scheme: bearer
+      description: An Azure AD access token for the service's resource, from the same refresh token.
+    amsToken:
+      type: apiKey
+      in: header
+      name: Authorization
+      description: '`skype_token {skypetoken}`'
+
+  parameters:
+    conversation:
+      name: conversation
+      in: path
+      required: true
+      description: URL-encoded chat id
+      schema: { type: string }
+      examples:
+        group: { value: "19:00000000000000000000000000000000@thread.v2" }
+        notes: { value: "48:notes" }
+    message:
+      name: message
+      in: path
+      required: true
+      description: The message id (its arrival time in ms)
+      schema: { type: string, pattern: "^[0-9]+$" }
+    view:
+      name: view
+      in: query
+      schema: { type: string }
+      example: msnp24Equivalent|supportsMessageProperties
+
+  schemas:
+    Conversation:
+      type: object
+      properties:
+        id: { type: string }
+        threadProperties:
+          type: object
+          properties:
+            topic: { type: string }
+            threadType: { enum: [chat, meeting, space, topic, streamofnotes] }
+            lastjoinat: { type: string }
+        properties:
+          type: object
+          properties:
+            consumptionhorizon: { type: string }
+            alerts: { type: string }
+            isemptyconversation: { type: string }
+        lastMessage: { $ref: "#/components/schemas/Message" }
+        version: { type: integer }
+    Message:
+      type: object
+      properties:
+        id: { type: string }
+        clientmessageid: { type: string }
+        version: { type: string, description: time of the last change, ms }
+        conversationid: { type: string }
+        from: { type: string, description: ".../contacts/8:orgid:{id}" }
+        imdisplayname: { type: string }
+        messagetype:
+          type: string
+          examples: [RichText/Html, Text, RichText/Media_Card, ThreadActivity/AddMember, ThreadActivity/TopicUpdate, Event/Call]
+        content: { type: string, description: HTML for RichText/Html; XML for events }
+        originalarrivaltime: { type: string, format: date-time }
+        composetime: { type: string, format: date-time }
+        properties:
+          type: object
+          description: Many values are JSON strings.
+          properties:
+            edittime: { type: string }
+            deletetime: { type: string }
+            emotions: { type: array, description: "[{ key, users: [{ mri, time }] }]" }
+            mentions: { type: string }
+            files: { type: string }
+            cards: { type: string }
+            importance: { type: string }
+            subject: { type: string }
+    NewMessage:
+      type: object
+      required: [content, messagetype, contenttype]
+      properties:
+        content: { type: string }
+        messagetype: { enum: [RichText/Html, Control/Typing, Control/ClearTyping] }
+        contenttype: { type: string, examples: [text] }
+        amsreferences: { type: array, items: { type: string } }
+        clientmessageid: { type: string, description: your id for it; comes back on the server copy }
+        imdisplayname: { type: string }
+        properties:
+          type: object
+          properties:
+            importance: { enum: ["", high, urgent] }
+            subject: { type: string }
+            mentions: { type: string, description: 'JSON: [{"@type":"http://schema.skype.com/Mention","itemid":0,"mri":"8:orgid:…","mentionType":"person","displayName":"Ana"}]' }
+            files: { type: string, description: JSON, OneDrive files }
+    ShortProfile:
+      type: object
+      properties:
+        mri: { type: string }
+        displayName: { type: string }
+        email: { type: string }
+        userPrincipalName: { type: string }
+        jobTitle: { type: string }
+        department: { type: string }
+        companyName: { type: string }
+        userType: { enum: [Member, Guest] }

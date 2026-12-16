@@ -954,8 +954,12 @@ Left as they are, and why:
   `strip` (8.9 → 5.2 MB). `panic = "abort"` left out: a panic in a
   spawned task would take the whole TUI down.
 - ~~README "Scope" still lists reactions as out~~ done.
-- ~~`Cargo.toml` `repository` placeholder~~: removed, `authors` set; add
-  `repository` once the project has a public URL.
+- ~~`Cargo.toml` `repository` placeholder~~ done: `authors` and
+  `repository` set in the workspace.
+- ~~One core crate for everything~~ done (2026-12-16): the Teams client
+  is its own crate, `ttuyrmsh-teams`, writing through a `Store` trait;
+  `ttuyrmsh-core` keeps the cache, drafts and the rest, and re-exports it.
+  The API it speaks is in `docs/api/openapi.yaml`.
 
 ## Out for now
 
