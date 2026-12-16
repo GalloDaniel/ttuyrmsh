@@ -920,6 +920,117 @@ pub fn reply_with(
     )
 }
 
+/// The emoji Teams has pictures of, by their text: (emoji without U+FE0F,
+/// the Teams id, the emoji as Teams writes it), by first character,
+/// longest first.
+fn emoji_table() -> &'static std::collections::HashMap<char, Vec<(String, &'static str, String)>> {
+    static T: std::sync::OnceLock<std::collections::HashMap<char, Vec<(String, &'static str, String)>>> = std::sync::OnceLock::new();
+    T.get_or_init(|| {
+        let mut m: std::collections::HashMap<char, Vec<(String, &'static str, String)>> = std::collections::HashMap::new();
+        let mut add = |id: &'static str, alt: String| {
+            let key: String = alt.chars().filter(|c| *c != '\u{fe0f}').collect();
+            let Some(first) = key.chars().next() else { return };
+            let list = m.entry(first).or_default();
+            if !list.iter().any(|(k, _, _)| *k == key) {
+                list.push((key, id, alt));
+            }
+        };
+        // seen in messages: Teams' classic names first (animated), then code
+        // point ones; not its seasonal and themed ones ("50th_smile",
+        // "cactuslove"), which stand for a plain emoji too
+        let classic = |id: &str| crate::reactions::NAMED.iter().any(|(n, _)| *n == id);
+        let codes = |id: &str| crate::reactions::code_points(id).is_some();
+        for (id, alt) in crate::emoji_ids::SEEN.iter().filter(|(id, _)| classic(id)) {
+            add(id, alt.to_string());
+        }
+        for (id, alt) in crate::emoji_ids::SEEN.iter().filter(|(id, _)| !classic(id) && codes(id)) {
+            add(id, alt.to_string());
+        }
+        for id in crate::reactions::KNOWN_KEYS.iter().filter(|k| !k.contains("-tone")) {
+            if let Some(e) = crate::reactions::code_points(id) {
+                add(id, e);
+            }
+        }
+        for list in m.values_mut() {
+            list.sort_by_key(|(k, _, _)| std::cmp::Reverse(k.chars().count()));
+        }
+        m
+    })
+}
+
+/// Emoji in a message's text as Teams writes them: its own pictures
+/// (`<img itemtype=".../Emoji" itemid=…>` in an animated span), so the
+/// others see them as Teams' own and not the system's glyphs. Only those
+/// whose Teams id is known; never inside code; an emoji followed by a
+/// skin tone or joined to another (ZWJ) stays text.
+pub fn teams_emoji(html: &str) -> String {
+    let table = emoji_table();
+    let mut out = String::with_capacity(html.len());
+    let mut code = 0usize; // inside <code>/<pre>
+    let mut rest = html;
+    while !rest.is_empty() {
+        if rest.starts_with('<') {
+            let end = rest.find('>').map_or(rest.len(), |e| e + 1);
+            let tag = &rest[..end];
+            let name: String = tag.trim_start_matches(['<', '/']).chars().take_while(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase();
+            if name == "code" || name == "pre" {
+                if tag.starts_with("</") { code = code.saturating_sub(1) } else { code += 1 }
+            }
+            out.push_str(tag);
+            rest = &rest[end..];
+            continue;
+        }
+        let end = rest.find('<').unwrap_or(rest.len());
+        let text = &rest[..end];
+        rest = &rest[end..];
+        if code > 0 {
+            out.push_str(text);
+            continue;
+        }
+        let chars: Vec<(usize, char)> = text.char_indices().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            let (at, c) = chars[i];
+            let hit = table.get(&c).and_then(|list| {
+                list.iter().find_map(|(key, id, alt)| {
+                    // the key's characters, U+FE0F in the text skipped
+                    let mut j = i;
+                    for k in key.chars() {
+                        while j < chars.len() && chars[j].1 == '\u{fe0f}' && k != '\u{fe0f}' {
+                            j += 1;
+                        }
+                        if j >= chars.len() || chars[j].1 != k {
+                            return None;
+                        }
+                        j += 1;
+                    }
+                    while j < chars.len() && chars[j].1 == '\u{fe0f}' {
+                        j += 1;
+                    }
+                    let next = chars.get(j).map(|x| x.1);
+                    let joined = next.is_some_and(|n| n == '\u{200d}' || ('\u{1f3fb}'..='\u{1f3ff}').contains(&n));
+                    (!joined).then_some((j, *id, alt))
+                })
+            });
+            match hit {
+                Some((j, id, alt)) => {
+                    let title = id.split_once('_').map_or(id, |(_, n)| n);
+                    out.push_str(&format!(
+                        r#"<span title="{title}" type="({id})" class="animated-emoticon-20-{id}" itemscope=""><img itemscope="" itemtype="http://schema.skype.com/Emoji" itemid="{id}" src="https://statics.teams.cdn.office.net/evergreen-assets/personal-expressions/v2/assets/emoticons/{id}/default/20_f.png" title="{title}" alt="{alt}" style="width:20px; height:20px"></span>"#
+                    ));
+                    i = j;
+                }
+                None => {
+                    let next = chars.get(i + 1).map_or(text.len(), |x| x.0);
+                    out.push_str(&text[at..next]);
+                    i += 1;
+                }
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -960,6 +1071,18 @@ mod tests {
         let html = r#"<blockquote itemscope="" itemtype="http://schema.skype.com/Reply" itemid="1"><strong itemprop="mri" itemid="8:orgid:x">Bia</strong><span itemprop="time" itemid="1"></span><p itemprop="preview">deploy hoje?</p></blockquote><p>só depois do almoço</p>"#;
         assert_eq!(to_plain(html), "> Bia: deploy hoje?\nsó depois do almoço");
         assert_eq!(preview(html), "só depois do almoço");
+    }
+
+    #[test]
+    fn emoji_go_as_teams() {
+        let h = teams_emoji("<p>oi 🙂 e 👍🏽 e 👨‍💻 &amp; ❤️ <code>🙂</code> 🌊</p>");
+        assert!(h.contains(r#"itemid="smile""#) && h.contains(r#"alt="🙂""#), "{h}");
+        assert!(h.contains(r#"itemid="1f30a_waterwave""#) && h.contains(r#"itemid="heart""#), "{h}");
+        // a skin tone or a ZWJ sequence stays text; code too
+        assert!(h.contains("👍🏽") && h.contains("👨‍💻") && h.contains("<code>🙂</code>") && h.contains("&amp;"), "{h}");
+        // and back, as the readers do
+        assert_eq!(to_plain(&h), "oi 🙂 e 👍🏽 e 👨‍💻 & ❤️ 🙂 🌊");
+        assert_eq!(teams_emoji("<p>só texto</p>"), "<p>só texto</p>");
     }
 
     #[test]

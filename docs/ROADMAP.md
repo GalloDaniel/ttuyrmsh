@@ -314,6 +314,21 @@ to be confirmed with `inventory`):
        Teams': recipients as chips (chats, and people found in the
        directory, their 1:1 made when needed), an optional message, the
        preview.
+     - saved: `48:saved` keeps one record per message, turned from
+       `saved` to `unSaved` a few seconds after it is taken away (the
+       list reread at once still has it; taking it away again is a 404
+       `RcmNotFound`, now taken as done). The GUI keeps it out of its
+       list meanwhile, as the TUI did. The stream pages (backwardLink):
+       up to 4 pages are read.
+     - emoji out as Teams': text emoji become Teams' own pictures
+       (`<span class="animated-emoticon-20-{id}"><img itemtype=".../Emoji"
+       itemid="{id}" src="…/emoticons/{id}/default/20_f.png" alt="🙂">`)
+       on send, edit, scheduled send and a forward's comment, for the
+       ids known: Teams' classic names and code point ids seen in
+       messages (`emoji_ids.rs`, made from what Teams sent; themed ones
+       such as "50th_smile" left out) and the reactions' code point keys.
+       Not in code, nor an emoji with a skin tone or ZWJ after it. Tried
+       in Notes: they come back as 4 Teams emoji.
    - **Rich text message box, as in Teams.** One line until you format;
      the format button (`Alt+X`) opens a toolbar on top (B I U S, lists,
      highlight, font color, quote, link, code block, ⋯ more, 🗑 discard).

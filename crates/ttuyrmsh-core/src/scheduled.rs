@@ -69,7 +69,7 @@ pub fn body(thread: &str, me: &str, display_name: &str, html: &str, mentions: &s
             "conversationLink": format!("{base}/v1/users/ME/conversations/{thread}"),
             "from": me, "fromUserId": me,
             "composetime": iso(now), "originalarrivaltime": iso(now),
-            "content": html, "messagetype": "RichText/Html", "contenttype": "Text",
+            "content": crate::html::teams_emoji(html), "messagetype": "RichText/Html", "contenttype": "Text",
             "imdisplayname": display_name, "clientmessageid": client_message_id,
             "callId": "", "state": 0, "version": "0",
             "amsreferences": crate::upload::references(html),

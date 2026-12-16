@@ -10,6 +10,7 @@ pub mod calendar;
 pub mod calls;
 pub mod chatsvc;
 pub mod draft;
+mod emoji_ids;
 pub mod due;
 pub mod html;
 pub mod media;

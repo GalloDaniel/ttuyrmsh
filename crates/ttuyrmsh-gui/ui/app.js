@@ -738,6 +738,9 @@ function itemButton(label, title, run) {
 const dateLabel = (ms) => new Date(ms).toLocaleString(LOCALE, { weekday: "short", day: "numeric", month: "short", hour: HOUR, minute: "2-digit" });
 
 // -- saved
+// taken away here but still in Teams' list for a few seconds: kept out of it
+const unsaving = new Map(); // message id -> when
+
 async function loadSaved() {
   let list;
   try {
@@ -745,6 +748,8 @@ async function loadSaved() {
   } catch (e) {
     return panelBody("saved", null, [], t("Couldn't read them: {0}", { 0: e }));
   }
+  for (const [id, at] of unsaving) if (Date.now() - at > 60e3 || !list.some((s) => s.id === id)) unsaving.delete(id);
+  list = list.filter((s) => !unsaving.has(s.id));
   $("n-saved").textContent = list.length || "";
   savedIds = new Set(list.map((s) => s.id));
   const today = new Date().toISOString().slice(0, 10);
@@ -761,11 +766,18 @@ async function loadSaved() {
     tools.append(
       itemButton(s.due ? t("Change due") : t("Due date…"), t("Only here: tomorrow, +3, fri, 20/12"), () => dueDialog(s)),
       itemButton(t("Unsave"), t("Remove from Saved"), async () => {
+        // out of the list at once (Teams' own takes a few seconds)
+        unsaving.set(s.id, Date.now());
+        li.remove();
+        savedIds.delete(s.id);
+        $("n-saved").textContent = savedIds.size || "";
         try {
           await invoke("save", { conv: s.conv, id: s.id, save: false });
-          loadSaved();
+          toast(t("Removed from saved"));
         } catch (e) {
+          unsaving.delete(s.id);
           toast(t("Couldn't: {0}", { 0: e }));
+          loadSaved();
         }
       }),
     );
@@ -2359,6 +2371,7 @@ function messageMenu(m, anchor) {
     { icon: "link-simple", label: t("Copy link"), act: () => copy(msgLink(conv, id)) },
     { icon: saved ? "bookmark-simple-fill" : "bookmark-simple", label: saved ? t("Remove from saved") : t("Save this message"), hint: "S", act: () => act(saved ? t("Removed from saved") : t("Saved 🔖"), "save", { conv, id, save: !saved }, () => {
       saved ? savedIds.delete(id) : savedIds.add(id);
+      saved ? unsaving.set(id, Date.now()) : unsaving.delete(id);
       redrawMsg(m);
     }) },
     { icon: "alarm", label: t("Remind me"), sub: () => remindItems(m) },

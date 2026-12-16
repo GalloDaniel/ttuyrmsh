@@ -699,6 +699,10 @@ impl ChatClient {
         let body = json!({ "s": if saved { 1 } else { 0 }, "mid": id });
         let resp = self.req(reqwest::Method::PUT, &path).json(&body).send().await?;
         let status = resp.status();
+        // taking away what is no longer saved: done already
+        if !saved && status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(());
+        }
         if !status.is_success() {
             bail!("save: HTTP {status}: {}", resp.text().await.unwrap_or_default());
         }
@@ -706,13 +710,24 @@ impl ChatClient {
     }
 
     /// Saved messages, most recently saved first. The `48:saved` stream has
-    /// one record per message ever saved, `saved` or `unSaved`.
+    /// one record per message ever saved, turned from `saved` to `unSaved`
+    /// a few seconds after it is taken away; past its first 200 records,
+    /// three older pages (800 records in all).
     pub async fn saved(&self) -> Result<Vec<SavedRef>> {
-        let v = self
+        let mut v = self
             .get_json("/v1/users/ME/conversations/48%3Asaved/messages?view=msnp24Equivalent|supportsMessageProperties&pageSize=200&startTime=1")
             .await?;
+        let mut records: Vec<Value> = v["messages"].as_array().cloned().unwrap_or_default();
+        for _ in 0..3 {
+            let Some(path) = v["_metadata"]["backwardLink"].as_str().filter(|l| !l.is_empty()).and_then(|l| l.strip_prefix(&self.base)).filter(|p| p.starts_with("/v1/")).map(str::to_string) else { break };
+            if v["messages"].as_array().is_none_or(|a| a.is_empty()) {
+                break;
+            }
+            v = self.get_json(&path).await?;
+            records.extend(v["messages"].as_array().cloned().unwrap_or_default());
+        }
         let mut out = Vec::new();
-        for m in v["messages"].as_array().into_iter().flatten() {
+        for m in &records {
             let a = &m["properties"]["activity"];
             if a["activityType"] != "savedMessage" || a["activitySubtype"] != "saved" {
                 continue;
@@ -963,6 +978,7 @@ impl ChatClient {
     /// Replaces the text of one of your messages (Teams shows "edited").
     /// `mentions`: the `mentions` property (see `html::with_mentions`).
     pub async fn edit(&self, conv_id: &str, message_id: &str, html: &str, display_name: &str, mentions: &str) -> Result<()> {
+        let html = &crate::html::teams_emoji(html);
         let body = json!({
             "content": html,
             "messagetype": "RichText/Html",
@@ -1076,6 +1092,8 @@ impl ChatClient {
         client_message_id: &str,
         properties: Value,
     ) -> Result<Option<String>> {
+        // emoji as Teams' own pictures, as Teams sends them
+        let html = &crate::html::teams_emoji(html);
         let body = json!({
             "content": html,
             "messagetype": "RichText/Html",
@@ -1133,7 +1151,7 @@ impl ChatClient {
         // a message of its own, as a send's body
         if let Some(c) = comment.filter(|c| !c.trim().is_empty()) {
             body["additionalMessage"] = json!({
-                "content": c,
+                "content": crate::html::teams_emoji(c),
                 "messagetype": "RichText/Html",
                 "contenttype": "text",
                 "clientmessageid": new_client_message_id(),

@@ -17,7 +17,7 @@ pub const QUICK: [(&str, &str); 6] = [
 ];
 
 /// Teams' own reaction names. The first name of an emoji is the one sent.
-const NAMED: &[(&str, &str)] = &[
+pub(crate) const NAMED: &[(&str, &str)] = &[
     ("like", "👍"),
     ("yes", "👍"),
     ("heart", "❤️"),
@@ -215,7 +215,7 @@ const SEND_AS: &[&str] = &[
 ];
 
 /// Code point keys seen in reactions, with Teams' own name part.
-const KNOWN_KEYS: &[&str] = &[
+pub(crate) const KNOWN_KEYS: &[&str] = &[
     "1f0cf_playingcardblackjoker", "1f198_squaredsos", "1f199_buttonup", "1f234_agreement",
     "1f251_circledideographaccept", "1f300_cyclone", "1f301_foggy",
     "1f304_sunriseovermountains", "1f305_sunrise", "1f311_newmoonsymbol", "1f31f_glowingstar",
@@ -310,7 +310,7 @@ pub fn emoji_for(key: &str) -> String {
 
 /// The emoji of a code point key: `1f440_eyes`, `1f415_200d_1f9ba_servicedog`
 /// (groups of 4 to 6 hex digits, then the name).
-fn code_points(key: &str) -> Option<String> {
+pub(crate) fn code_points(key: &str) -> Option<String> {
     let mut out = String::new();
     for part in key.split(['_', '-']) {
         let hex = (4..=6).contains(&part.len()) && part.chars().all(|c| c.is_ascii_hexdigit());
