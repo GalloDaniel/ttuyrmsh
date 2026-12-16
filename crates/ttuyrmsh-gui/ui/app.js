@@ -1,4 +1,4 @@
-// ttuyrmsh-gui spike: the page draws, Rust keeps the data. Messages come in
+// ttuyrmsh-gui: the page draws, Rust keeps the data. Messages come in
 // pages from the disk cache; message HTML arrives already sanitized.
 "use strict";
 
