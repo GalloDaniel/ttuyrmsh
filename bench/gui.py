@@ -6,7 +6,7 @@ cache). `--incoming N` runs it live and sends N messages to your Notes
 with `ttuyrmsh send`, timing each until it shows; they are deleted
 afterwards. Prints numbers only. Run in a desktop session:
 
-    cargo build --release -p ttuyrmsh -p ttuyrmsh-gui
+    cargo build --release -p ttuyrmsh-cli -p ttuyrmsh-gui
     python3 -I bench/gui.py [--runs 3] [--idle 30] [--chat 48:notes] [--scroll 15] [--incoming 5]
 """
 import argparse, json, os, re, statistics, subprocess, sys, threading, time

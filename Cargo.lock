@@ -5460,24 +5460,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 
 [[package]]
-name = "ttuyrmsh"
+name = "ttuyrmsh-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
  "chrono",
  "clap",
- "emojis",
- "futures-util",
- "image",
- "ratatui",
- "ratatui-image",
  "serde",
  "serde_json",
  "tokio",
- "tokio-tungstenite",
  "ttuyrmsh-core",
- "unicode-width",
+ "ttuyrmsh-mcp",
+ "ttuyrmsh-tui",
  "url",
 ]
 
@@ -5514,6 +5508,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ttuyrmsh-mcp"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "serde_json",
+ "tokio",
+ "ttuyrmsh-core",
+ "url",
+]
+
+[[package]]
 name = "ttuyrmsh-teams"
 version = "0.1.0"
 dependencies = [
@@ -5530,6 +5536,24 @@ dependencies = [
  "sha2 0.10.9",
  "tokio",
  "tokio-tungstenite",
+ "url",
+]
+
+[[package]]
+name = "ttuyrmsh-tui"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "chrono",
+ "emojis",
+ "image",
+ "ratatui",
+ "ratatui-image",
+ "serde_json",
+ "tokio",
+ "ttuyrmsh-core",
+ "unicode-width",
  "url",
 ]
 

@@ -1905,7 +1905,7 @@ mod tests {
 
     /// Renders every message in the local cache at several widths: nothing
     /// may panic, and no line may be wider than the pane. Prints nothing.
-    /// `cargo test --release -p ttuyrmsh -- --ignored renders_the_cache`
+    /// `cargo test --release -p ttuyrmsh-tui -- --ignored renders_the_cache`
     #[test]
     fn blocks_spaced_as_teams() {
         let html = "<p>intro</p><p>more</p><ul><li>a<ul><li>b</li></ul></li></ul><ol><li>one</li></ol><blockquote>q</blockquote><p>end</p>";
@@ -2021,7 +2021,7 @@ mod tests {
 
     /// Every cached chat message, HTML -> Markdown -> HTML, reads the
     /// same (whitespace aside). Prints only shapes, letters masked.
-    /// `cargo test --release -p ttuyrmsh -- --ignored markdown_round_trip`
+    /// `cargo test --release -p ttuyrmsh-tui -- --ignored markdown_round_trip`
     #[test]
     #[ignore]
     fn markdown_round_trip() {

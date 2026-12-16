@@ -194,6 +194,18 @@ const DICT: &[u8] = concat!(
 )
 .as_bytes();
 
+/// The default cache, shared, or `None` (with a warning on stderr) when it
+/// cannot be opened: every front-end works without it, only slower.
+pub fn open_or_warn() -> Option<std::sync::Arc<Cache>> {
+    match Cache::open_default() {
+        Ok(c) => Some(std::sync::Arc::new(c)),
+        Err(e) => {
+            eprintln!("warning: no disk cache: {e:#}");
+            None
+        }
+    }
+}
+
 /// Where the cache lives: `$XDG_DATA_HOME/ttuyrmsh/cache.db`.
 pub fn default_path() -> Result<PathBuf> {
     Ok(dirs::data_dir().ok_or_else(|| anyhow!("no data dir"))?.join("ttuyrmsh").join("cache.db"))

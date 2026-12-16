@@ -1,19 +1,19 @@
 # Architecture
 
 ```
-                 ┌──────────────────────── your machine ────────────────────────┐
-                 │                                                               │
-   terminal ───▶ │  ttuyrmsh (TUI · CLI · MCP)          ttuyrmsh-gui (Tauri)     │ ◀─── window
-                 │        │  ratatui                          │  WebKitGTK, HTML   │
-                 │        └──────────────┬────────────────────┘                    │
-                 │                       ▼                                         │
-                 │               ttuyrmsh-core                                     │
-                 │   cache (SQLite, raw JSON) · drafts · backfill · Claude         │
-                 │                       │                                         │
-                 │                       ▼                                         │
-                 │               ttuyrmsh-teams                                    │
-                 │   login · chat service · push · presence · search · Graph      │
-                 └───────────────────────┬─────────────────────────────────────────┘
+              ┌────────────────────────── your machine ───────────────────────────┐
+  terminal ──▶│  ttuyrmsh (ttuyrmsh-cli: commands)               ttuyrmsh-gui     │◀── window
+  agents   ──▶│    ├─ no command ─▶ ttuyrmsh-tui (ratatui)       (Tauri, WebKit)  │
+              │    └─ mcp ────────▶ ttuyrmsh-mcp (stdio)               │          │
+              │                          │                             │          │
+              │                          ▼                             ▼          │
+              │                      ttuyrmsh-core                                │
+              │     cache (SQLite, raw JSON) · drafts · backfill · Claude         │
+              │                          │                                        │
+              │                          ▼                                        │
+              │                      ttuyrmsh-teams                               │
+              │     login · chat service · push · presence · search · Graph       │
+              └──────────────────────────┬────────────────────────────────────────┘
                                          ▼
           teams.microsoft.com · {region}.ng.msg.teams.microsoft.com · trouter
           presence · asyncgw (images) · substrate (search) · graph (calendar, files)
@@ -25,7 +25,9 @@
 |---|---|---|
 | [`ttuyrmsh-teams`](../crates/ttuyrmsh-teams) | The unofficial Teams client: login, the chat service, the push socket, presence, sections, search, images, files, calendar; Teams' HTML both ways. Keeps nothing: what the service sends goes to a `Store`. | reqwest, tokio-tungstenite |
 | [`ttuyrmsh-core`](../crates/ttuyrmsh-core) | What both apps share on top: the SQLite cache (a `Store`), the rich-text draft, history backfill, the Shared tab, due dates, notifications, the Claude helpers (summaries, rewrites, frames). Re-exports `ttuyrmsh-teams`. | rusqlite, flate2 |
-| [`ttuyrmsh`](../crates/ttuyrmsh) | One binary: the terminal UI (default), the CLI (`send`, `read`, `search`, …) and the MCP server (`mcp`). | ratatui |
+| [`ttuyrmsh-tui`](../crates/ttuyrmsh-tui) | The terminal app (a library: `run`). | ratatui |
+| [`ttuyrmsh-mcp`](../crates/ttuyrmsh-mcp) | The MCP server for agents, over stdio (a library: `run`). | – |
+| [`ttuyrmsh-cli`](../crates/ttuyrmsh-cli) | The `ttuyrmsh` binary: login, commands for scripts (`send`, `read`, `search`, …), `mcp` runs the MCP server, no command the terminal app. One binary, so the GUI and agents find one program. | clap |
 | [`ttuyrmsh-gui`](../crates/ttuyrmsh-gui) | The desktop app: a Teams-like window, plain HTML/CSS/JS in `ui/`, Rust commands in `src/`. Built only on request (needs WebKitGTK). | tauri |
 
 A feature lands in the lowest crate that can hold it: the request in

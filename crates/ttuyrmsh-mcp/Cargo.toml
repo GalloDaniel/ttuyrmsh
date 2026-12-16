@@ -1,0 +1,17 @@
+[package]
+name = "ttuyrmsh-mcp"
+description = "Microsoft Teams as MCP tools for Claude Code and other agents (unofficial): `ttuyrmsh mcp`"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+
+[dependencies]
+ttuyrmsh-core = { path = "../ttuyrmsh-core" }
+anyhow.workspace = true
+chrono.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+url.workspace = true

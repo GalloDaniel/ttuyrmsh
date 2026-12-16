@@ -7,7 +7,7 @@ Caio talking about a release), runs the TUI on it in a pty with every
 request sent to a dead proxy, reads the screen through bench/vt.py and
 draws it as HTML in a headless Chrome.
 
-    cargo build --profile fast -p ttuyrmsh && cargo build --profile fast -p ttuyrmsh-core --example demo
+    cargo build --profile fast -p ttuyrmsh-cli && cargo build --profile fast -p ttuyrmsh-core --example demo
     python3 -I bench/tuishot.py --out docs/img/tui.png [--keys "…"] [--cols 150 --rows 42]
 """
 import argparse, base64, html, json, os, re, subprocess, sys, tempfile, time, urllib.request

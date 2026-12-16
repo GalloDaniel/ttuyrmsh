@@ -17,7 +17,7 @@ search_messages, agenda, whoami): nothing is sent, nothing is marked read.
 Prints numbers only. Tokens are estimated as bytes / 4 (no tokenizer
 leaves the machine).
 
-    cargo build --release -p ttuyrmsh
+    cargo build --release -p ttuyrmsh-cli
     python3 -I bench/mcp.py [--runs 5] [--idle 30] [--limit 30] [--json out.json]
 """
 import argparse, json, os, re, sqlite3, statistics, subprocess, sys, time, zlib

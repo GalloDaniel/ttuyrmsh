@@ -28,7 +28,9 @@ Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). In short:
 - a request to Teams → `crates/ttuyrmsh-teams` (and a line in
   [`docs/api/openapi.yaml`](docs/api/openapi.yaml) if it is new);
 - something both apps need → `crates/ttuyrmsh-core`;
-- drawing → `crates/ttuyrmsh` (terminal) or `crates/ttuyrmsh-gui`.
+- drawing → `crates/ttuyrmsh-tui` (terminal) or `crates/ttuyrmsh-gui`;
+- a tool for agents → `crates/ttuyrmsh-mcp`; a command for scripts →
+  `crates/ttuyrmsh-cli` (the `ttuyrmsh` binary itself).
 
 **The two apps move together.** A feature in one is planned for the other;
 when only one can have it (a terminal can't show a dropdown, a window
@@ -67,8 +69,8 @@ print shapes, never text. Run the one that matches what you touched:
 
 | touched | run |
 |---|---|
-| `bubbles.rs` (terminal rendering) | `cargo test --profile fast -p ttuyrmsh -- --ignored renders_the_cache` |
-| `tomd.rs`, `from_markdown` | `cargo test --profile fast -p ttuyrmsh -- --ignored markdown_round_trip --nocapture` |
+| `bubbles.rs` (terminal rendering) | `cargo test --profile fast -p ttuyrmsh-tui -- --ignored renders_the_cache` |
+| `tomd.rs`, `from_markdown` | `cargo test --profile fast -p ttuyrmsh-tui -- --ignored markdown_round_trip --nocapture` |
 | `draft.rs` | `cargo test --profile fast -p ttuyrmsh-core -- --ignored draft_round_trip --nocapture` |
 
 For the GUI, `python3 -I bench/shot.py --out /tmp/x.png [--scene …]`

@@ -162,7 +162,8 @@ speaks, and keeps everything on disk.
   before network, memory holds only what's on screen.
 
 The crates: `ttuyrmsh-teams` (the Teams client), `ttuyrmsh-core` (cache,
-drafts, Claude helpers), `ttuyrmsh` (TUI, CLI, MCP) and `ttuyrmsh-gui`.
+drafts, Claude helpers), `ttuyrmsh-tui`, `ttuyrmsh-mcp`, `ttuyrmsh-cli` (the `ttuyrmsh`
+binary, which runs the other two) and `ttuyrmsh-gui`.
 More in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ### The API, written down

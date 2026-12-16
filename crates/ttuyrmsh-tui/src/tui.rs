@@ -610,7 +610,7 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         session: Mutex::new(session),
         wake: Notify::new(),
         pushed: std::sync::atomic::AtomicBool::new(false),
-        cache: crate::open_cache(),
+        cache: ttuyrmsh_core::cache::open_or_warn(),
         last_input_ms: std::sync::atomic::AtomicU64::new(0),
     });
     let (tx, mut rx) = mpsc::unbounded_channel();

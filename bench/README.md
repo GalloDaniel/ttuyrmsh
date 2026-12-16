@@ -68,7 +68,7 @@ directly would pay that, before any HTML is stripped. Tokens are
 estimated as bytes / 4: no tokenizer leaves the machine.
 
 ```
-cargo build --release -p ttuyrmsh
+cargo build --release -p ttuyrmsh-cli
 python3 -I bench/mcp.py [--runs 5] [--idle 30] [--limit 30] [--tokens-chat group|<id>] [--json out.json]
 ```
 
@@ -141,7 +141,7 @@ HTML/CSS front-end costs, not the network; `--incoming` runs it live and
 sends to your Notes, as `bench.py` does.
 
 ```
-cargo build --release -p ttuyrmsh -p ttuyrmsh-gui     # needs libwebkit2gtk-4.1-dev
+cargo build --release -p ttuyrmsh-cli -p ttuyrmsh-gui     # needs libwebkit2gtk-4.1-dev
 python3 -I bench/gui.py [--runs 5] [--idle 30] [--chat 48:notes] [--scroll 15] [--incoming 5] [--send 5] [--visible]
 ```
 

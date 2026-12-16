@@ -1,4 +1,4 @@
-//! `ttuyrmsh mcp`: an MCP server over stdio (JSON-RPC 2.0, one message a
+//! ttuyrmsh-mcp: `ttuyrmsh mcp`, an MCP server over stdio (JSON-RPC 2.0, one message a
 //! line) for Claude Code and other agents. Chats, messages, search, sending,
 //! reactions, attachments and the agenda, with your own login; it shares
 //! the disk cache (WAL: many readers) and `session.json` (renewed by one
@@ -25,7 +25,7 @@ struct Server {
 pub async fn run(http: Client) -> Result<()> {
     let mut session = Session::load()?;
     session.ensure_fresh(&http).await?;
-    let mut server = Server { http, session, cache: crate::open_cache(), names: Names::load() };
+    let mut server = Server { http, session, cache: ttuyrmsh_core::cache::open_or_warn(), names: Names::load() };
     // stdin on a thread of its own: its lines come through a channel
     let (tx, mut lines) = tokio::sync::mpsc::unbounded_channel::<String>();
     std::thread::spawn(move || {
@@ -143,9 +143,9 @@ impl Server {
             "summarize_chat" => {
                 let chat = self.resolve(s("chat").ok_or_else(|| anyhow!("chat is required"))?).await?;
                 let span = match (args["hours"].as_u64(), args["messages"].as_u64()) {
-                    (Some(h), _) => crate::ai::Span::Hours(h.clamp(1, 24 * 90) as u32),
-                    (None, Some(n)) => crate::ai::Span::Messages((n as usize).clamp(1, crate::ai::SUMMARY_MAX)),
-                    (None, None) => crate::ai::Span::Messages(crate::ai::SUMMARY_MESSAGES),
+                    (Some(h), _) => ttuyrmsh_core::ai::Span::Hours(h.clamp(1, 24 * 90) as u32),
+                    (None, Some(n)) => ttuyrmsh_core::ai::Span::Messages((n as usize).clamp(1, ttuyrmsh_core::ai::SUMMARY_MAX)),
+                    (None, None) => ttuyrmsh_core::ai::Span::Messages(ttuyrmsh_core::ai::SUMMARY_MESSAGES),
                 };
                 self.summarize(&chat, span).await
             }
@@ -265,7 +265,7 @@ impl Server {
     }
 
     /// A chat's messages summarized by Claude Code (`claude -p`).
-    async fn summarize(&mut self, chat: &str, span: crate::ai::Span) -> Result<Value> {
+    async fn summarize(&mut self, chat: &str, span: ttuyrmsh_core::ai::Span) -> Result<Value> {
         // one page: the service gives at most 200
         let mut msgs = self.client().await?.messages(chat, 200).await?;
         msgs.retain(|m| m.is_chat());
@@ -278,9 +278,9 @@ impl Server {
             let j = self.message_json(m);
             (j["time"].as_str().unwrap_or("").to_string(), j["from"].as_str().unwrap_or("").to_string(), j["text"].as_str().unwrap_or("").to_string())
         });
-        let transcript = crate::ai::transcript(lines);
+        let transcript = ttuyrmsh_core::ai::transcript(lines);
         let title = self.title_of(chat).await.unwrap_or_default();
-        let answer = crate::ai::ask(&crate::ai::summary_prompt(&title, &transcript), &crate::ai::Ask::default()).await?;
+        let answer = ttuyrmsh_core::ai::ask(&ttuyrmsh_core::ai::summary_prompt(&title, &transcript), &ttuyrmsh_core::ai::Ask::default()).await?;
         Ok(json!({ "chat": chat, "summary": answer.text, "messages": msgs.len(), "covers": span.label(msgs.len()) }))
     }
 

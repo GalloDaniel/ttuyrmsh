@@ -1,5 +1,6 @@
-//! ttuyrmsh CLI. For now a thin shell over ttuyrmsh-core to validate the protocol;
-//! the TUI will live alongside it.
+//! ttuyrmsh-cli: the `ttuyrmsh` binary. Commands for scripts (`send`,
+//! `read`, `search`, `login`…); `mcp` runs ttuyrmsh-mcp's server and no
+//! command at all ttuyrmsh-tui's terminal app.
 
 use std::io::{self, BufRead, Write};
 use std::process::{Command, Stdio};
@@ -16,17 +17,9 @@ use ttuyrmsh_core::profiles::Names;
 use ttuyrmsh_core::sync::{ChatSync, Event};
 use ttuyrmsh_core::{auth, browser, html};
 
-mod ai;
-mod bubbles;
-mod composer;
-mod diff;
 mod inventory;
-mod mcp;
-mod picker;
-mod tui;
-mod util;
 
-use util::{desktop_notify, fit, kind_tag, short_time};
+use ttuyrmsh_tui::util::{self, desktop_notify, fit, kind_tag, short_time};
 
 #[derive(Parser)]
 #[command(name = "ttuyrmsh", version, about = "Minimal Microsoft Teams chat client (unofficial)")]
@@ -187,7 +180,7 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     let http = http_client();
     let Some(cmd) = cli.cmd else {
-        return tui::run(http, !cli.no_notify, !cli.no_mouse, cli.stats, !cli.no_backfill, cli.previews.as_deref()).await;
+        return ttuyrmsh_tui::run(http, !cli.no_notify, !cli.no_mouse, cli.stats, !cli.no_backfill, cli.previews.as_deref()).await;
     };
     match cmd {
         Cmd::Login { tenant, manual } => login(&http, &tenant, manual).await,
@@ -221,22 +214,14 @@ async fn main() -> Result<()> {
         Cmd::Presence => presence(&http).await,
         Cmd::Agenda { days, json } => agenda(&http, days, json).await,
         Cmd::Saved { due, json } => saved(&http, due, json).await,
-        Cmd::Mcp => mcp::run(http).await,
+        Cmd::Mcp => ttuyrmsh_mcp::run(http).await,
         Cmd::Search { limit, server, words } => search(&http, &words.join(" "), limit, server).await,
         Cmd::Inventory { chats, limit, json } => inventory::run(&http, chats, limit, json).await,
     }
 }
 
-/// The disk cache, or `None` (with a warning) when it cannot be opened:
-/// everything works without it, only slower.
-pub(crate) fn open_cache() -> Option<std::sync::Arc<ttuyrmsh_core::cache::Cache>> {
-    match ttuyrmsh_core::cache::Cache::open_default() {
-        Ok(c) => Some(std::sync::Arc::new(c)),
-        Err(e) => {
-            eprintln!("warning: no disk cache: {e:#}");
-            None
-        }
-    }
+fn open_cache() -> Option<std::sync::Arc<ttuyrmsh_core::cache::Cache>> {
+    ttuyrmsh_core::cache::open_or_warn()
 }
 
 /// A chat client that writes what it fetches to the disk cache.

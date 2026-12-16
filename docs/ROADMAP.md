@@ -931,11 +931,11 @@ Left as they are, and why:
 
 ## Housekeeping
 
-- `cargo test --release -p ttuyrmsh -- --ignored renders_the_cache`
+- `cargo test --release -p ttuyrmsh-tui -- --ignored renders_the_cache`
   renders every cached message at widths 30/60/120 and fails on any line
   wider than the pane, showing only its shape (letters masked). Run it
   after touching `bubbles.rs`.
-- `cargo test --release -p ttuyrmsh -- --ignored markdown_round_trip
+- `cargo test --release -p ttuyrmsh-tui -- --ignored markdown_round_trip
   --nocapture` sends every cached message HTML -> Markdown -> HTML and
   fails if the text changes (45k messages: 11 lose formatting, none text).
   Run it after touching `tomd.rs` or `from_markdown`.
