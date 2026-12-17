@@ -1065,7 +1065,8 @@ impl App {
                 " notes to yourself".into(),
             ),
             ConversationKind::OneOnOne => {
-                let p = info.and_then(|i| i.presence.as_ref());
+                // the latest known (pushed) first, else what the header read
+                let p = c.other_member(&self.me).and_then(|m| self.presences.get(&m)).or_else(|| info.and_then(|i| i.presence.as_ref()));
                 let (color, label) = p.map_or((Color::DarkGray, "…".to_string()), presence_label);
                 let mut l1 = vec![
                     Span::styled(" ● ", Style::new().fg(color)),

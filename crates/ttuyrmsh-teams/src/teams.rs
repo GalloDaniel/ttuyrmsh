@@ -308,27 +308,70 @@ pub async fn presence(http: &Client, session: &mut Session, mris: &[String]) -> 
         bail!("presence: HTTP {status}: {text}");
     }
     let v: Value = serde_json::from_str(&text).context("presence: bad JSON")?;
-    Ok(v.as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|e| {
-            let p = &e["presence"];
-            let mri = e["mri"].as_str()?.to_string();
-            let s = |k: &str| p[k].as_str().unwrap_or("").to_string();
-            Some((
-                mri,
-                Presence {
-                    availability: s("availability"),
-                    activity: s("activity"),
-                    note: p["note"]["message"]
-                        .as_str()
-                        .map(crate::html::to_plain)
-                        .filter(|n| !n.trim().is_empty()),
-                    out_of_office: p["calendarData"]["isOutOfOffice"].as_bool().unwrap_or(false),
-                },
-            ))
-        })
-        .collect())
+    Ok(v.as_array().into_iter().flatten().filter_map(presence_entry).collect())
+}
+
+/// One `{ mri, presence: { availability, activity, note, calendarData } }`,
+/// as `getpresence` answers and presence pushes carry.
+fn presence_entry(e: &Value) -> Option<(String, Presence)> {
+    let p = &e["presence"];
+    let mri = e["mri"].as_str()?.to_string();
+    let s = |k: &str| p[k].as_str().unwrap_or("").to_string();
+    Some((
+        mri,
+        Presence {
+            availability: s("availability"),
+            activity: s("activity"),
+            note: p["note"]["message"].as_str().map(crate::html::to_plain).filter(|n| !n.trim().is_empty()),
+            out_of_office: p["calendarData"]["isOutOfOffice"].as_bool().unwrap_or(false),
+        },
+    ))
+}
+
+/// The presences a pushed event carries (`{ presence: [...] }`, from a
+/// subscription of [`subscribe_presence`]); `None` for any other event.
+pub fn presence_push(body: &Value) -> Option<HashMap<String, Presence>> {
+    let list = body["presence"].as_array()?;
+    Some(list.iter().filter_map(presence_entry).collect())
+}
+
+/// Asks the presence service to push changes of `mris` to the push
+/// connection `surl` of endpoint `epid` (100 a request, as Teams). A new
+/// connection needs them again. Changes then come as events that
+/// [`presence_push`] reads, so presence needs no polling.
+pub async fn subscribe_presence(http: &Client, session: &mut Session, epid: &str, surl: &str, mris: &[String]) -> Result<()> {
+    if mris.is_empty() {
+        return Ok(());
+    }
+    let token = session.token_for(http, PRESENCE_RESOURCE).await?;
+    for batch in mris.chunks(100) {
+        let resp = http
+            .post(format!("https://presence.teams.microsoft.com/v1/pubsub/subscriptions/{epid}"))
+            .bearer_auth(&token)
+            .header("x-ms-endpoint-id", epid)
+            .header("x-ms-client-user-agent", "Teams-V2-Desktop")
+            // required (a request without one is refused)
+            .header("x-ms-correlation-id", crate::trouter::new_endpoint_id())
+            .header("x-ms-client-version", "49/25113001312")
+            .json(&subscription_body(surl, batch))
+            .send()
+            .await?;
+        let status = resp.status();
+        if !status.is_success() {
+            bail!("presence subscription: HTTP {status}: {}", resp.text().await.unwrap_or_default());
+        }
+    }
+    Ok(())
+}
+
+fn subscription_body(surl: &str, mris: &[String]) -> Value {
+    let add: Vec<Value> = mris.iter().map(|m| json!({ "mri": m })).collect();
+    json!({
+        "trouterUri": format!("{surl}TeamsUnifiedPresenceService"),
+        "subscriptionsToAdd": add,
+        "subscriptionsToRemove": [],
+        "shouldPurgePreviousSubscriptions": false,
+    })
 }
 
 async fn get(http: &Client, url: &str, token: &str) -> Result<Value> {
@@ -349,6 +392,26 @@ async fn get(http: &Client, url: &str, token: &str) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn presence_by_push() {
+        let body = json!({ "presence": [
+            { "mri": "8:orgid:ana", "etag": "1", "presence": { "availability": "Busy", "activity": "InACall", "note": { "message": "<p>away</p>" }, "calendarData": { "isOutOfOffice": true } } },
+            { "etag": "2" },
+        ] });
+        let p = presence_push(&body).unwrap();
+        assert_eq!(p.len(), 1);
+        let ana = &p["8:orgid:ana"];
+        assert_eq!((ana.availability.as_str(), ana.activity.as_str()), ("Busy", "InACall"));
+        assert_eq!(ana.note.as_deref(), Some("away"));
+        assert!(ana.out_of_office);
+        // a chat event is not presence
+        assert!(presence_push(&json!({ "resourceType": "NewMessage" })).is_none());
+        let sub = subscription_body("https://pub.example/x/", &["8:orgid:ana".into()]);
+        assert_eq!(sub["trouterUri"], "https://pub.example/x/TeamsUnifiedPresenceService");
+        assert_eq!(sub["subscriptionsToAdd"], json!([{ "mri": "8:orgid:ana" }]));
+        assert_eq!(sub["shouldPurgePreviousSubscriptions"], false);
+    }
 
     #[test]
     fn status_bodies_as_teams_web_sends_them() {

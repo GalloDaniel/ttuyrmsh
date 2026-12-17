@@ -1522,11 +1522,16 @@ const AVAIL = {
 };
 const availOf = (p) => AVAIL[p && (p.activity in AVAIL ? p.activity : p.availability)] || [p ? p.availability : t("Unknown"), "#8a8886"];
 
-// presence of the 1:1 chats in the list, every 2 minutes, as Teams shows it
+// presence of the 1:1 chats in the list: asked once, then pushed as it
+// changes (asked every 2 minutes only while push is down)
 const presences = new Map();
+let pushUp = false;
 async function loadPresences() {
   if (!LIVE) return;
-  const mris = [...new Set(chats.filter((c) => c.kind === "one" && c.key.startsWith("8:") && !c.hidden).map((c) => c.key))].slice(0, 150);
+  let mris = [...new Set(chats.filter((c) => c.kind === "one" && c.key.startsWith("8:") && !c.hidden).map((c) => c.key))].slice(0, 150);
+  // with push, only people not known yet (new chats); their changes come pushed
+  if (pushUp) mris = mris.filter((m) => !presences.has(m));
+  if (!mris.length) return;
   for (let i = 0; i < mris.length; i += 50) {
     const got = await invoke("presence", { mris: mris.slice(i, i + 50) }).catch(() => ({}));
     for (const [m, p] of Object.entries(got)) presences.set(m, p);
@@ -3009,12 +3014,19 @@ window.addEventListener("focus", () => {
 
 listen("push", ({ payload: up }) => {
   $("offline").hidden = up;
+  pushUp = up;
   if (BENCH && up) invoke("ready", { what: "push up", at: Date.now() });
 });
 
 // who is typing, by chat: name -> timer (Teams repeats the signal while
 // typing goes on; silence for a while means it stopped)
 const typing = new Map();
+
+listen("presence", ({ payload: got }) => {
+  for (const [m, p] of Object.entries(got)) presences.set(m, p);
+  drawChats();
+  if (current && current.kind === "one" && current.key in got) drawSub(current);
+});
 
 listen("typing", ({ payload: { conv, name, still } }) => {
   if (!typing.has(conv)) typing.set(conv, new Map());

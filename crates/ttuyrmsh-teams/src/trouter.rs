@@ -38,6 +38,8 @@ type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStre
 
 pub struct Connection {
     ws: Socket,
+    /// the endpoint's public path, where services push to (presence…)
+    pub surl: String,
     /// socket.io message counter for what we send
     seq: u64,
     last_frame: Instant,
@@ -121,7 +123,8 @@ impl Connection {
         let host = url::Url::parse(&url).ok().and_then(|u| u.host_str().map(str::to_string)).ok_or_else(|| anyhow!("push: bad socket address"))?;
         let tcp = tcp(&host, 443).await.context("push: reaching the socket")?;
         let (ws, _) = tokio_tungstenite::client_async_tls(url, tcp).await.context("push: opening the socket")?;
-        let mut c = Self { ws, seq: 0, last_frame: Instant::now(), last_sent: Instant::now() };
+        let surl = alloc["surl"].as_str().ok_or_else(|| anyhow!("push: no endpoint path"))?.to_string();
+        let mut c = Self { ws, surl, seq: 0, last_frame: Instant::now(), last_sent: Instant::now() };
 
         // 1:: then authenticate, until trouter.connected
         let auth = json!({
@@ -154,7 +157,7 @@ impl Connection {
         }
 
         // the registrar: Teams' chat events to this endpoint
-        let surl = alloc["surl"].as_str().ok_or_else(|| anyhow!("push: no endpoint path"))?;
+        let surl = c.surl.clone();
         let registrar = alloc["registrarUrl"].as_str().filter(|u| u.starts_with("https://teams.microsoft.com/")).unwrap_or(REGISTRAR);
         let body = json!({
             "clientDescription": {
@@ -238,8 +241,10 @@ impl Connection {
 
 /// What a kept-up push connection reports.
 pub enum Push {
-    /// connected (again): what came while connecting is worth a sync
-    Up,
+    /// connected (again): what came while connecting is worth a sync. The
+    /// endpoint's public path (`surl`), for presence subscriptions, which
+    /// a new connection needs again
+    Up(String),
     /// lost or could not connect, and why; it retries on its own
     Down(String),
     /// an event's body
@@ -263,7 +268,7 @@ where
         let why = match conn {
             Ok(mut c) => {
                 backoff = Duration::from_secs(5);
-                if tx.send(Push::Up).is_err() {
+                if tx.send(Push::Up(c.surl.clone())).is_err() {
                     return;
                 }
                 loop {

@@ -73,7 +73,7 @@ pub async fn people_search(h: AppHandle, q: String) -> Result<Vec<Person>, Strin
     Ok(out)
 }
 
-#[derive(Serialize, Default)]
+#[derive(Serialize, Default, Clone)]
 pub struct PresenceRow {
     /// Available, Busy, DoNotDisturb, Away, BeRightBack, Offline…
     availability: String,
@@ -89,10 +89,16 @@ pub async fn presence(h: AppHandle, mris: Vec<String>) -> Result<HashMap<String,
     let b = live(&app)?;
     let mut s = b.session.lock().await;
     let found = teams::presence(&b.http, &mut s, &mris).await.map_err(err)?;
-    Ok(found
-        .into_iter()
-        .map(|(m, p)| (m, PresenceRow { availability: p.availability, activity: p.activity, note: p.note, out_of_office: p.out_of_office }))
-        .collect())
+    drop(s);
+    // changes come by push from now on
+    b.follow_presence(&mris);
+    Ok(found.into_iter().map(|(m, p)| (m, p.into())).collect())
+}
+
+impl From<teams::Presence> for PresenceRow {
+    fn from(p: teams::Presence) -> Self {
+        PresenceRow { availability: p.availability, activity: p.activity, note: p.note, out_of_office: p.out_of_office }
+    }
 }
 
 #[derive(Serialize)]

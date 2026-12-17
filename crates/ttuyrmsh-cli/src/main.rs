@@ -748,7 +748,7 @@ async fn watch(http: &Client, interval: u64, since_minutes: u64, notify: bool) -
     let mut pushed: Option<bool> = None;
     let on_push = |p: Push, pushed: &mut Option<bool>| -> bool {
         match p {
-            Push::Up => {
+            Push::Up(_) => {
                 if *pushed != Some(true) {
                     eprintln!("push connected: new messages show as they arrive");
                 }
@@ -763,7 +763,7 @@ async fn watch(http: &Client, interval: u64, since_minutes: u64, notify: bool) -
                 false
             }
             // typing is for the TUI
-            Push::Event(body) => trouter::typing(&body).is_none(),
+            Push::Event(body) => trouter::typing(&body).is_none() && ttuyrmsh_core::teams::presence_push(&body).is_none(),
         }
     };
 

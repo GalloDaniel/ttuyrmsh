@@ -18,7 +18,8 @@ use tokio::sync::{mpsc, Mutex, Notify};
 use ttuyrmsh_core::chatsvc::{self, ChatClient};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use base64::Engine;
-use ttuyrmsh_core::{html, media, share};
+use ttuyrmsh_core::{html, media, share, teams};
+use std::collections::HashMap;
 use ttuyrmsh_core::session::Session;
 use ttuyrmsh_core::sync::{ChatSync, Event};
 use ttuyrmsh_core::trouter::{self, Push};
@@ -31,7 +32,7 @@ const ENDPOINT: &str = "endpoint_id_gui";
 const CATCH_UP_MS: u64 = 3 * 24 * 3600 * 1000;
 /// polling: the safety net when push is up, the mechanism when it is not
 const POLL: Duration = Duration::from_secs(5);
-const POLL_PUSHED: Duration = Duration::from_secs(30);
+const POLL_PUSHED: Duration = Duration::from_secs(180);
 const POLL_AFTER_ERROR: Duration = Duration::from_secs(30);
 
 /// What changed, for the page.
@@ -62,9 +63,31 @@ pub(crate) struct Backend {
     pub(crate) session: Mutex<Session>,
     pub(crate) wake: Notify,
     pushed: AtomicBool,
+    /// people whose presence was asked for, pushed while the connection
+    /// lives: (its public path, those subscribed)
+    presence: std::sync::Mutex<(Option<String>, std::collections::HashSet<String>)>,
 }
 
 impl Backend {
+    /// Presence of `mris` comes by push from now on (and on each new
+    /// connection): subscribes the ones not subscribed yet.
+    pub(crate) fn follow_presence(self: &Arc<Self>, mris: &[String]) {
+        let (surl, new): (Option<String>, Vec<String>) = {
+            let Ok(mut p) = self.presence.lock() else { return };
+            let new = mris.iter().filter(|m| p.1.insert((*m).clone())).cloned().collect();
+            (p.0.clone(), new)
+        };
+        if let (Some(surl), false) = (surl, new.is_empty()) {
+            let b = self.clone();
+            tauri::async_runtime::spawn(async move {
+                let mut s = b.session.lock().await;
+                if let Err(e) = teams::subscribe_presence(&b.http, &mut s, &trouter::endpoint_id(ENDPOINT), &surl, &new).await {
+                    eprintln!("ttuyrmsh-gui: presence by push: {e:#}");
+                }
+            });
+        }
+    }
+
     async fn client(&self, app: &App) -> Result<ChatClient> {
         let mut s = self.session.lock().await;
         s.ensure_fresh(&self.http).await?;
@@ -83,6 +106,7 @@ pub fn backend() -> Option<Arc<Backend>> {
         session: Mutex::new(session),
         wake: Notify::new(),
         pushed: AtomicBool::new(false),
+        presence: std::sync::Mutex::new((None, Default::default())),
     }))
 }
 
@@ -344,15 +368,29 @@ async fn push(h: AppHandle, b: Arc<Backend>) {
     tauri::async_runtime::spawn(trouter::keep_up(b.http.clone(), trouter::endpoint_id(ENDPOINT), tokens, tx));
     while let Some(p) = rx.recv().await {
         match p {
-            Push::Up => {
+            Push::Up(surl) => {
                 b.pushed.store(true, Ordering::Relaxed);
                 b.wake.notify_one();
                 let _ = h.emit("push", true);
+                // a new connection: its subscriptions anew
+                let all: Vec<String> = match b.presence.lock() {
+                    Ok(mut p) => {
+                        p.0 = Some(surl);
+                        std::mem::take(&mut p.1).into_iter().collect()
+                    }
+                    Err(_) => Vec::new(),
+                };
+                b.follow_presence(&all);
             }
             Push::Down(why) => {
                 b.pushed.store(false, Ordering::Relaxed);
                 eprintln!("ttuyrmsh-gui: push down ({why}): polling");
                 let _ = h.emit("push", false);
+            }
+            Push::Event(body) if teams::presence_push(&body).is_some() => {
+                let rows: HashMap<String, crate::people::PresenceRow> =
+                    teams::presence_push(&body).unwrap_or_default().into_iter().map(|(m, p)| (m, p.into())).collect();
+                let _ = h.emit("presence", rows);
             }
             Push::Event(body) => match trouter::typing(&body) {
                 Some((conv, who, still)) => {

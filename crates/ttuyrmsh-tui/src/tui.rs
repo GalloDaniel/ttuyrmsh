@@ -60,7 +60,14 @@ use crate::util::{compact_time, copy_to_clipboard, desktop_notify, fit, kind_ico
 
 const POLL: Duration = Duration::from_secs(5);
 /// with push connected, polling is only a safety net
-const POLL_PUSHED: Duration = Duration::from_secs(30);
+const POLL_PUSHED: Duration = Duration::from_secs(180);
+/// Timed work that needs no network by itself (reminders, scheduled
+/// messages, the agenda): checked this often, whatever the sync does.
+const CLOCK: Duration = Duration::from_secs(30);
+/// The open chat's header (members, topic) again, while push is up.
+const INFO_PUSHED: Duration = Duration::from_secs(180);
+/// The push endpoint's name in the cache folder.
+const ENDPOINT: &str = "endpoint_id";
 /// someone typing shows this long after their last signal
 const TYPING_FOR: Duration = Duration::from_secs(8);
 /// while you type, "typing…" goes out again this often
@@ -105,9 +112,29 @@ struct Backend {
     cache: Option<Arc<Cache>>,
     /// last key or mouse event (ms): the backfill waits while you type
     last_input_ms: std::sync::atomic::AtomicU64,
+    /// people whose presence is shown, pushed while the connection lives:
+    /// (its public path, those subscribed)
+    presence: std::sync::Mutex<(Option<String>, HashSet<String>)>,
 }
 
 impl Backend {
+    /// Presence of `mris` comes by push from now on (and on each new
+    /// connection): subscribes the ones not subscribed yet.
+    fn follow_presence(self: &Arc<Self>, mris: Vec<String>) {
+        let (surl, new): (Option<String>, Vec<String>) = {
+            let Ok(mut p) = self.presence.lock() else { return };
+            let new = mris.into_iter().filter(|m| p.1.insert(m.clone())).collect();
+            (p.0.clone(), new)
+        };
+        if let (Some(surl), false) = (surl, new.is_empty()) {
+            let b = self.clone();
+            tokio::spawn(async move {
+                let mut s = b.session.lock().await;
+                let _ = teams::subscribe_presence(&b.http, &mut s, &ttuyrmsh_core::trouter::endpoint_id(ENDPOINT), &surl, &new).await;
+            });
+        }
+    }
+
     async fn client(&self) -> Result<ChatClient> {
         let mut s = self.session.lock().await;
         s.ensure_fresh(&self.http).await?;
@@ -121,6 +148,8 @@ impl Backend {
 
 enum Msg {
     Input(CtEvent),
+    /// every `CLOCK`: reminders, scheduled messages, the agenda
+    Clock,
     Convs(Result<Vec<Conversation>>),
     /// a page of history; `true` for an older page (scrolling up)
     History(String, Result<Page>, bool),
@@ -612,8 +641,23 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         pushed: std::sync::atomic::AtomicBool::new(false),
         cache: ttuyrmsh_core::cache::open_or_warn(),
         last_input_ms: std::sync::atomic::AtomicU64::new(0),
+        presence: std::sync::Mutex::new((None, HashSet::new())),
     });
+
     let (tx, mut rx) = mpsc::unbounded_channel();
+
+    // the clock: timed checks that must not wait for a (now rare) sync
+    {
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(CLOCK).await;
+                if tx.send(Msg::Clock).is_err() {
+                    break;
+                }
+            }
+        });
+    }
 
     // while someone types in the open chat, a redraw every few hundred ms
     let animating = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -727,20 +771,33 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
                 anyhow::Ok((s.skype_token.clone(), ic3))
             }
         };
-        tokio::spawn(trouter::keep_up(backend.http.clone(), trouter::endpoint_id("endpoint_id"), tokens, ptx));
+        tokio::spawn(trouter::keep_up(backend.http.clone(), trouter::endpoint_id(ENDPOINT), tokens, ptx));
         let backend = backend.clone();
         let tx = tx.clone();
         tokio::spawn(async move {
             while let Some(p) = prx.recv().await {
                 let sent = match p {
-                    Push::Up => {
+                    Push::Up(surl) => {
                         backend.pushed.store(true, std::sync::atomic::Ordering::Relaxed);
                         backend.wake.notify_one();
+                        // a new connection: its presence subscriptions anew
+                        let all: Vec<String> = match backend.presence.lock() {
+                            Ok(mut p) => {
+                                p.0 = Some(surl);
+                                std::mem::take(&mut p.1).into_iter().collect()
+                            }
+                            Err(_) => Vec::new(),
+                        };
+                        backend.follow_presence(all);
                         tx.send(Msg::Push(None))
                     }
                     Push::Down(why) => {
                         backend.pushed.store(false, std::sync::atomic::Ordering::Relaxed);
                         tx.send(Msg::Push(Some(why)))
+                    }
+                    // presence changes: no sync needed
+                    Push::Event(body) if teams::presence_push(&body).is_some() => {
+                        tx.send(Msg::Presences(teams::presence_push(&body).unwrap_or_default()))
                     }
                     Push::Event(body) => match trouter::typing(&body) {
                         Some(t) => tx.send(Msg::Typing(t)),
@@ -1282,6 +1339,8 @@ impl App {
                 self.cards.insert(mri, Some((profile, presence)));
             }
             Msg::Presences(found) => {
+                // shown: their changes come by push from now on
+                self.backend.follow_presence(found.keys().cloned().collect());
                 self.presences.extend(found);
             }
             Msg::ReloadSaved => self.load_saved(),
@@ -1319,18 +1378,24 @@ impl App {
                 self.load_saved();
             }
             Msg::Synced(Ok(events)) => {
-                self.on_events(events);
                 // edits, deletions and reactions come as sync events: the
                 // open conversation needs no reloads
-                // by time, not ticks: with push, ticks come when things happen
+                self.on_events(events);
+            }
+            Msg::Clock => {
                 self.agenda_tick();
                 self.talkback_tick();
                 self.scheduled_tick();
-                if self.last_presence.elapsed() >= Duration::from_secs(60) {
+                let pushed = self.backend.pushed.load(std::sync::atomic::Ordering::Relaxed);
+                // with push, presence changes are pushed: only people not asked yet
+                if pushed {
+                    self.load_presences(false);
+                } else if self.last_presence.elapsed() >= Duration::from_secs(60) {
                     self.last_presence = std::time::Instant::now();
                     self.load_presences(true);
                 }
-                if self.last_refresh.elapsed() >= Duration::from_secs(30) {
+                let every = if pushed { INFO_PUSHED } else { Duration::from_secs(30) };
+                if self.last_refresh.elapsed() >= every {
                     self.last_refresh = std::time::Instant::now();
                     match self.open.clone() {
                         Some(id) if id == SAVED_ID => self.load_saved(),
