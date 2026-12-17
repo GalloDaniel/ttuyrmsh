@@ -55,6 +55,13 @@ pub fn parse(v: &Value, notes: Option<&str>) -> Vec<Scheduled> {
     out
 }
 
+/// The drafts stream (`19:teamsstream_drafts_…`) is made with the first
+/// draft: before it, `/drafts` is a 404 `LocationLookupFailed`, which means
+/// nothing is scheduled, not a failure.
+fn no_drafts_yet(status: reqwest::StatusCode, body: &str) -> bool {
+    status == reqwest::StatusCode::NOT_FOUND && body.contains("LocationLookupFailed")
+}
+
 /// The body that schedules `html` in `thread` (the real thread id) at `at`,
 /// as Teams sends it.
 #[allow(clippy::too_many_arguments)]
@@ -108,7 +115,17 @@ impl ChatClient {
 
     /// The messages waiting to be sent, soonest first.
     pub async fn scheduled(&self) -> Result<Vec<Scheduled>> {
-        let v = self.get_json("/v1/users/ME/drafts").await?;
+        let path = "/v1/users/ME/drafts";
+        let resp = self.req(reqwest::Method::GET, path).send().await?;
+        let status = resp.status();
+        let body = resp.text().await?;
+        if no_drafts_yet(status, &body) {
+            return Ok(Vec::new());
+        }
+        if !status.is_success() {
+            bail!("GET {path}: HTTP {status}: {body}");
+        }
+        let v: Value = serde_json::from_str(&body).map_err(|e| anyhow::anyhow!("GET {path}: bad JSON: {e}"))?;
         Ok(parse(&v, None))
     }
 
@@ -193,5 +210,15 @@ mod tests {
         let e = edited(b, "555", now);
         assert_eq!((e["message"]["id"].as_str(), e["message"]["properties"]["draftId"].as_str(), e["message"]["clientmessageid"].as_str()), (Some("555"), Some("555"), Some("77")));
         assert_eq!(e["message"]["properties"]["edittime"], 1_797_300_000_000i64);
+    }
+
+    #[test]
+    fn no_drafts_stream_yet_is_nothing_scheduled() {
+        // as Teams answered an account that never had a draft
+        let never = r#"{"errorCode":404,"message":"{\"subCode\":\"LocationLookupFailed\",\"details\":\"Location lookup failed for thread 19:teamsstream_drafts_00000000-0000-0000-0000-000000000000@thread.v2\",\"errorCode\":null,\"errorSubCode\":null}","standardizedError":{"errorCode":404,"errorSubCode":1,"errorDescription":"LocationLookupFailed-Location lookup failed for thread 19:teamsstream_drafts_00000000-0000-0000-0000-000000000000@thread.v2"}}"#;
+        assert!(no_drafts_yet(reqwest::StatusCode::NOT_FOUND, never));
+        // any other failure is still one
+        assert!(!no_drafts_yet(reqwest::StatusCode::NOT_FOUND, r#"{"errorCode":404,"message":"Not found"}"#));
+        assert!(!no_drafts_yet(reqwest::StatusCode::INTERNAL_SERVER_ERROR, never));
     }
 }
