@@ -164,6 +164,18 @@ pub fn set_tags(h: AppHandle, key: String, tags: String) -> Result<Vec<crate::Ch
     crate::chat_rows(&app).map_err(err)
 }
 
+/// The icons you gave to sections and groups: their id -> the icon.
+#[tauri::command]
+pub fn icons(h: AppHandle) -> Result<std::collections::HashMap<String, String>, String> {
+    Ok(h.state::<App>().cache.own("icon").map_err(err)?.into_iter().collect())
+}
+
+/// A section's or a group's icon (one of the page's); empty takes it away.
+#[tauri::command]
+pub fn set_icon(h: AppHandle, key: String, icon: String) -> Result<(), String> {
+    h.state::<App>().cache.set_own("icon", &key, &[icon]).map_err(err)
+}
+
 pub(crate) fn load_nicks(app: &App) {
     let nicks = app.cache.own("nick").unwrap_or_default().into_iter().filter(|(_, n)| !n.is_empty()).collect();
     if let Ok(mut names) = app.names.write() {

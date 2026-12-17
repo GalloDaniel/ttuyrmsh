@@ -61,12 +61,14 @@ function initials(name) {
   return (a + b).toUpperCase();
 }
 
-function avatar(name, kind) {
+// `id`: the chat's, whose own icon (if you gave it one) takes the usual's place
+function avatar(name, kind, id) {
   const a = el("div", "avatar");
   const [bg, fg] = COLORS[hash(name) % COLORS.length];
   a.style.background = bg;
   a.style.color = fg;
-  if (kind === "group") a.appendChild(icon("users-three"));
+  if (id && icons[id]) a.appendChild(icon(icons[id]));
+  else if (kind === "group") a.appendChild(icon("users-three"));
   else if (kind === "meeting") a.appendChild(icon("calendar-blank"));
   else if (kind === "notes") a.appendChild(icon("note-pencil"));
   else a.textContent = initials(name);
@@ -149,7 +151,7 @@ function drawStrip() {
   all.push(el("span", "strip-line"));
   for (const { sec, list } of sectionLists()) {
     if (!list.length) continue;
-    const inside = sec.kind === "favorites" ? icon("star") : sec.kind === "recent" ? icon("chat-circle-text") : document.createTextNode(secLetters(sec.name));
+    const inside = icons[sec.id] ? icon(icons[sec.id]) : sec.kind === "favorites" ? icon("star") : sec.kind === "recent" ? icon("chat-circle-text") : document.createTextNode(secLetters(sec.name));
     const b = stripButton("", inside, list.filter((c) => c.unread).length);
     b.setAttribute("aria-label", secName(sec));
     b.dataset.fly = "sec:" + sec.id;
@@ -279,7 +281,7 @@ function chatRow(c) {
   const more = el("button", "icon-btn more");
   more.title = t("More options");
   more.appendChild(icon("dots-three"));
-  const av = avatar(c.title, c.kind);
+  const av = avatar(c.title, c.kind, c.id);
   if (c.kind === "one" && presences.has(c.key)) av.appendChild(badge(presences.get(c.key)));
   li.append(av, name, el("span", "when", listTime(c.ms)), prev, more);
   return li;
@@ -335,7 +337,9 @@ function drawChats() {
     const unread = collapsed.has(sec.id) ? list.filter((c) => c.unread).length : 0;
     const head = el("li", "sec" + (collapsed.has(sec.id) ? " shut" : "") + (unread ? " unread" : ""));
     head.dataset.sec = sec.id;
-    head.append(icon("caret-down"), el("span", "t", secName(sec)));
+    head.appendChild(icon("caret-down"));
+    if (icons[sec.id]) head.appendChild(Object.assign(icon(icons[sec.id]), { classList: "ico own" }));
+    head.appendChild(el("span", "t", secName(sec)));
     if (sec.unread) {
       const only = el("span", "only");
       only.title = t("Unread only");
@@ -412,6 +416,54 @@ for (const b of document.querySelectorAll("#chips button")) {
   });
 }
 
+// ---- icons of your own, for sections and groups --------------------------------
+// Teams has an emoji for a section and a picture for a group; here, icons as
+// the app's own, kept on this computer (the core's `own` table).
+
+let icons = {}; // a section's or a chat's id -> its icon's name in icons.svg
+const ICONS = [
+  "star", "heart", "crown", "flag", "users-three", "chat-circle-text", "megaphone", "headset",
+  "handshake", "briefcase", "buildings", "house", "folder-simple", "book-open", "graduation-cap", "calendar-blank",
+  "chart-bar", "money", "shopping-cart", "scales", "target", "trophy", "rocket-launch", "lightbulb",
+  "code", "bug", "wrench", "gear-six", "database", "cloud", "robot", "shield-check",
+  "lightning", "fire", "leaf", "globe", "truck", "airplane-tilt", "paint-brush", "music-notes",
+  "coffee", "pizza", "soccer-ball", "game-controller", "confetti", "paw-print", "sparkle",
+];
+
+// the submenu they are picked from; the first cell takes the icon away
+function iconGrid(key) {
+  const box = el("div", "icon-grid");
+  for (const name of ["", ...ICONS]) {
+    const b = el("button", (icons[key] || "") === name ? "on" : "");
+    b.title = name ? "" : t("No icon of its own");
+    b.setAttribute("aria-label", name || t("No icon of its own"));
+    b.appendChild(icon(name || "x"));
+    b.addEventListener("click", () => {
+      closeMenu();
+      setIcon(key, name);
+    });
+    box.appendChild(b);
+  }
+  return [box, el("div", "icon-note", t("Only you see it, only here."))];
+}
+
+async function setIcon(key, name) {
+  const was = icons[key];
+  const show = (n) => {
+    if (n) icons[key] = n;
+    else delete icons[key];
+    drawChats();
+    if (current && current.id === key) $("conv-avatar").replaceWith(Object.assign(avatar(current.title, current.kind, key), { id: "conv-avatar" }));
+  };
+  show(name);
+  try {
+    await invoke("set_icon", { key, icon: name });
+  } catch (e) {
+    show(was);
+    toast(t("Couldn't save: {0}", { 0: e }));
+  }
+}
+
 // ---- the chat menu -------------------------------------------------------------
 
 function chatMenu(c, anchor) {
@@ -434,6 +486,7 @@ function chatMenu(c, anchor) {
     { icon: c.hidden ? "eye" : "eye-slash", label: c.hidden ? t("Show") : t("Hide"), act: () => chatAct(c, () => { c.hidden = !c.hidden; }, "hide", { conv: c.id, on: !c.hidden }) },
     "-",
     { icon: "pencil-simple", label: t("Nickname…"), act: () => ownDialog(c, t("Nickname"), t("Only you see it, only here. Empty takes it away."), c.title !== c.real ? c.title : "", "set_nick", "nick") },
+    (c.kind === "group" || c.kind === "meeting") && { icon: icons[c.id] || "smiley-sticker", label: t("Icon"), sub: () => iconGrid(c.id) },
     { icon: "hash", label: t("Tags…"), act: () => ownDialog(c, t("Tags"), t("Only here: #tag filters the list. Separate with spaces or commas."), c.tags.map((t) => "#" + t).join(" "), "set_tags", "tags") },
     { icon: "sparkle", label: t("Summarize with Claude"), sub: () => summarizeItems(c) },
   ].filter(Boolean), anchor);
@@ -542,7 +595,10 @@ function sectionMenu(sec, anchor) {
       el("div", "mh", t("Sort")),
       pick(t("Custom"), sec.sort === "custom", { sort: "custom" }),
       pick(t("Most recent"), sec.sort === "recent", { sort: "recent" }),
-      "-",
+    ] : []),
+    "-",
+    { icon: icons[sec.id] || "smiley-sticker", label: t("Icon"), sub: () => iconGrid(sec.id) },
+    ...(yours ? [
       { icon: "pencil-simple", label: t("Rename section"), act: () => renameSection(sec) },
       { icon: "trash", label: t("Remove section"), act: () => removeSection(sec) },
     ] : []),
@@ -590,6 +646,7 @@ function removeSection(sec) {
     drawChats();
     try {
       await invoke("section_delete", { id: sec.id });
+      if (icons[sec.id]) setIcon(sec.id, "");
     } catch (e) {
       if (!sections.some((x) => x.id === sec.id)) sections.splice(at, 0, sec);
       drawChats();
@@ -644,7 +701,7 @@ async function openChat(id) {
   $("conv").hidden = false;
   $("conv-title").textContent = c.title;
   drawSub(c);
-  $("conv-avatar").replaceWith(Object.assign(avatar(c.title, c.kind), { id: "conv-avatar" }));
+  $("conv-avatar").replaceWith(Object.assign(avatar(c.title, c.kind, c.id), { id: "conv-avatar" }));
   $("msgs").replaceChildren();
   drawTyping();
   drawToBar(c);
@@ -944,7 +1001,7 @@ function hitRow(h) {
   const li = el("li", "scard");
   const when = new Date(h.row.ms);
   const conv = el("div", "scard-conv");
-  conv.append(avatar(h.title, "group"), el("span", null, h.title));
+  conv.append(avatar(h.title, "group", h.conv), el("span", null, h.title));
   const who = el("div", "scard-who");
   const line = el("div", "scard-line");
   line.append(el("span", null, h.row.mine ? t("You") : h.row.sender),
@@ -1111,7 +1168,7 @@ async function loadSaved() {
     const c = chats.find((x) => x.id === s.conv);
     const kind = c ? c.kind : "group";
     const li = el("li", "sv" + (sideOn === s.id ? " on" : ""));
-    const av = avatar(s.title, kind);
+    const av = avatar(s.title, kind, s.conv);
     if (c && kind === "one" && presences.has(c.key)) av.appendChild(badge(presences.get(c.key)));
     // as Teams': who said it before the text, but in a one-on-one
     const text = s.row ? textOf(s.row).replace(/\s+/g, " ").trim().slice(0, 280) : t("(not readable now)");
@@ -1238,7 +1295,7 @@ function drawMentions() {
     const li = el("li", "sv" + (feedUnread(a) ? " unread" : "") + (sideOn === a.id ? " on" : ""));
     const when = el("span", "when", listTime(a.at_ms));
     when.title = dateLabel(a.at_ms);
-    li.append(avatar(title, kind), el("span", "name", title), when, el("span", "prev", kind === "one" ? a.preview : a.name + ": " + a.preview));
+    li.append(avatar(title, kind, a.conv), el("span", "name", title), when, el("span", "prev", kind === "one" ? a.preview : a.name + ": " + a.preview));
     li.addEventListener("click", () => {
       sideOn = a.id;
       fromSide(() => openActivity(a)).catch((e) => toast(String(e)));
@@ -1330,7 +1387,7 @@ async function loadReminders() {
     }
     tools.appendChild(itemButton(t("Remove"), t("Remove the reminder"), run("reminder_remove", { conv: r.conv, id: r.id }, t("Removed"))));
     body.appendChild(tools);
-    li.append(avatar(r.title, "group"), head, body);
+    li.append(avatar(r.title, "group", r.conv), head, body);
     li.addEventListener("click", () => openAt(r.conv, r.title, r.id));
     return li;
   }), t("No reminders. Set one from a message's menu."));
@@ -3148,7 +3205,7 @@ function forwardDialog(m) {
     const drawChips = () => {
       chips.replaceChildren(...picked.map((p, i) => {
         const chip = el("span", "chip");
-        chip.append(avatar(name(p), p.chat ? p.chat.kind : "one"), el("span", null, name(p)));
+        chip.append(avatar(name(p), p.chat ? p.chat.kind : "one", p.chat?.id), el("span", null, name(p)));
         const x = el("button", "x", "×");
         x.title = t("Remove");
         x.addEventListener("click", (e) => {
@@ -3172,7 +3229,7 @@ function forwardDialog(m) {
       const b = el("button", "mi");
       const txt = el("span", "lbl");
       txt.append(el("span", null, title), el("span", "detail", detail || ""));
-      b.append(avatar(title, kind), txt);
+      b.append(avatar(title, kind, p.chat?.id), txt);
       b.addEventListener("mousedown", (e) => e.preventDefault());
       b.addEventListener("click", () => add(p));
       return b;
@@ -4401,6 +4458,10 @@ foldList(localStorage.getItem("listShut") === "1");
   chats = window.__TTUYRMSH_CHATS__ || (await invoke("chats"));
   delete window.__TTUYRMSH_CHATS__;
   drawChats();
+  invoke("icons").then((got) => {
+    icons = got || {};
+    if (Object.keys(icons).length) drawChats();
+  }, () => {});
   if (LIVE) invoke("saved_ids").then((ids) => {
     savedIds = new Set(ids);
     quickRows();

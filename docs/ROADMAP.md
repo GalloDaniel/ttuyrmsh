@@ -739,8 +739,10 @@ there when the other needs it. Checked items are done in the GUI.
       a section, mute, hide, nickname, tags, copy link), and a section's
       own menu, as Teams' (its ⋯ under the mouse, or a right click): all
       or unread only, custom order or most recent, rename, remove. They
-      are kept in Teams, so they follow to its own apps. Left out: the
-      section's emoji, and reordering chats by dragging
+      are kept in Teams, so they follow to its own apps. Sections and
+      groups take an icon of your own from a set of Phosphor's, only on
+      this computer, where Teams has an emoji or a picture. Left out:
+      reordering chats by dragging
 - [x] Conversation: "↓ N new" when scrolled up, the "new messages" line
       (opening there), a click on a quote goes to it (older pages load
       until it shows), "Seen" (every 30 s while focused), who reacted (the

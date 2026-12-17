@@ -21,6 +21,7 @@ server (`ttuyrmsh mcp`, Teams for Claude Code and other agents). The CLI
 | Unread / Chats / Meetings filters               | ✅ | ✅ | ✅ | ◐ `list_chats` query |
 | Mute, hide, mark unread                         | ✅ | ✅ | ✅ | — |
 | Nicknames and #tags for chats                   | — | ✅ | ✅ | — |
+| Icons for sections and groups                   | ✅ emoji, picture | — | ✅ only here | — |
 | New chat, group with a name                     | ✅ | ✅ | ✅ | — |
 | Members: add, remove, rename, leave             | ✅ | ✅ | ✅ | — |
 | Shared tab (files and links of a chat)          | ✅ | ✅ | ✅ | — |

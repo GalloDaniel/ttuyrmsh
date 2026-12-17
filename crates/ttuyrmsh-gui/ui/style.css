@@ -610,7 +610,14 @@ button.react { cursor: pointer; }
 }
 #chats > .sec:first-child { margin-top: 0; }
 .sec > .ico { width: 12px; height: 12px; margin-right: 2px; transition: transform .1s; flex: none; }
-.sec.shut > .ico { transform: rotate(-90deg); }
+.sec.shut > .ico:first-child { transform: rotate(-90deg); }
+.sec > .ico.own { width: 16px; height: 16px; margin-right: 4px; }
+.icon-grid { display: grid; grid-template-columns: repeat(8, 32px); gap: 2px; }
+.icon-grid button { width: 32px; height: 32px; display: grid; place-items: center; border-radius: 4px; color: var(--fg-icon); }
+.icon-grid button:hover { background: var(--hover); color: var(--fg); }
+.icon-grid button.on { background: var(--brand-bg); color: var(--brand); }
+.icon-grid .ico { width: 20px; height: 20px; }
+.icon-note { padding: 4px 6px 2px; font-size: 12px; color: var(--fg2); }
 .sec .t { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .sec .only { display: inline-flex; flex: none; margin-left: 4px; color: var(--fg3); }
 .sec .only .ico { width: 14px; height: 14px; }

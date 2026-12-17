@@ -692,6 +692,8 @@ fn main() {
             list::chat_unread,
             list::set_nick,
             list::set_tags,
+            list::icons,
+            list::set_icon,
             live::pick_files,
             paste::paste_image,
             paste::paste_files,
