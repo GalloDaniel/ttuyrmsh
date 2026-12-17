@@ -335,6 +335,15 @@ pub async fn send(
     }
     let sent = client.send_with_properties(&conv, &body, &s.display_name, &cmid, props).await.map_err(err)?;
     b.wake.notify_one();
+    // the chat list shows a new message ~0.2 s after Teams took it (measured
+    // 2026-12-17): that look finds nothing, and with the push up the next
+    // one may be minutes away
+    tauri::async_runtime::spawn(async move {
+        for ms in [500, 2500] {
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+            b.wake.notify_one();
+        }
+    });
     Ok(sent)
 }
 

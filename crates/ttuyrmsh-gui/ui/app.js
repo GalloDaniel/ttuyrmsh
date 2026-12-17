@@ -2396,7 +2396,7 @@ function drawEvent(m) {
 }
 
 function drawMessage(m, first) {
-  const row = el("div", "msg" + (m.mine ? " mine" : "") + (first ? " first" : "") + (m.pending ? " pending" : "") + (m.failed ? " failed" : ""));
+  const row = el("div", "msg" + (m.mine ? " mine" : "") + (first ? " first" : "") + (m.pending && !m.sent ? " pending" : "") + (m.failed ? " failed" : ""));
   row.msg = m;
   row.appendChild(avatar(m.sender || "?", "one"));
   const b = el("div", "bubble");
@@ -2424,7 +2424,7 @@ function drawMessage(m, first) {
     mark.appendChild(icon(name));
     meta.appendChild(mark);
   }
-  if (m.pending) meta.appendChild(el("span", "ed", t("Sending…")));
+  if (m.pending && !m.sent) meta.appendChild(el("span", "ed", t("Sending…")));
   if (m.failed) {
     const f = el("span", "fail", t("Failed to send"));
     f.title = m.failed;
@@ -3878,6 +3878,9 @@ async function deliver(chat, echo) {
       if (current === chat) drawToBar(chat);
     }
     await invoke("send", { conv: chat.id, html: echo.raw, people: echo.people, cmid: echo.cmid, reply: echo.reply, attachments: echo.attachments, atMs: null });
+    // Teams has it; still an echo until the sync brings Teams' own copy
+    echo.sent = true;
+    redrawEcho(chat, echo);
   } catch (e) {
     if (BENCH) invoke("ready", { what: `send failed: ${e}`, at: Date.now() });
     echo.pending = false;
