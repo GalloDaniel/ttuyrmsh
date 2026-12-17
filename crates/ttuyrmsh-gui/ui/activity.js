@@ -162,6 +162,6 @@ if (LIVE) {
     showFeed(false);
   }, true);
   listen("activity", loadFeed);
-  listen("synced", drawBell); // a chat read takes its mentions off the count
+  // "synced" comes through app.js: a chat read takes its mentions off the count
   loadFeed();
 }

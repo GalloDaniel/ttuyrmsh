@@ -3374,6 +3374,9 @@ listen("synced", ({ payload }) => {
   listed = true;
   chats = payload.chats;
   if (current) current = chats.find((c) => c.id === current.id) || current;
+  // from here, not a listener of its own: Tauri calls the listeners of one
+  // event in any order, and the count needs the new chats (activity.js)
+  if (typeof drawBell === "function") drawBell();
   drawChats();
   if (!current) return;
   const here = payload.messages.filter((m) => m.conv === current.id);
