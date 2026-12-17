@@ -11,7 +11,7 @@ function emojiImg(id, glyph, src) {
   const img = el("img", "emoji");
   img.alt = glyph;
   img.loading = "lazy";
-  if (!src) img.dataset.id = id;
+  if (id) img.dataset.id = id;
   img.src = src || emojiUrl(id);
   return img;
 }
@@ -44,15 +44,23 @@ function usedEmoji(e) {
 // ---- the picker ------------------------------------------------------------------
 
 let emojiGroups = null;  // names, in Teams' order
-let customList = null;   // the organization's own: [key, name, picture], asked once
+// the organization's own, asked once: [key, ":name:", name, name, false, picture]
+let customList = null;
+async function customEmoji() {
+  if (!LIVE) return [];
+  if (!customList) {
+    const list = await invoke("custom_emoji").catch(() => null); // asked again next time
+    if (!list) return [];
+    customList = list.map(([key, name, pic]) => [key, `:${name}:`, name, name, false, pic]);
+  }
+  return customList;
+}
 const GROUP_ICONS = ["smiley", "hand", "users-three", "paw-print", "pizza", "buildings", "lightbulb", "soccer-ball", "hash"];
 
-// `pick` gets [id, glyph, name, code, tones, picture]. `reacting`: for a
-// reaction (the organization's emoji too; they can't go in a message's text)
-async function emojiPicker(anchor, pick, reacting) {
+// `pick` gets [id, glyph, name, code, tones, picture]
+async function emojiPicker(anchor, pick) {
   if (!emojiGroups || emojiGroups.length < 2) emojiGroups = await invoke("emoji_groups", { lang: LANG }).catch(() => []);
-  if (reacting && LIVE && !customList) customList = await invoke("custom_emoji").catch(() => []);
-  const org = (reacting && customList || []).map(([key, name, pic]) => [key, name, name, name, false, pic]);
+  const org = await customEmoji();
   closeMenu();
   const pop = el("div", "menu emoji-pop");
   pop.id = "menu";
@@ -98,7 +106,7 @@ async function emojiPicker(anchor, pick, reacting) {
     body.replaceChildren(el("div", "emoji-h", title), list.length ? grid : el("div", "emoji-none", t("Nothing found")));
     body.scrollTop = 0;
   };
-  const recent = () => recentEmoji().filter((e) => reacting || !e[5]);
+  const recent = recentEmoji;
   const tabs = [
     ["clock", t("Recent"), async () => recent()],
     ...emojiGroups.map((title, n) => [emojiGroups.length > 1 ? GROUP_ICONS[n] || "smiley" : "smiley", title, () => invoke("emoji_group", { lang: LANG, n })]),
@@ -193,7 +201,7 @@ function insertEmoji(e) {
   const sel = getSelection();
   if (upTo(codeNode(), "pre, code")) return void document.execCommand("insertText", false, e[1]);
   const range = sel.rangeCount && compose.contains(sel.anchorNode) ? sel.getRangeAt(0) : null;
-  const img = emojiImg(e[0], e[1]);
+  const img = emojiImg(e[0], e[1], e[5]);
   if (range) {
     range.deleteContents();
     range.insertNode(img);
@@ -248,8 +256,13 @@ async function hintPopup() {
   const q = emojiQuery();
   if (!q) return closeHint();
   const mine = ++hintTurn;
-  const list = await invoke("emoji_find", { lang: LANG, q: q.q, most: 30 }).catch(() => []);
+  const [found, org] = await Promise.all([invoke("emoji_find", { lang: LANG, q: q.q, most: 30 }).catch(() => []), customEmoji()]);
   if (mine !== hintTurn) return;
+  // the organization's after an exact name of Teams', before the rest
+  const typed = q.q.toLowerCase();
+  const ours = org.filter((e) => e[3].toLowerCase().startsWith(typed)).slice(0, 10);
+  const exact = found.filter((e) => e[3] === typed);
+  const list = [...exact, ...ours, ...found.filter((e) => e[3] !== typed)];
   closeHint();
   if (!list.length) return;
   const pop = el("div", "menu emoji-hint");
@@ -259,8 +272,8 @@ async function hintPopup() {
   list.forEach((raw, i) => {
     const e = toned(raw);
     const b = el("button", "mi" + (i ? "" : " sel"));
-    b.appendChild(emojiImg(e[0], e[1]));
-    const name = el("span", "code"), hit = e[3].indexOf(low);
+    b.appendChild(emojiImg(e[0], e[1], e[5]));
+    const name = el("span", "code"), hit = e[3].toLowerCase().indexOf(low);
     if (hit < 0) name.textContent = `:${e[3]}:`;
     else name.append(":" + e[3].slice(0, hit), el("b", null, e[3].slice(hit, hit + low.length)), e[3].slice(hit + low.length) + ":");
     b.appendChild(name);
@@ -298,7 +311,7 @@ document.addEventListener("keydown", (e) => {
       if (i === emojiHint.at) b.scrollIntoView({ block: "nearest" });
     });
   } else if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") pickHint(emojiHint.at);
-  else if (e.key === ":" && emojiHint.list[0][3] === emojiHint.q.toLowerCase()) pickHint(0);
+  else if (e.key === ":" && emojiHint.list[0][3].toLowerCase() === emojiHint.q.toLowerCase()) pickHint(0);
   else if (e.key === "Escape") closeHint();
   else return;
   e.preventDefault();

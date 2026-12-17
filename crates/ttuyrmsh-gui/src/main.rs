@@ -447,6 +447,18 @@ pub(crate) fn media_url(url: &str) -> String {
     format!("{base}/{}", B64.encode(url))
 }
 
+/// Teams' media service for this account. The kept session tells it, as the
+/// first chat is drawn from the cache before we are connected.
+pub(crate) static AMS: OnceLock<String> = OnceLock::new();
+pub(crate) fn ams() -> Option<&'static str> {
+    if AMS.get().is_none() {
+        if let Some(a) = ttuyrmsh_core::session::Session::load().ok().and_then(|s| s.ams) {
+            let _ = AMS.set(a);
+        }
+    }
+    AMS.get().map(String::as_str)
+}
+
 /// An emoji's picture, served from our own folder (`live::media_response`).
 pub(crate) fn emoji_src(id: &str) -> Option<String> {
     ttuyrmsh_core::emoji::picture_url(id, 50)?;
@@ -478,6 +490,10 @@ fn images(src: &str) -> String {
                 }
                 None => out.push_str(alt),
             }
+        } else if let Some((id, src)) = attr(tag, "itemid").filter(|_| tag.contains(ttuyrmsh_core::html::CUSTOM_EMOJI)).and_then(|id| Some((id, reactions::custom_picture(id, ams())?))) {
+            // the organization's own
+            let name = id.split(';').next().unwrap_or(id);
+            out.push_str(&format!(r#"<img class="emoji" data-id="{id}" alt=":{name}:" title="{name}" loading="lazy" src="{}">"#, media_url(&src)));
         } else if let Some(url) = url.filter(|u| u.starts_with("https://")) {
             let shown = if media::is_teams_media(&url) { media::thumbnail_url(&url).unwrap_or_else(|| url.clone()) } else { url.clone() };
             let dim = |k| attr(tag, k).and_then(|v| v.parse::<u32>().ok()).map(|v| format!(r#" {k}="{v}""#)).unwrap_or_default();
@@ -729,6 +745,18 @@ mod tests {
         assert!(sent.contains("CodeBlockEditor") && sent.contains("a</span>:&nbsp;<span"), "{sent}");
         assert_eq!(sanitize(&sent), r#"<pre class="language-yaml"><code><span class="hljs-function">a</span>: <span class="hljs-string">b</span><br><span class="hljs-function">é</span>: <span class="hljs-string">"🙂"</span></code></pre>"#);
         assert_eq!(code_colors("yaml", "é: \"🙂\" # x"), [(0, 1, "hljs-function"), (3, 7, "hljs-string"), (8, 11, "hljs-comment")]);
+    }
+
+    #[test]
+    fn the_organizations_emoji_there_and_back() {
+        let _ = AMS.set("https://br-prod.asyncgw.teams.microsoft.com".into());
+        let sent = crate::live::outgoing(r#"<div>a <img class="emoji" data-id="cafe;0-brs-d1-00ff" alt=":cafe:" src="media://localhost/x"></div>"#);
+        assert!(sent.contains("schema.skype.com/CustomEmoji") && sent.contains(r#"itemid="cafe;0-brs-d1-00ff""#), "{sent}");
+        let shown = sanitize(&sent);
+        assert!(shown.contains(r#"class="emoji""#) && shown.contains(r#"data-id="cafe;0-brs-d1-00ff""#) && shown.contains(r#"alt=":cafe:""#) && !shown.contains("pic"), "{shown}");
+        // an edited message is sent with the same picture
+        let img = &sent[sent.find("<img").unwrap()..sent.find("</span>").unwrap()];
+        assert!(crate::live::outgoing(&shown).contains(img));
     }
 
     #[test]

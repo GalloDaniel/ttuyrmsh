@@ -91,6 +91,7 @@ MOCK = """
         return all.slice(-a.limit);
       }
       case "draft": return { html: a.html, cmid: "echo" + Date.now() };
+      case "custom_emoji": return [["cafezinho", "#8a5a3b"], ["deploy", "#2b9b62"], ["smilume", "#5b5fc7"]].map(([n, c], i) => [`${n};0-x-d1-0${i}`, n, "data:image/svg+xml," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><rect width="20" height="20" rx="4" fill="${c}"/><circle cx="10" cy="10" r="4" fill="white"/></svg>`)]);
       case "emoji_groups": return ["Smilies", "Hand gestures", "People", "Animals", "Food", "Travel and places", "Objects", "Activities", "Symbols"];
       case "emoji_group": return EMOJI;
       case "emoji_find": return EMOJI.filter((e) => e[3].startsWith(a.q) || e[2].toLowerCase().includes(a.q)).slice(0, a.most);

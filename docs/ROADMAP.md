@@ -709,7 +709,8 @@ there when the other needs it. Checked items are done in the GUI.
       and `:smi` in the box (`teams/src/emoji.rs`, `ui/emoji.js`). Each
       picture is fetched when it first shows (~2 KB) and kept in the cache
       folder; memory is the same as with the system's glyphs
-- [ ] GIFs and stickers in the picker; the organization's emoji in messages
+- [x] The organization's emoji in messages too (`CustomEmoji`)
+- [ ] GIFs and stickers in the picker
 - [x] Message menu: reply, edit (also ↑ in an empty box), delete, forward,
       copy text and link, save, pin, remind, mark unread, edit history
 - [x] Composer: formatting, mentions, attachments (files, pasted images),

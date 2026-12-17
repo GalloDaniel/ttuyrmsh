@@ -109,6 +109,9 @@ pub fn backend() -> Option<Arc<Backend>> {
         return None;
     };
     let ams = session.ams.clone();
+    if let Some(a) = &ams {
+        let _ = crate::AMS.set(a.clone());
+    }
     Some(Arc::new(Backend {
         ams,
         custom: Default::default(),
@@ -242,7 +245,7 @@ pub(crate) fn outgoing(html: &str) -> String {
     let clean = crate::marks::each_tag(&clean, |tag| {
         let tag = tag.strip_prefix("img")?;
         let alt = ttuyrmsh_core::html::decode_entities(crate::attr(tag, "alt").unwrap_or(""));
-        Some(ttuyrmsh_core::html::emoji_html(crate::attr(tag, "data-id").unwrap_or(""), &alt))
+        Some(ttuyrmsh_core::html::emoji_html(&ttuyrmsh_core::html::decode_entities(crate::attr(tag, "data-id").unwrap_or("")), &alt, crate::ams()))
     });
     let clean = if clean.trim_start().starts_with('<') { clean } else { format!("<p>{clean}</p>") };
     ttuyrmsh_core::code::finish(&clean)

@@ -571,7 +571,7 @@ impl Writer {
                 }
             }
             ("img", false) => {
-                let emoji = tag.contains("schema.skype.com/Emoji") || tag.contains("emoticon");
+                let emoji = tag.contains("schema.skype.com/Emoji") || tag.contains(CUSTOM_EMOJI) || tag.contains("emoticon");
                 match attr(tag, "alt").filter(|a| !a.is_empty()) {
                     // custom Teams emoticons carry a name: show it Slack-style
                     Some(alt) if emoji && alt.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') => {
@@ -1026,8 +1026,18 @@ fn emoji_table() -> &'static std::collections::HashMap<char, Vec<(String, &'stat
     })
 }
 
-/// One of Teams' emoji as it writes them in a message.
-pub fn emoji_html(id: &str, alt: &str) -> String {
+/// The kind of the organization's own emoji in a message.
+pub const CUSTOM_EMOJI: &str = "http://schema.skype.com/CustomEmoji";
+
+/// One of Teams' emoji as it writes them in a message; `id` may be one of
+/// the organization's (`name;object id`, its picture on `ams`).
+pub fn emoji_html(id: &str, alt: &str, ams: Option<&str>) -> String {
+    if let Some(src) = crate::reactions::custom_picture(id, ams) {
+        let (id, name) = (escape(id), escape(id.split(';').next().unwrap_or(id)));
+        return format!(
+            r#"<span title="{name}" type="{id}"><img itemscope="" itemtype="{CUSTOM_EMOJI}" itemid="{id}" src="{src}" alt="{name}" style="width:20px; height:20px"></span>"#
+        );
+    }
     let Some(src) = crate::emoji::picture_url(id, 20) else { return escape(alt) };
     let title = id.split_once('_').map_or(id, |(_, n)| n);
     let alt = escape(alt);
@@ -1092,7 +1102,7 @@ pub fn teams_emoji(html: &str) -> String {
             });
             match hit {
                 Some((j, id, alt)) => {
-                    out.push_str(&emoji_html(id, alt));
+                    out.push_str(&emoji_html(id, alt, None));
                     i = j;
                 }
                 None => {
@@ -1109,6 +1119,16 @@ pub fn teams_emoji(html: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_organizations_emoji() {
+        let ams = Some("https://br-prod.asyncgw.teams.microsoft.com");
+        let h = emoji_html("cafe_bom;0-brs-d1-00ff", ":cafe_bom:", ams);
+        assert_eq!(h, r#"<span title="cafe_bom" type="cafe_bom;0-brs-d1-00ff"><img itemscope="" itemtype="http://schema.skype.com/CustomEmoji" itemid="cafe_bom;0-brs-d1-00ff" src="https://br-prod.asyncgw.teams.microsoft.com/v1/objects/0-brs-d1-00ff/views/imgt2_anim" alt="cafe_bom" style="width:20px; height:20px"></span>"#);
+        assert_eq!(to_plain(&format!("<p>oi {h}</p>")), "oi :cafe_bom:");
+        // not an object id: only its text
+        assert_eq!(emoji_html("x;../y", "<x>", ams), "&lt;x&gt;");
+    }
 
     #[test]
     fn placeholder_quote_authors_get_a_name() {

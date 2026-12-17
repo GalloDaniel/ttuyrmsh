@@ -2472,7 +2472,7 @@ function drawMessage(m, first) {
       const add = el("button", "react add");
       add.title = t("More reactions");
       add.appendChild(icon("smiley"));
-      add.addEventListener("click", (e) => emojiPicker(e.currentTarget, (x) => toggleReaction(m, x[0], x[1], x[5]), true));
+      add.addEventListener("click", (e) => emojiPicker(e.currentTarget, (x) => toggleReaction(m, x[0], x[1], x[5])));
       r.appendChild(add);
     }
     reacts = r;
@@ -2537,7 +2537,7 @@ function actions(m) {
   const all = el("button", "qr");
   all.title = t("More reactions");
   all.appendChild(icon("smiley"));
-  all.addEventListener("click", (e) => emojiPicker(e.currentTarget, (x) => toggleReaction(m, x[0], x[1], x[5]), true));
+  all.addEventListener("click", (e) => emojiPicker(e.currentTarget, (x) => toggleReaction(m, x[0], x[1], x[5])));
   bar.appendChild(all);
   bar.appendChild(el("span", "sep"));
   // as Teams': yours offer Edit here, others' a quoted reply
