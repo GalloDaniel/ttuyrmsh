@@ -1137,7 +1137,9 @@ body.compact .chat .avatar { width: 28px; height: 28px; }
 .badge.Available { background: #6bb700; }
 .badge.Busy, .badge.InACall, .badge.InAMeeting, .badge.Presenting, .badge.Focusing { background: #c4314b; }
 .badge.DoNotDisturb { background: #c4314b; }
-.badge.DoNotDisturb::after { content: ""; position: absolute; left: 3px; right: 3px; top: 5px; height: 2px; background: #fff; border-radius: 1px; }
+/* Teams' dash, in the middle whatever the badge's size */
+.badge:is(.DoNotDisturb, .Presenting, .Focusing)::after { content: ""; position: absolute; inset: 0; margin: auto; width: 60%; height: 2px; background: #fff; border-radius: 1px; }
+.avatar.big .badge::after { height: 4px; border-radius: 2px; }
 .badge.Away, .badge.BeRightBack { background: #ffaa44; }
 .badge.Offline, .badge.PresenceUnknown { background: var(--pane); box-shadow: inset 0 0 0 1.5px #8a8886, 0 0 0 2px var(--pane); }
 .chat.on .badge, .chat:hover .badge { box-shadow: 0 0 0 2px var(--card); }
