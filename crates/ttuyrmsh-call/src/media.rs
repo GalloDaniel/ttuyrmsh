@@ -10,7 +10,7 @@ use libwebrtc::audio_source::native::NativeAudioSource;
 use libwebrtc::audio_source::AudioSourceOptions;
 use libwebrtc::audio_track::RtcAudioTrack;
 use libwebrtc::media_stream_track::MediaStreamTrack;
-use libwebrtc::peer_connection::{OfferOptions, PeerConnection};
+use libwebrtc::peer_connection::{AnswerOptions, OfferOptions, PeerConnection, PeerConnectionState};
 use libwebrtc::peer_connection_factory::native::PeerConnectionFactoryExt;
 use libwebrtc::peer_connection_factory::{IceServer, PeerConnectionFactory, RtcConfiguration};
 use libwebrtc::rtp_transceiver::{RtpTransceiverDirection, RtpTransceiverInit};
@@ -37,8 +37,11 @@ pub struct Offer {
 
 pub struct Media {
     factory: PeerConnectionFactory,
-    pub peer: PeerConnection,
-    _track: RtcAudioTrack,
+    config: RtcConfiguration,
+    peer: PeerConnection,
+    /// the one `peer` replaces, until it connects
+    old: Option<PeerConnection>,
+    track: RtcAudioTrack,
     source: Source,
     tone: Option<Arc<AtomicBool>>,
     offer: Option<Offer>,
@@ -61,7 +64,7 @@ impl Media {
         let factory = PeerConnectionFactory::default();
         let mut config = RtcConfiguration::default();
         config.ice_servers = vec![IceServer { urls: relay.urls(), username: relay.username.clone(), password: relay.password.clone() }];
-        let peer = factory.create_peer_connection(config).map_err(|e| anyhow!("call: audio: {e}"))?;
+        let peer = factory.create_peer_connection(config.clone()).map_err(|e| anyhow!("call: audio: {e}"))?;
         let (track, tone) = match source {
             Source::Device => {
                 if !factory.acquire_platform_adm() {
@@ -78,13 +81,13 @@ impl Media {
             }
         };
         factory.set_adm_playout_enabled(source == Source::Device);
-        Ok(Media { factory, peer, _track: track, source, tone, offer: None })
+        Ok(Media { factory, config, peer, old: None, track, source, tone, offer: None })
     }
 
     /// The offer for a new call: one audio line, in Teams' dialect.
     pub async fn offer(&mut self) -> Result<&Offer> {
         let init = RtpTransceiverInit { direction: RtpTransceiverDirection::SendRecv, stream_ids: vec!["microphone".into()], send_encodings: Vec::new() };
-        self.peer.add_transceiver(MediaStreamTrack::Audio(self._track.clone()), init).map_err(|e| anyhow!("call: audio: {e}"))?;
+        self.peer.add_transceiver(MediaStreamTrack::Audio(self.track.clone()), init).map_err(|e| anyhow!("call: audio: {e}"))?;
         let offer = self
             .peer
             .create_offer(OfferOptions { offer_to_receive_audio: true, ..OfferOptions::default() })
@@ -104,6 +107,66 @@ impl Media {
         let answer = sdp::to_browser_answer(teams_sdp, &offer.signaled, &offer.browser).map_err(|e| anyhow!("call: {e}"))?;
         let desc = SessionDescription::parse(&answer, SdpType::Answer).map_err(|e| anyhow!("call: answer: {e:?}"))?;
         self.peer.set_remote_description(desc).await.map_err(|e| anyhow!("call: answer: {e}"))
+    }
+
+    /// Answers an offer Teams makes during the call: our SDP, in its
+    /// dialect. We take its audio and refuse its video.
+    pub async fn answer(&mut self, teams_offer: &str, new_peer: bool) -> Result<String> {
+        let remote = sdp::from_teams_offer(teams_offer).map_err(|e| anyhow!("call: {e}"))?;
+        let fail = |what: &str, e: String| anyhow!("call: {what}: {e}");
+        let desc = SessionDescription::parse(&remote.browser_sdp, SdpType::Offer).map_err(|e| fail("Teams' offer", format!("{e:?}")))?;
+        let peer = if new_peer { self.factory.create_peer_connection(self.config.clone()).map_err(|e| fail("audio", e.to_string()))? } else { self.peer.clone() };
+        let answer = async {
+            peer.set_remote_description(desc).await.map_err(|e| fail("Teams' offer", e.to_string()))?;
+            for t in peer.transceivers() {
+                if matches!(t.receiver().track(), Some(MediaStreamTrack::Video(_))) {
+                    let _ = t.stop();
+                }
+            }
+            if new_peer {
+                peer.add_track(MediaStreamTrack::Audio(self.track.clone()), &["microphone"]).map_err(|e| fail("audio", e.to_string()))?;
+            }
+            let answer = peer.create_answer(AnswerOptions::default()).await.map_err(|e| fail("our answer", e.to_string()))?.to_string();
+            let desc = SessionDescription::parse(&answer, SdpType::Answer).map_err(|e| fail("our answer", format!("{e:?}")))?;
+            peer.set_local_description(desc).await.map_err(|e| fail("our answer", e.to_string()))?;
+            let mut numbers = rand::random::<u32>;
+            Ok(sdp::to_teams_answer(&answer, &remote, &mut numbers).map_err(|e| anyhow!("call: {e}"))?.sdp)
+        }
+        .await;
+        if new_peer {
+            match &answer {
+                // the old one plays until the new one connects
+                Ok(_) => {
+                    let replaced = std::mem::replace(&mut self.peer, peer);
+                    if self.old.is_none() {
+                        self.old = Some(replaced);
+                    } else {
+                        replaced.close();
+                    }
+                }
+                Err(_) => peer.close(),
+            }
+        }
+        answer
+    }
+
+    /// Closes the connection the current one replaced, once it can.
+    pub fn settle(&mut self) {
+        if self.peer.connection_state() == PeerConnectionState::Connected {
+            if let Some(old) = self.old.take() {
+                old.close();
+            }
+        }
+    }
+
+    /// The connection broke, and libwebrtc gave up on it.
+    pub fn failed(&self) -> bool {
+        self.peer.connection_state() == PeerConnectionState::Failed
+    }
+
+    /// The microphone off: what goes out is silence.
+    pub fn mute(&self, muted: bool) {
+        self.track.set_enabled(!muted);
     }
 
     pub async fn counts(&self) -> Counts {
@@ -134,6 +197,9 @@ impl Drop for Media {
             t.store(false, Ordering::Relaxed);
         }
         self.peer.close();
+        if let Some(old) = &self.old {
+            old.close();
+        }
         if self.source == Source::Device {
             self.factory.release_platform_adm();
         }

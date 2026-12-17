@@ -13,6 +13,8 @@ use anyhow::{anyhow, bail, Context, Result};
 use reqwest::Client;
 use serde_json::{json, Map, Value};
 
+use crate::log::Log;
+
 /// Where conversations are made.
 pub const EPCONV_URL: &str = "https://api-emea.flightproxy.teams.microsoft.com/api/v2/epconv";
 /// Teams' test call: a bot that records you and plays it back.
@@ -37,6 +39,9 @@ const CONVERSATION_LINKS: [&str; 11] = [
     "contentSharingUpdate",
     "contentSharingEnd",
 ];
+/// What we hear of a meeting before its media.
+const SUBSCRIBE_LINKS: [&str; 6] =
+    ["conversationEnd", "conversationUpdate", "localParticipantUpdate", "addParticipantSuccess", "addParticipantFailure", "receiveMessage"];
 const CALL_LINKS: [&str; 5] = ["progress", "mediaAnswer", "acceptance", "redirection", "end"];
 
 /// Us in a call.
@@ -101,6 +106,11 @@ impl Conversation {
     }
 }
 
+fn conversation_of(v: &Value) -> Result<Conversation> {
+    let controller = v["conversationController"].as_str().ok_or_else(|| anyhow!("call: no conversation in the answer"))?.to_string();
+    Ok(Conversation { controller, links: string_links(&v["links"]) })
+}
+
 fn string_links(v: &Value) -> BTreeMap<String, String> {
     v.as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect()
 }
@@ -109,18 +119,46 @@ fn link_map(names: &[&str], make: impl Fn(&str) -> String) -> Map<String, Value>
     names.iter().map(|n| (n.to_string(), Value::String(make(n)))).collect()
 }
 
-/// What we call: Teams' test bot, or people.
+/// A meeting, as its join link names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Meeting {
+    pub thread: String,
+    pub tenant: String,
+    pub organizer: String,
+}
+
+impl Meeting {
+    /// `https://<host>/l/meetup-join/<thread>/0?context={"Tid":…,"Oid":…}`
+    pub fn from_join_url(url: &str) -> Option<Meeting> {
+        let url = reqwest::Url::parse(url).ok()?;
+        let thread = ttuyrmsh_teams::calendar::meeting_chat(url.as_str())?;
+        let context = url.query_pairs().find(|(k, _)| k == "context")?.1.into_owned();
+        let context: Value = serde_json::from_str(&context).ok()?;
+        Some(Meeting { thread, tenant: context["Tid"].as_str()?.to_string(), organizer: context["Oid"].as_str()?.to_string() })
+    }
+
+    fn chat(&self) -> Value {
+        json!({ "threadId": self.thread, "messageId": "0" })
+    }
+
+    fn info(&self) -> Value {
+        json!({ "tenantId": self.tenant, "organizerId": self.organizer })
+    }
+}
+
+/// What we call: Teams' test bot, people, or a meeting we join.
 pub enum Target<'a> {
     Echo,
     /// a 1:1 (or group) call: (MRI, name) of each, and the chat's id
     People { callees: &'a [(String, String)], thread: &'a str },
+    Meeting(&'a Meeting),
 }
 
 /// The body that starts a call (`POST epconv`).
 pub fn epconv_body(from: &Participant, callbacks: &CallbackLinks, target: &Target, offer_sdp: &str, media_leg_id: &str) -> Value {
     let to: Vec<Value> = match target {
         Target::People { callees, .. } => callees.iter().map(|(id, name)| json!({ "id": id, "displayName": name })).collect(),
-        Target::Echo => Vec::new(),
+        Target::Echo | Target::Meeting(_) => Vec::new(),
     };
     let mut request = json!({
         "conversationType": null,
@@ -140,7 +178,12 @@ pub fn epconv_body(from: &Participant, callbacks: &CallbackLinks, target: &Targe
     }
     let group_chat = match target {
         Target::People { thread, .. } => json!({ "threadId": thread, "messageId": null }),
+        Target::Meeting(m) => m.chat(),
         Target::Echo => Value::Null,
+    };
+    let meeting_info = match target {
+        Target::Meeting(m) => m.info(),
+        _ => Value::Null,
     };
     json!({
         "conversationRequest": request,
@@ -152,7 +195,7 @@ pub fn epconv_body(from: &Participant, callbacks: &CallbackLinks, target: &Targe
         "endpointMetadata": { "holographicCapabilities": 3 },
         "groupContext": null,
         "groupChat": group_chat,
-        "meetingInfo": null,
+        "meetingInfo": meeting_info,
         "meetingData": null,
         "endpointState": {
             "endpointStateSequenceNumber": 2,
@@ -180,6 +223,94 @@ pub fn epconv_body(from: &Participant, callbacks: &CallbackLinks, target: &Targe
             },
         },
     })
+}
+
+/// The body that opens a meeting's conversation before joining its call
+/// (`POST epconv`; the join goes to the controller it answers).
+pub fn subscribe_body(from: &Participant, callbacks: &CallbackLinks, meeting: &Meeting) -> Value {
+    json!({
+        "conversationRequest": {
+            "roster": { "type": "Delta", "rosterUpdate": callbacks.conversation("rosterUpdate") },
+            "properties": {
+                "allowConversationWithoutHost": true,
+                "enableGroupCallEventMessages": true,
+                "enableGroupCallUpgradeMessage": false,
+                "enableGroupCallMeetupGeneration": false,
+            },
+            "links": link_map(&SUBSCRIBE_LINKS, |n| callbacks.conversation(n)),
+        },
+        "participants": { "from": from.wire() },
+        "groupChat": meeting.chat(),
+        "meetingInfo": meeting.info(),
+        "endpointState": {
+            "endpointStateSequenceNumber": 2,
+            "endpointProperties": { "additionalEndpointProperties": { "infoShownInReportMode": "FullInformation" } },
+        },
+    })
+}
+
+/// Tells the others whether our microphone is off.
+pub fn muted_body(from: &Participant, muted: bool, sequence: u32) -> Value {
+    json!({
+        "from": from.wire(),
+        "endpointState": {
+            "endpointStateSequenceNumber": sequence,
+            "endpointProperties": { "additionalEndpointProperties": { "infoShownInReportMode": "FullInformation" } },
+            "state": { "isMuted": muted },
+        },
+    })
+}
+
+/// Our answer to an offer Teams made during the call.
+pub fn media_answer_body(from: &Participant, callbacks: &CallbackLinks, answer_sdp: &str, media_leg_id: &str) -> Value {
+    json!({
+        "mediaAnswer": {
+            "callModalities": ["Audio"],
+            "sender": from.wire(),
+            "links": { "mediaAcknowledgement": callbacks.call("mediaAcknowledgement") },
+            "clientContentForMediaController": {
+                "controlVideoStreaming": callbacks.call("controlVideoStreaming"),
+                "csrcInfo": callbacks.call("csrcInfo"),
+            },
+            "mediaContent": {
+                "contentType": SDP_CONTENT_TYPE,
+                "blob": answer_sdp,
+                "clientLocation": "BR",
+                "mediaLegId": media_leg_id,
+            },
+        },
+    })
+}
+
+/// We could not answer Teams' offer.
+pub fn media_failure_body(from: &Participant, call_id: &str) -> Value {
+    json!({
+        "mediaNegotiationFailure": { "sender": from.wire(), "code": 488, "subCode": 3102, "phrase": "CallEndReasonMediaAnswerError" },
+        "debugContent": { "callId": call_id, "endpointId": from.endpoint_id },
+    })
+}
+
+/// An offer Teams makes during a call (`call/mediaRenegotiation`).
+pub struct Renegotiation {
+    pub sdp: String,
+    /// answered on a new peer connection, which takes the old one's place
+    pub new_peer: bool,
+    pub links: BTreeMap<String, String>,
+}
+
+impl Renegotiation {
+    pub fn from_body(body: &Value) -> Option<Renegotiation> {
+        let holder = if body.get("mediaContent").is_some() { body } else { body.as_object()?.values().find(|v| v.get("mediaContent").is_some())? };
+        let media = &holder["mediaContent"];
+        let yes = |k: &str| media[k].as_bool().unwrap_or(false);
+        let mut links = string_links(&body["links"]);
+        links.extend(string_links(&holder["links"]));
+        Some(Renegotiation {
+            sdp: media["blob"].as_str()?.to_string(),
+            new_peer: yes("newOffer") || yes("escalationOccurring") || yes("isTwoPartyToMultiPartyEscalation"),
+            links,
+        })
+    }
 }
 
 /// Adds Teams' test bot to the conversation (after the mixer answered).
@@ -238,18 +369,18 @@ pub struct Signaling {
     pub http: Client,
     pub token: String,
     chain_id: String,
+    log: Log,
 }
 
 impl Signaling {
-    pub fn new(http: Client, ic3_token: String) -> Self {
-        Signaling { http, token: ic3_token, chain_id: crate::uuid() }
+    pub fn new(http: Client, ic3_token: String, log: Log) -> Self {
+        Signaling { http, token: ic3_token, chain_id: crate::uuid(), log }
     }
 
-    pub async fn post(&self, what: &str, url: &str, body: Option<&Value>) -> Result<Value> {
-        let url = routed(url)?;
-        let mut req = self
+    fn request(&self, method: reqwest::Method, url: &str) -> Result<reqwest::RequestBuilder> {
+        Ok(self
             .http
-            .post(&url)
+            .request(method, routed(url)?)
             .bearer_auth(&self.token)
             .header("X-Microsoft-Skype-Chain-ID", &self.chain_id)
             .header("X-Microsoft-Skype-Message-ID", crate::uuid())
@@ -257,7 +388,20 @@ impl Signaling {
             .header("MS-Teams-Region", "de")
             .header("MS-Teams-Partition", "de01")
             .header("MS-Teams-Ring", "general")
-            .header("X-MS-Migration", "True");
+            .header("X-MS-Migration", "True"))
+    }
+
+    /// Waits on the conversation's long poll (Teams web keeps one open
+    /// during a call); the link to wait on next.
+    pub async fn poll(&self, url: &str) -> Result<Option<String>> {
+        let resp = self.request(reqwest::Method::GET, url)?.header("X-UseBatching", "1").send().await?.error_for_status()?;
+        let v: Value = resp.json().await.unwrap_or(Value::Null);
+        Ok(v["nextSubscribeUrl"].as_str().map(str::to_string))
+    }
+
+    pub async fn post(&self, what: &str, url: &str, body: Option<&Value>) -> Result<Value> {
+        let started = std::time::Instant::now();
+        let mut req = self.request(reqwest::Method::POST, url)?;
         req = match body {
             Some(b) => req.json(b),
             None => req.header("Content-Length", "0"),
@@ -265,6 +409,7 @@ impl Signaling {
         let resp = req.send().await.with_context(|| format!("call: {what}"))?;
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
+        self.log.body(&format!("-> {what}: HTTP {} in {} ms", status.as_u16(), started.elapsed().as_millis()), &serde_json::from_str(&text).unwrap_or(Value::Null));
         if !status.is_success() {
             let short: String = text.chars().take(300).collect();
             bail!("call: {what}: HTTP {status}: {short}");
@@ -274,9 +419,17 @@ impl Signaling {
 
     /// Starts the conversation; the answer has its controller and links.
     pub async fn create(&self, body: &Value) -> Result<Conversation> {
-        let v = self.post("starting the call", EPCONV_URL, Some(body)).await?;
-        let controller = v["conversationController"].as_str().ok_or_else(|| anyhow!("call: no conversation in the answer"))?.to_string();
-        Ok(Conversation { controller, links: string_links(&v["links"]) })
+        conversation_of(&self.post("starting the call", EPCONV_URL, Some(body)).await?)
+    }
+
+    /// Joins the call of a meeting we subscribed to. One already running
+    /// answers from the conversation that owns it: its links win.
+    pub async fn join(&self, subscribed: Conversation, body: &Value) -> Result<Conversation> {
+        let v = self.post("joining the meeting", &subscribed.controller, Some(body)).await?;
+        let Ok(joined) = conversation_of(&v) else { return Ok(subscribed) };
+        let mut links = subscribed.links;
+        links.extend(joined.links);
+        Ok(Conversation { controller: joined.controller, links })
     }
 }
 
@@ -339,6 +492,33 @@ mod tests {
         assert!(accept.starts_with("https://trouter.example/v4/f/abc/callAgent/call1/") && accept.ends_with("/call/acceptance/"));
         assert_eq!(b["callInvitation"]["mediaContent"]["blob"], "v=0");
         assert_eq!(echo_bot_body(&me(), Some("19:a_b@unq.gbl.spaces"), &cb)["participants"]["to"][0]["id"], ECHO_BOT_MRI);
+    }
+
+    #[test]
+    fn a_meeting_joins_by_its_link() {
+        let url = "https://teams.microsoft.com/l/meetup-join/19%3ameeting_x%40thread.v2/0?context=%7b%22Tid%22%3a%22t1%22%2c%22Oid%22%3a%22o1%22%7d";
+        let m = Meeting::from_join_url(url).unwrap();
+        assert_eq!(m, Meeting { thread: "19:meeting_x@thread.v2".into(), tenant: "t1".into(), organizer: "o1".into() });
+        assert_eq!(Meeting::from_join_url("https://teams.microsoft.com/l/meetup-join/19%3ax%40thread.v2/0"), None);
+        let cb = CallbackLinks::new("https://trouter.example/v4/f/abc/", "call1");
+        let b = epconv_body(&me(), &cb, &Target::Meeting(&m), "v=0", "leg");
+        assert_eq!(b["groupChat"], json!({ "threadId": "19:meeting_x@thread.v2", "messageId": "0" }));
+        assert_eq!(b["meetingInfo"], json!({ "tenantId": "t1", "organizerId": "o1" }));
+        assert!(b["participants"]["to"].as_array().unwrap().is_empty() && b["conversationRequest"].get("scenario").is_none());
+        let s = subscribe_body(&me(), &cb, &m);
+        assert!(s.get("callInvitation").is_none());
+        assert_eq!(s["conversationRequest"]["links"].as_object().unwrap().len(), 6);
+    }
+
+    #[test]
+    fn an_offer_during_the_call() {
+        let r = Renegotiation::from_body(&json!({ "mediaNegotiation": {
+            "links": { "mediaAnswer": "https://cc.skype.com/a", "rejection": "https://cc.skype.com/r" },
+            "mediaContent": { "blob": "v=0", "newOffer": true },
+        } }))
+        .unwrap();
+        assert_eq!((r.sdp.as_str(), r.new_peer, r.links["mediaAnswer"].as_str()), ("v=0", true, "https://cc.skype.com/a"));
+        assert!(Renegotiation::from_body(&json!({ "x": {} })).is_none());
     }
 
     #[test]

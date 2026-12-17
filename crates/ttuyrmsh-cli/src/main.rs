@@ -83,18 +83,27 @@ enum Cmd {
         #[arg(short = 'n', long, default_value_t = 30)]
         limit: u32,
     },
-    /// Teams' test call: a bot greets you, records a few seconds and plays them back
+    /// Audio calls: Teams' test call (a bot records you and plays it back), or a meeting
     #[cfg(feature = "calls")]
     Call {
-        /// Call the test bot (the only call there is for now)
-        #[arg(long)]
+        /// Call the test bot
+        #[arg(long, conflicts_with = "meeting")]
         test: bool,
-        /// Send a soft tone instead of the microphone, and play nothing
+        /// Join a meeting: its join link, or its chat (number from `chats`, or id). You only listen, unless --mic
         #[arg(long)]
+        meeting: Option<String>,
+        /// Join the meeting with the microphone on
+        #[arg(long, requires = "meeting")]
+        mic: bool,
+        /// Send a soft tone instead of the microphone, and play nothing
+        #[arg(long, conflicts_with = "mic")]
         tone: bool,
-        /// Seconds to stay once the call connects
-        #[arg(long, default_value_t = 25)]
-        seconds: u64,
+        /// Seconds to stay once the call connects [default: 50 (the bot plays you back from about 25 on), 4 hours in a meeting]
+        #[arg(long)]
+        seconds: Option<u64>,
+        /// Write what happens to this file, without names, ids or links (safe to pass on)
+        #[arg(long)]
+        log: Option<std::path::PathBuf>,
     },
     /// Follow new messages live (Ctrl+C to stop)
     Watch {
@@ -228,7 +237,9 @@ async fn main() -> Result<()> {
         Cmd::Chats { all, limit } => chats(&http, all, limit).await,
         Cmd::Read { chat, limit } => read(&http, &chat, limit).await,
         #[cfg(feature = "calls")]
-        Cmd::Call { test, tone, seconds } => call(&http, test, tone, seconds).await,
+        Cmd::Call { test: _, meeting: Some(m), mic, tone, seconds, log } => call_meeting(&http, &m, mic, tone, seconds.unwrap_or(4 * 3600), log).await,
+        #[cfg(feature = "calls")]
+        Cmd::Call { test, tone, seconds, log, .. } => call(&http, test, tone, seconds.unwrap_or(50), log).await,
         Cmd::Watch {
             interval,
             since_minutes,
@@ -749,10 +760,11 @@ async fn delete(http: &Client, chat: &str, message: &str) -> Result<()> {
 }
 
 #[cfg(feature = "calls")]
-async fn call(http: &Client, test: bool, tone: bool, seconds: u64) -> Result<()> {
-    use ttuyrmsh_call::{Source, Update};
+async fn call(http: &Client, test: bool, tone: bool, seconds: u64, log: Option<std::path::PathBuf>) -> Result<()> {
+    let log = call_log(log)?;
+    use ttuyrmsh_call::Source;
     if !test {
-        anyhow::bail!("only the test call for now: ttuyrmsh call --test");
+        anyhow::bail!("say which: ttuyrmsh call --test, or ttuyrmsh call --meeting <link or chat>");
     }
     let mut s = load(http).await?;
     s.ensure_fresh(http).await?;
@@ -777,14 +789,60 @@ async fn call(http: &Client, test: bool, tone: bool, seconds: u64) -> Result<()>
         }
     }
     let me = ttuyrmsh_call::Me { mri: s.me.clone(), display_name: s.display_name.clone(), skype_token: s.skype_token.clone(), ic3_token, echo_thread };
-    let (stop_tx, stop) = tokio::sync::watch::channel(false);
+    let source = if tone { Source::Tone } else { Source::Device };
+    eprintln!("test call (Enter: microphone on/off · Ctrl+C hangs up)");
+    ttuyrmsh_call::test_call(http.clone(), me, source, Duration::from_secs(seconds), call_keys(), log, call_news).await
+}
+
+#[cfg(feature = "calls")]
+async fn call_meeting(http: &Client, which: &str, mic: bool, tone: bool, seconds: u64, log: Option<std::path::PathBuf>) -> Result<()> {
+    let log = call_log(log)?;
+    use ttuyrmsh_call::{Meeting, Source};
+    let mut s = load(http).await?;
+    s.ensure_fresh(http).await?;
+    let url = if which.starts_with("https://") {
+        which.to_string()
+    } else {
+        ChatClient::new(http.clone(), &s).meeting_join_url(&resolve_chat(which)?).await?.context("this chat has no meeting")?
+    };
+    let meeting = Meeting::from_join_url(&url).context("not a meeting link I can read")?;
+    let ic3_token = s.token_for(http, ttuyrmsh_core::trouter::IC3_RESOURCE).await?;
+    let me = ttuyrmsh_call::Me { mri: s.me.clone(), display_name: s.display_name.clone(), skype_token: s.skype_token.clone(), ic3_token, echo_thread: None };
+    let source = if tone { Source::Tone } else { Source::Device };
+    eprintln!("meeting, microphone {} (Enter: on/off · Ctrl+C leaves)", if mic { "ON" } else { "off" });
+    ttuyrmsh_call::join_meeting(http.clone(), me, &meeting, source, !mic, Duration::from_secs(seconds), call_keys(), log, call_news).await
+}
+
+#[cfg(feature = "calls")]
+fn call_log(path: Option<std::path::PathBuf>) -> Result<ttuyrmsh_call::Log> {
+    path.map_or(Ok(ttuyrmsh_call::Log::default()), |p| ttuyrmsh_call::Log::to_file(&p))
+}
+
+/// The keys of a call: Enter turns the microphone on and off, Ctrl+C hangs up.
+#[cfg(feature = "calls")]
+fn call_keys() -> ttuyrmsh_call::Commands {
+    use ttuyrmsh_call::Command;
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let keys = tx.clone();
+    // a thread of its own: a read waiting for Enter must not hold the exit
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lines() {
+            if line.is_err() || keys.send(Command::ToggleMute).is_err() {
+                break;
+            }
+        }
+    });
     tokio::spawn(async move {
         let _ = tokio::signal::ctrl_c().await;
-        let _ = stop_tx.send(true);
+        let _ = tx.send(Command::HangUp);
     });
-    let source = if tone { Source::Tone } else { Source::Device };
-    eprintln!("test call (Ctrl+C hangs up)");
-    ttuyrmsh_call::test_call(http.clone(), me, source, Duration::from_secs(seconds), stop, |u| match u {
+    rx
+}
+
+#[cfg(feature = "calls")]
+fn call_news(u: ttuyrmsh_call::Update) {
+    use ttuyrmsh_call::Update;
+    match u {
         Update::Step(s) => eprintln!("· {s}"),
         Update::Counts(c) => eprintln!(
             "  sent {} · received {} packets ({} KB) · level {:.2} · energy {:.3}",
@@ -794,9 +852,9 @@ async fn call(http: &Client, test: bool, tone: bool, seconds: u64) -> Result<()>
             c.level_in,
             c.energy_in
         ),
+        Update::Muted(m) => eprintln!("· microphone {}", if m { "off" } else { "ON" }),
         Update::Ended(why) => eprintln!("call ended: {why}"),
-    })
-    .await
+    }
 }
 
 async fn watch(http: &Client, interval: u64, since_minutes: u64, notify: bool) -> Result<()> {
