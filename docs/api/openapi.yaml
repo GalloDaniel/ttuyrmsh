@@ -591,8 +591,10 @@ paths:
                         id: { type: string }
                         name: { type: string }
                         folderType: { enum: [Favorites, UserCreated, RecentChats, MeetingChats, MutedChats, QuickViews, TeamsAndChannels] }
-                        sortType: { type: string }
+                        sortType: { enum: [UserDefinedCustomOrder, MostRecent, NameAlphabetical, UnreadOnly] }
                         conversationFolderItems: { type: array, items: { type: object, properties: { conversationId: { type: string } } } }
+                        viewType: { enum: [All, UnreadOnly], description: "Left out: All. An older client kept UnreadOnly in `sortType`; `viewType`, when there, counts" }
+                        emojiMetadataId: { type: string }
                         isExpanded: { type: boolean }
                         isDeleted: { type: boolean }
     post:
@@ -635,6 +637,21 @@ paths:
     parameters:
       - { name: region, in: path, required: true, schema: { type: string } }
       - { name: folder, in: path, required: true, schema: { type: string } }
+    put:
+      tags: [Sections]
+      summary: Rename a section, change its order or what it shows
+      description: |
+        Only what is in the body changes (`folderName`, `sortType`,
+        `viewType`, `isExpanded`, `emojiMetadataId`). Chats takes an order
+        and a view, not a name. An empty name is a 400 `InvalidFolderName`.
+      x-ttuyrmsh: teams::update_folder
+      security: [{ aad: [] }]
+      requestBody:
+        content:
+          application/json:
+            example: { folderHierarchyVersion: 42, supportsAdditionalSystemGeneratedFolders: true, supportsSliceItems: true, folderName: Projects, sortType: MostRecent, viewType: UnreadOnly }
+      responses:
+        "200": { description: Changed. }
     delete:
       tags: [Sections]
       summary: Delete a section of yours (its chats go back to Chats)

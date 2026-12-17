@@ -736,7 +736,11 @@ there when the other needs it. Checked items are done in the GUI.
 - [x] Chat list: sections (Teams folders, collapsible), the Unread /
       Chats / Meetings chips, a filter by name or #tag (hidden chats only
       when filtering), the chat menu (read, unread, move to and remove from
-      a section, mute, hide, nickname, tags, copy link)
+      a section, mute, hide, nickname, tags, copy link), and a section's
+      own menu, as Teams' (its ⋯ under the mouse, or a right click): all
+      or unread only, custom order or most recent, rename, remove. They
+      are kept in Teams, so they follow to its own apps. Left out: the
+      section's emoji, and reordering chats by dragging
 - [x] Conversation: "↓ N new" when scrolled up, the "new messages" line
       (opening there), a click on a quote goes to it (older pages load
       until it shows), "Seen" (every 30 s while focused), who reacted (the
@@ -864,6 +868,9 @@ there when the other needs it. Checked items are done in the GUI.
         `unpinnedTime` and `historyHiddenTime` properties. Left out:
         "New section", reordering inside a section, and hiding the history
         before `historyHiddenTime` as Teams web does
+  - [ ] a section's own menu (`m` on its header), as the GUI's: unread only,
+        order, rename, remove (`teams::update_folder`, `delete_folder`). The
+        list already shows a section's order and "unread only"
   - [x] the pinned bar's menu: its ⋯ has Teams' "Show in chat", "Unpin for
         everyone" and "See all"; all pinned is a list (also `Alt+P`) where
         Enter goes to the message and `u` unpins. Teams web shows them in the

@@ -5,7 +5,7 @@
 use serde::Serialize;
 use serde_json::json;
 use tauri::{AppHandle, Manager};
-use ttuyrmsh_core::teams::{self, FolderAction, FolderKind, FolderSort};
+use ttuyrmsh_core::teams::{self, FolderAction, FolderChange, FolderKind, FolderSort};
 
 use crate::live::{client_of, err, live};
 use crate::App;
@@ -18,6 +18,8 @@ pub struct SectionRow {
     kind: &'static str,
     /// "recent", "custom" or "alpha"
     sort: &'static str,
+    /// only its unread chats show
+    unread: bool,
     items: Vec<String>,
 }
 
@@ -45,7 +47,7 @@ pub async fn sections(h: AppHandle) -> Result<Vec<SectionRow>, String> {
                 FolderSort::Alphabetical => "alpha",
             };
             let name = if kind == "recent" { "Chats".to_string() } else { f.name };
-            Some(SectionRow { id: f.id, name, kind, sort, items: f.items })
+            Some(SectionRow { id: f.id, name, kind, sort, unread: f.unread_only, items: f.items })
         })
         .collect())
 }
@@ -57,6 +59,32 @@ pub async fn section_new(h: AppHandle, name: String) -> Result<String, String> {
     let b = live(&app)?;
     let mut s = b.session.lock().await;
     teams::add_folder(&b.http, &mut s, &name).await.map_err(err)
+}
+
+/// The section's menu: a new name, another order ("recent", "custom"), or
+/// only its unread chats. What is left out stays.
+#[tauri::command]
+pub async fn section_change(h: AppHandle, id: String, name: Option<String>, sort: Option<String>, unread: Option<bool>) -> Result<(), String> {
+    let sort = match sort.as_deref() {
+        None => None,
+        Some("recent") => Some(FolderSort::MostRecent),
+        Some("custom") => Some(FolderSort::Custom),
+        Some(other) => return Err(format!("no such order: {other}")),
+    };
+    let app = h.state::<App>();
+    let b = live(&app)?;
+    let mut s = b.session.lock().await;
+    let change = FolderChange { name, sort, unread_only: unread };
+    teams::update_folder(&b.http, &mut s, &id, &change).await.map_err(err)
+}
+
+/// A section away; its chats go back to Chats.
+#[tauri::command]
+pub async fn section_delete(h: AppHandle, id: String) -> Result<(), String> {
+    let app = h.state::<App>();
+    let b = live(&app)?;
+    let mut s = b.session.lock().await;
+    teams::delete_folder(&b.http, &mut s, &id).await.map_err(err)
 }
 
 /// Out of section `from` and into `to` (none: back to Chats).

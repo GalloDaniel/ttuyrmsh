@@ -393,6 +393,7 @@ button.react { cursor: pointer; }
 .mi { display: flex; align-items: center; gap: 4px; width: 100%; min-height: 32px; text-align: left; padding: 0 6px; border-radius: 4px; white-space: nowrap; color: var(--fg); }
 .mi > .ico { width: 20px; height: 20px; margin-right: 4px; color: var(--fg-icon); flex: none; }
 .mi.danger > .ico { color: var(--red); }
+.mh { padding: 6px 8px 2px; font-size: 12px; line-height: 16px; font-weight: 600; color: var(--fg2); }
 .mi .lbl { flex: 1; }
 .mi .chev { width: 16px; height: 16px; color: var(--fg-icon); margin-left: 16px; }
 .mi.open { background: var(--hover); }
@@ -607,8 +608,14 @@ button.react { cursor: pointer; }
   font-size: 14px; color: var(--fg2); cursor: pointer; -webkit-user-select: none; user-select: none;
 }
 #chats > .sec:first-child { margin-top: 0; }
-.sec .ico { width: 12px; height: 12px; margin-right: 2px; transition: transform .1s; }
-.sec.shut .ico { transform: rotate(-90deg); }
+.sec > .ico { width: 12px; height: 12px; margin-right: 2px; transition: transform .1s; flex: none; }
+.sec.shut > .ico { transform: rotate(-90deg); }
+.sec .t { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.sec .only { display: inline-flex; flex: none; margin-left: 4px; color: var(--fg3); }
+.sec .only .ico { width: 14px; height: 14px; }
+.sec .more { display: none; flex: none; width: 24px; height: 24px; margin: 0 8px 0 auto; color: var(--fg-icon); background: none; }
+.sec:hover .more { display: inline-flex; }
+.sec:hover .count { display: none; }
 .sec .count {
   margin: 0 12px 0 auto; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 999px; text-align: center;
   background: var(--brand); color: var(--on-brand); font-size: 10px; font-weight: 600; line-height: 16px;

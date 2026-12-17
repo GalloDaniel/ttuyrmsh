@@ -101,7 +101,7 @@ impl App {
                 RecentChats => "Chats".to_string(),
                 _ => f.name.clone(),
             };
-            result.push(Section { id: f.id.clone(), name, convs });
+            result.push(Section { id: f.id.clone(), name, unread_only: f.unread_only, convs });
         }
         result
     }
@@ -136,10 +136,36 @@ impl App {
         for (n, sec) in self.sections().iter().enumerate() {
             rows.push(ListRow::Header(n));
             if !self.collapsed.contains(&sec.id) {
-                rows.extend(sec.convs.iter().map(|&i| ListRow::Conv(i)));
+                rows.extend(sec.convs.iter().filter(|&&i| !sec.unread_only || self.unread_or_open(&self.convs[i].id)).map(|&i| ListRow::Conv(i)));
             }
         }
         rows
+    }
+
+    /// What a section with "Unread only" shows: the open chat stays in it
+    /// until another one opens.
+    fn unread_or_open(&self, id: &str) -> bool {
+        self.unread.contains(id) || self.mentioned.contains(id) || self.open.as_deref() == Some(id)
+    }
+
+    /// `handle`, with the pick kept on its chat: in a section that shows
+    /// only unread chats, rows come and go as chats are read.
+    pub(super) fn step(&mut self, msg: Msg) {
+        if !self.folders.iter().any(|f| f.unread_only) {
+            return self.handle(msg);
+        }
+        let (picked, at, open) = (self.selected_id(), self.list_state.selected(), self.open.clone());
+        self.handle(msg);
+        let follow = if self.open != open {
+            self.open.clone()
+        } else if self.list_state.selected() == at {
+            picked
+        } else {
+            None
+        };
+        if follow.is_some() && self.selected_id() != follow {
+            self.select_id(follow.as_deref());
+        }
     }
 
     pub(super) fn selected_row(&self) -> Option<ListRow> {
@@ -407,6 +433,9 @@ impl App {
                             Span::styled(if open { "▾ " } else { "▸ " }, dim),
                             Span::styled(fit(&sec.name, inner.saturating_sub(8)).trim_end().to_string(), Style::new().fg(Color::Rgb(170, 170, 200)).add_modifier(Modifier::BOLD)),
                         ];
+                        if sec.unread_only {
+                            spans.push(Span::styled(" · unread", dim));
+                        }
                         if unread > 0 && !open {
                             spans.push(Span::styled(format!("  ● {unread}"), Style::new().fg(Color::Cyan)));
                         }

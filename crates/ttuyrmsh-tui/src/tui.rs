@@ -271,6 +271,8 @@ enum ListRow {
 struct Section {
     id: String,
     name: String,
+    /// "Unread only": `App::rows` leaves its read chats out
+    unread_only: bool,
     convs: Vec<usize>,
 }
 
@@ -1017,9 +1019,9 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
         let Some(msg) = rx.recv().await else {
             break Ok(());
         };
-        app.handle(msg);
+        app.step(msg);
         while let Ok(msg) = rx.try_recv() {
-            app.handle(msg);
+            app.step(msg);
         }
         app.maybe_load_older();
         if app.quit {

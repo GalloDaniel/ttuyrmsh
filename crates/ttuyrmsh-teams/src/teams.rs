@@ -40,18 +40,30 @@ pub struct Folder {
     pub name: String,
     pub kind: FolderKind,
     pub sort: FolderSort,
+    /// "Unread only" of the section's View
+    pub unread_only: bool,
     /// conversation ids, in the user's order
     pub items: Vec<String>,
     pub expanded: bool,
 }
 
-/// The user's chat list sections, in their order.
-pub async fn folders(http: &Client, session: &mut Session) -> Result<Vec<Folder>> {
-    let token = session.token_for(http, CSA_RESOURCE).await?;
-    let url = format!(
+/// The sections' address, or one section's.
+fn folders_url(session: &Session, id: Option<&str>) -> String {
+    let base = format!(
         "https://teams.microsoft.com/api/csa/{}/api/v1/teams/users/me/conversationFolders?supportsAdditionalSystemGeneratedFolders=true&supportsSliceItems=true",
         session.api_region()
     );
+    let mut url = reqwest::Url::parse(&base).expect("a fixed address");
+    if let (Some(id), Ok(mut path)) = (id, url.path_segments_mut()) {
+        path.push(id);
+    }
+    url.into()
+}
+
+/// The user's chat list sections, in their order.
+pub async fn folders(http: &Client, session: &mut Session) -> Result<Vec<Folder>> {
+    let token = session.token_for(http, CSA_RESOURCE).await?;
+    let url = folders_url(session, None);
     let v = get(http, &url, &token).await?;
     Ok(parse_folders(&v))
 }
@@ -81,10 +93,7 @@ impl FolderAction<'_> {
 /// current `folderHierarchyVersion`, so they are read first.
 pub async fn change_folders(http: &Client, session: &mut Session, actions: &[FolderAction<'_>]) -> Result<()> {
     let token = session.token_for(http, CSA_RESOURCE).await?;
-    let url = format!(
-        "https://teams.microsoft.com/api/csa/{}/api/v1/teams/users/me/conversationFolders?supportsAdditionalSystemGeneratedFolders=true&supportsSliceItems=true",
-        session.api_region()
-    );
+    let url = folders_url(session, None);
     let version = get(http, &url, &token).await?["folderHierarchyVersion"].clone();
     let body = json!({
         "folderHierarchyVersion": version,
@@ -108,10 +117,7 @@ pub async fn add_folder(http: &Client, session: &mut Session, name: &str) -> Res
         bail!("a section needs a name");
     }
     let token = session.token_for(http, CSA_RESOURCE).await?;
-    let url = format!(
-        "https://teams.microsoft.com/api/csa/{}/api/v1/teams/users/me/conversationFolders?supportsAdditionalSystemGeneratedFolders=true&supportsSliceItems=true",
-        session.api_region()
-    );
+    let url = folders_url(session, None);
     let before = get(http, &url, &token).await?;
     let known: Vec<String> = parse_folders(&before).into_iter().map(|f| f.id).collect();
     let body = json!({
@@ -125,13 +131,7 @@ pub async fn add_folder(http: &Client, session: &mut Session, name: &str) -> Res
     let status = resp.status();
     let text = resp.text().await.unwrap_or_default();
     if !status.is_success() {
-        let v: Value = serde_json::from_str(&text).unwrap_or_default();
-        match v["error"]["errorCode"].as_str() {
-            Some("DuplicateFolderNamesNotAllowed") => bail!("there is a section with that name already"),
-            Some("MaxFolderThreshold") => bail!("Teams allows no more sections"),
-            Some("InvalidFolderName") => bail!("Teams won't take that name"),
-            _ => bail!("new section: HTTP {status}: {text}"),
-        }
+        bail!("{}", folder_refusal(&text).unwrap_or_else(|| format!("new section: HTTP {status}: {text}")));
     }
     let after: Value = serde_json::from_str(&text).context("new section: the answer")?;
     parse_folders(&after)
@@ -141,15 +141,73 @@ pub async fn add_folder(http: &Client, session: &mut Session, name: &str) -> Res
         .context("new section: not in Teams' answer")
 }
 
+/// Why Teams said no to a section, when it is something to tell.
+fn folder_refusal(body: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(body).ok()?;
+    let why = match v["error"]["errorCode"].as_str()? {
+        "DuplicateFolderNamesNotAllowed" => "there is a section with that name already",
+        "MaxFolderThreshold" => "Teams allows no more sections",
+        "InvalidFolderName" => "Teams won't take that name",
+        "SystemGeneratedFolderReadOnly" => "Teams keeps this section as it is",
+        _ => return None,
+    };
+    Some(why.to_string())
+}
+
+/// What changes in a section; what is `None` stays as it is.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct FolderChange {
+    pub name: Option<String>,
+    pub sort: Option<FolderSort>,
+    pub unread_only: Option<bool>,
+}
+
+impl FolderChange {
+    fn json(&self, version: &Value) -> Value {
+        let mut v = json!({
+            "folderHierarchyVersion": version,
+            "supportsAdditionalSystemGeneratedFolders": true,
+            "supportsSliceItems": true,
+        });
+        if let Some(name) = &self.name {
+            v["folderName"] = json!(name.trim());
+        }
+        if let Some(sort) = self.sort {
+            v["sortType"] = json!(match sort {
+                FolderSort::MostRecent => "MostRecent",
+                FolderSort::Custom => "UserDefinedCustomOrder",
+                FolderSort::Alphabetical => "NameAlphabetical",
+            });
+        }
+        if let Some(only) = self.unread_only {
+            v["viewType"] = json!(if only { "UnreadOnly" } else { "All" });
+        }
+        v
+    }
+}
+
+/// Renames a section, or changes its order or what it shows.
+pub async fn update_folder(http: &Client, session: &mut Session, id: &str, change: &FolderChange) -> Result<()> {
+    if change.name.as_ref().is_some_and(|n| n.trim().is_empty()) {
+        bail!("a section needs a name");
+    }
+    let token = session.token_for(http, CSA_RESOURCE).await?;
+    let version = get(http, &folders_url(session, None), &token).await?["folderHierarchyVersion"].clone();
+    let resp = http.put(folders_url(session, Some(id))).bearer_auth(&token).json(&change.json(&version)).send().await?;
+    let status = resp.status();
+    if !status.is_success() {
+        let text = resp.text().await.unwrap_or_default();
+        bail!("{}", folder_refusal(&text).unwrap_or_else(|| format!("section: HTTP {status}: {text}")));
+    }
+    Ok(())
+}
+
 /// Takes a section of yours away (its chats go back to Chats).
 pub async fn delete_folder(http: &Client, session: &mut Session, id: &str) -> Result<()> {
     let token = session.token_for(http, CSA_RESOURCE).await?;
-    let list = format!(
-        "https://teams.microsoft.com/api/csa/{}/api/v1/teams/users/me/conversationFolders?supportsAdditionalSystemGeneratedFolders=true&supportsSliceItems=true",
-        session.api_region()
-    );
+    let list = folders_url(session, None);
     let version = get(http, &list, &token).await?["folderHierarchyVersion"].clone();
-    let url = list.replace("conversationFolders?", &format!("conversationFolders/{id}?"));
+    let url = folders_url(session, Some(id));
     let body = json!({ "folderHierarchyVersion": version, "supportsAdditionalSystemGeneratedFolders": true, "supportsSliceItems": true });
     let resp = http.delete(&url).bearer_auth(&token).json(&body).send().await?;
     let status = resp.status();
@@ -184,6 +242,12 @@ fn parse_folders(v: &Value) -> Vec<Folder> {
                     "UserDefinedCustomOrder" => FolderSort::Custom,
                     "NameAlphabetical" => FolderSort::Alphabetical,
                     _ => FolderSort::MostRecent,
+                },
+                // an older client kept it as a kind of sort; a view, when
+                // there is one, is what counts
+                unread_only: match f["viewType"].as_str() {
+                    Some(view) => view == "UnreadOnly",
+                    None => f["sortType"] == "UnreadOnly",
                 },
                 items: f["conversationFolderItems"]
                     .as_array()
@@ -568,5 +632,36 @@ mod tests {
         assert_eq!(f[0].sort, FolderSort::Custom);
         assert_eq!(f[0].items, ["48:notes", "19:x"]);
         assert_eq!(f[1].sort, FolderSort::MostRecent);
+        assert!(f[1].unread_only && !f[0].unread_only);
+    }
+
+    #[test]
+    fn a_view_counts_more_than_the_old_unread_sort() {
+        let v = json!({ "conversationFolders": [
+            {"id": "a", "folderType": "RecentChats", "sortType": "UnreadOnly", "viewType": "All"},
+            {"id": "b", "folderType": "UserCreated", "sortType": "MostRecent", "viewType": "UnreadOnly"},
+        ]});
+        assert_eq!(parse_folders(&v).iter().map(|f| f.unread_only).collect::<Vec<_>>(), [false, true]);
+    }
+
+    #[test]
+    fn a_section_change_says_only_what_changes() {
+        let keys = |c: FolderChange| {
+            let mut v = c.json(&json!(42));
+            assert_eq!(v["folderHierarchyVersion"], 42);
+            let v = v.as_object_mut().unwrap();
+            v.retain(|k, _| !k.starts_with("supports") && k != "folderHierarchyVersion");
+            json!(v)
+        };
+        assert_eq!(keys(FolderChange { name: Some(" Projects ".into()), ..Default::default() }), json!({"folderName": "Projects"}));
+        assert_eq!(keys(FolderChange { sort: Some(FolderSort::Custom), ..Default::default() }), json!({"sortType": "UserDefinedCustomOrder"}));
+        assert_eq!(keys(FolderChange { unread_only: Some(true), ..Default::default() }), json!({"viewType": "UnreadOnly"}));
+        assert_eq!(keys(FolderChange { unread_only: Some(false), ..Default::default() }), json!({"viewType": "All"}));
+    }
+
+    #[test]
+    fn a_refused_section_name_says_why() {
+        assert_eq!(folder_refusal(r#"{"error":{"errorCode":"InvalidFolderName"}}"#).as_deref(), Some("Teams won't take that name"));
+        assert_eq!(folder_refusal("<html>"), None);
     }
 }

@@ -17,6 +17,7 @@ server (`ttuyrmsh mcp`, Teams for Claude Code and other agents). The CLI
 | Unread, read receipts ("Seen")                  | ✅ | ✅ | ✅ | — |
 | Sections (Favorites, your own), move, reorder   | ✅ | ✅ | ✅ | — |
 | New section                                     | ✅ | ✅ | ✅ | — |
+| Section menu: unread only, sort, rename, remove | ✅ | ◐ shows it | ✅ | — |
 | Unread / Chats / Meetings filters               | ✅ | ✅ | ✅ | ◐ `list_chats` query |
 | Mute, hide, mark unread                         | ✅ | ✅ | ✅ | — |
 | Nicknames and #tags for chats                   | — | ✅ | ✅ | — |

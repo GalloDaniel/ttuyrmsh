@@ -303,6 +303,8 @@ function sectionLists() {
       else if (sec.sort === "alpha") list.sort((x, y) => x.title.localeCompare(y.title));
     }
     list.forEach((c) => placed.add(c.id));
+    // "Unread only": the open chat stays till another one opens, as Teams
+    if (sec.unread) list = list.filter((c) => c.unread || c === current);
     return { sec, list };
   });
 }
@@ -333,7 +335,19 @@ function drawChats() {
     const unread = collapsed.has(sec.id) ? list.filter((c) => c.unread).length : 0;
     const head = el("li", "sec" + (collapsed.has(sec.id) ? " shut" : "") + (unread ? " unread" : ""));
     head.dataset.sec = sec.id;
-    head.append(icon("caret-down"), el("span", null, secName(sec)));
+    head.append(icon("caret-down"), el("span", "t", secName(sec)));
+    if (sec.unread) {
+      const only = el("span", "only");
+      only.title = t("Unread only");
+      only.appendChild(icon("funnel-simple"));
+      head.appendChild(only);
+    }
+    if (LIVE) {
+      const more = el("button", "icon-btn more");
+      more.title = t("More options");
+      more.appendChild(icon("dots-three"));
+      head.appendChild(more);
+    }
     if (unread) head.appendChild(el("span", "count", String(unread)));
     frag.appendChild(head);
     if (!collapsed.has(sec.id)) for (const c of list) frag.appendChild(chatRow(c));
@@ -352,6 +366,8 @@ $("chats").addEventListener("click", (e) => {
   const sec = e.target.closest(".sec");
   if (sec) {
     const id = sec.dataset.sec;
+    const more = e.target.closest(".more");
+    if (more) return sectionMenu(sections.find((x) => x.id === id), more);
     collapsed.has(id) ? collapsed.delete(id) : collapsed.add(id);
     localStorage.setItem("collapsed", JSON.stringify([...collapsed]));
     drawChats();
@@ -364,6 +380,12 @@ function chatContext(e) {
   chatMenu(chats.find((c) => c.id === li.dataset.id), { x: e.clientX, y: e.clientY });
 }
 $("chats").addEventListener("contextmenu", chatContext);
+$("chats").addEventListener("contextmenu", (e) => {
+  const sec = e.target.closest(".sec");
+  if (!sec) return;
+  e.preventDefault();
+  if (LIVE) sectionMenu(sections.find((x) => x.id === sec.dataset.sec), { x: e.clientX, y: e.clientY });
+});
 
 $("filter").addEventListener("input", drawChats);
 $("filter").addEventListener("keydown", (e) => {
@@ -506,6 +528,76 @@ async function loadSections() {
   }
 }
 
+// ---- a section's menu, as Teams': what it shows, its order, its name ---------
+// Chats has no name of its own nor an order to make: only what it shows.
+function sectionMenu(sec, anchor) {
+  if (!sec) return;
+  const pick = (label, on, change) => ({ label, icon: on ? "check" : el("span", "ico"), act: () => on || changeSection(sec, change) });
+  const yours = sec.kind !== "recent";
+  showMenu([
+    el("div", "mh", t("View")),
+    pick(t("All"), !sec.unread, { unread: false }),
+    pick(t("Unread only"), sec.unread, { unread: true }),
+    ...(yours ? [
+      el("div", "mh", t("Sort")),
+      pick(t("Custom"), sec.sort === "custom", { sort: "custom" }),
+      pick(t("Most recent"), sec.sort === "recent", { sort: "recent" }),
+      "-",
+      { icon: "pencil-simple", label: t("Rename section"), act: () => renameSection(sec) },
+      { icon: "trash", label: t("Remove section"), act: () => removeSection(sec) },
+    ] : []),
+  ], anchor);
+}
+
+// at once here, then on the server; put back if it says no
+async function changeSection(sec, change) {
+  const id = sec.id;
+  const keep = Object.fromEntries(Object.keys(change).map((k) => [k, sec[k]]));
+  Object.assign(sec, change);
+  drawChats();
+  try {
+    await invoke("section_change", { id, ...change });
+  } catch (e) {
+    // the list may have been read again meanwhile
+    const now = sections.find((x) => x.id === id);
+    if (now) Object.assign(now, keep);
+    drawChats();
+    toast(t("Couldn't do it: {0}", { 0: e }));
+  }
+}
+
+function renameSection(sec) {
+  modal(t("Rename section"), (card, close) => {
+    const input = el("input", "field");
+    input.value = secName(sec);
+    input.maxLength = 50;
+    card.appendChild(input);
+    const ok = buttons(card, close, t("Save"), () => {
+      const name = input.value.trim();
+      if (name && name !== secName(sec)) changeSection(sec, { name });
+    });
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") ok.click();
+    });
+    setTimeout(() => input.select(), 0);
+  });
+}
+
+function removeSection(sec) {
+  confirmDialog(t("Remove section {0}? Its chats go back to Chats.", { 0: secName(sec) }), t("Remove"), async () => {
+    const at = sections.findIndex((x) => x.id === sec.id);
+    sections = sections.filter((x) => x.id !== sec.id);
+    drawChats();
+    try {
+      await invoke("section_delete", { id: sec.id });
+    } catch (e) {
+      if (!sections.some((x) => x.id === sec.id)) sections.splice(at, 0, sec);
+      drawChats();
+      toast(t("Couldn't do it: {0}", { 0: e }));
+    }
+  });
+}
+
 // ---- conversation ----------------------------------------------------------
 // A window of at most WINDOW messages is in the page; what scrolls far away
 // is let go and read back from the disk cache when scrolled to again.
@@ -543,8 +635,11 @@ async function openChat(id) {
   restoreDraft(c);
   atOldest = false;
   atNewest = true;
-  for (const li of $("chats").children) li.classList.toggle("on", li.dataset.id === id);
-  drawStrip();
+  if (sections.some((x) => x.unread)) drawChats(); // the one left, now read, goes
+  else {
+    for (const li of $("chats").children) li.classList.toggle("on", li.dataset.id === id);
+    drawStrip();
+  }
   $("empty").hidden = true;
   $("conv").hidden = false;
   $("conv-title").textContent = c.title;

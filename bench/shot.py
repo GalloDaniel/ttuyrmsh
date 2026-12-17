@@ -184,9 +184,9 @@ MOCK = """
         return a.server ? { hits: hits.slice(0, 1), total: 7 } : { hits, total: hits.length };
       }
       case "sections": return [
-        { id: "fav", name: "Favorites", kind: "favorites", sort: "custom", items: ["19:ana_me@unq.gbl.spaces"] },
-        { id: "proj", name: "Projeto Lume", kind: "user", sort: "recent", items: ["19:design@thread.v2", "19:meeting_x@thread.v2"] },
-        { id: "recent", name: "Chats", kind: "recent", sort: "recent", items: [] },
+        { id: "fav", name: "Favorites", kind: "favorites", sort: "custom", unread: false, items: ["19:ana_me@unq.gbl.spaces"] },
+        { id: "proj", name: "Projeto Lume", kind: "user", sort: "recent", unread: false, items: ["19:design@thread.v2", "19:meeting_x@thread.v2"] },
+        { id: "recent", name: "Chats", kind: "recent", sort: "recent", unread: false, items: [] },
       ];
       default: return null;
     }
@@ -219,6 +219,15 @@ SCENES = {
   await new Promise((r) => setTimeout(r, 100));
   const box = $("messages");
   box.scrollTop = box.scrollHeight;
+  return true;
+})()
+""",
+    "sectionmenu": """
+(async () => {
+  closeMention();
+  const more = document.querySelector('[data-sec="proj"] .more');
+  more.style.display = "inline-flex"; // as under the mouse
+  more.click();
   return true;
 })()
 """,
