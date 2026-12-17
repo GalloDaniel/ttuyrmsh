@@ -9,6 +9,9 @@
 //! a whitelist) before the page sees it, the page's CSP forbids inline
 //! script, and the window cannot navigate away from the app.
 
+// a window, not a terminal with one, on Windows
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod alerts;
 mod claude;
 mod find;
@@ -406,9 +409,11 @@ pub(crate) fn link_cards(cards: Vec<ttuyrmsh_core::links::LinkPreview>) -> Vec<t
 }
 
 /// `media://localhost/<base64url>`: the app's own scheme for images, served
-/// by `media` below.
+/// by `media` below. WebView2 has no schemes of an app's own: there Tauri
+/// serves it as a host.
 pub(crate) fn media_url(url: &str) -> String {
-    format!("media://localhost/{}", B64.encode(url))
+    let base = if cfg!(windows) { "http://media.localhost" } else { "media://localhost" };
+    format!("{base}/{}", B64.encode(url))
 }
 
 /// Emoji images become their text. Teams' images point at their thumbnail
@@ -472,7 +477,7 @@ fn open_url(url: String) -> Result<(), String> {
     if !(url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:")) {
         return Err("refused".into());
     }
-    live::open_with_system(&url)
+    ttuyrmsh_core::system::open_url(&url).map_err(live::err)
 }
 
 /// WebKit settings measured to save memory (bench/gui.py, 2026-12-15),

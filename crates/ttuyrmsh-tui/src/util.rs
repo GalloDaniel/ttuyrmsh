@@ -158,6 +158,13 @@ pub use ttuyrmsh_core::notify::desktop_notify;
 /// wl-copy falls back to opening an invisible window and waits for it to get
 /// focus. Mutter mirrors the X clipboard to Wayland apps anyway. Elsewhere
 /// on Wayland, wl-copy first.
+#[cfg(windows)]
+pub fn copy_to_clipboard(text: &str) -> anyhow::Result<&'static str> {
+    arboard::Clipboard::new()?.set_text(text)?;
+    Ok("the clipboard")
+}
+
+#[cfg(not(windows))]
 pub fn copy_to_clipboard(text: &str) -> anyhow::Result<&'static str> {
     use std::io::Write;
     use std::time::{Duration, Instant};
@@ -213,13 +220,18 @@ pub fn copy_to_clipboard(text: &str) -> anyhow::Result<&'static str> {
     anyhow::bail!("no clipboard tool worked (install xclip or wl-clipboard)")
 }
 
-/// The image on the clipboard, as PNG bytes. On WSL from Windows'
+/// Whether Windows' own dialogs and clipboard are there, through
+/// PowerShell: on Windows, and on WSL.
+fn powershell() -> bool {
+    cfg!(windows) || std::fs::read_to_string("/proc/sys/kernel/osrelease").is_ok_and(|r| r.to_ascii_lowercase().contains("microsoft"))
+}
+
+/// The image on the clipboard, as PNG bytes. On Windows and WSL from Windows'
 /// clipboard (through PowerShell, base64 so the bytes survive the pipe),
 /// else wl-paste or xclip.
 pub fn clipboard_image() -> anyhow::Result<Vec<u8>> {
     use base64::Engine;
-    let wsl = std::fs::read_to_string("/proc/sys/kernel/osrelease").is_ok_and(|r| r.to_ascii_lowercase().contains("microsoft"));
-    if wsl {
+    if powershell() {
         let script = "Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing; \
             $i = [Windows.Forms.Clipboard]::GetImage(); \
             if ($i) { $m = New-Object IO.MemoryStream; $i.Save($m, [Drawing.Imaging.ImageFormat]::Png); [Convert]::ToBase64String($m.ToArray()) }";
@@ -250,7 +262,7 @@ pub fn clipboard_image() -> anyhow::Result<Vec<u8>> {
 
 /// Pasted text that is only paths of files (what dropping files on the
 /// terminal pastes): those files, each with whether it is an image.
-/// Quotes, `file://` and Windows paths (C:\… as /mnt/c/…) are understood.
+/// Quotes, `file://` and Windows paths (C:\…, on WSL as /mnt/c/…) are understood.
 pub fn pasted_files(text: &str) -> Option<Vec<(std::path::PathBuf, bool)>> {
     let mut paths = Vec::new();
     let mut rest = text.trim();
@@ -264,8 +276,12 @@ pub fn pasted_files(text: &str) -> Option<Vec<(std::path::PathBuf, bool)>> {
         };
         rest = after.trim_start();
         let mut p = word.strip_prefix("file://").unwrap_or(word).to_string();
+        // file:///C:/…
+        if cfg!(windows) && word.starts_with("file:///") {
+            p.remove(0);
+        }
         let b = p.as_bytes();
-        if b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/') {
+        if cfg!(not(windows)) && b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/') {
             p = format!("/mnt/{}/{}", (b[0] as char).to_ascii_lowercase(), p[3..].replace('\\', "/"));
         }
         let path = std::path::PathBuf::from(p);
@@ -284,13 +300,12 @@ pub fn pasted_files(text: &str) -> Option<Vec<(std::path::PathBuf, bool)>> {
     (!paths.is_empty()).then_some(paths)
 }
 
-/// The system's file chooser, for files to attach: Windows' own on WSL,
+/// The system's file chooser, for files to attach: Windows' own there and on WSL,
 /// else zenity or kdialog. `None`: cancelled. Each path with whether it
 /// is an image.
 pub fn choose_files() -> anyhow::Result<Option<Vec<(std::path::PathBuf, bool)>>> {
     use std::process::Command;
-    let wsl = std::fs::read_to_string("/proc/sys/kernel/osrelease").is_ok_and(|r| r.to_ascii_lowercase().contains("microsoft"));
-    let out = if wsl {
+    let out = if powershell() {
         let script = "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Multiselect = $true; $d.Title = 'Attach files'; if ($d.ShowDialog() -eq 'OK') { $d.FileNames | ForEach-Object { '\"' + $_ + '\"' } }";
         Command::new("powershell.exe").args(["-NoProfile", "-STA", "-Command", script]).output()
     } else {
@@ -311,12 +326,7 @@ pub fn choose_files() -> anyhow::Result<Option<Vec<(std::path::PathBuf, bool)>>>
 }
 
 pub fn open_url(url: &str) {
-    let _ = Command::new("xdg-open")
-        .arg(url)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+    let _ = ttuyrmsh_core::system::open_url(url);
 }
 
 /// Resident memory of this process and its peak, in KiB, from

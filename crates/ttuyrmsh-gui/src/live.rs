@@ -18,7 +18,7 @@ use tokio::sync::{mpsc, Mutex, Notify};
 use ttuyrmsh_core::chatsvc::{self, ChatClient};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use base64::Engine;
-use ttuyrmsh_core::{html, media, share, teams};
+use ttuyrmsh_core::{html, media, share, system, teams};
 use std::collections::HashMap;
 use ttuyrmsh_core::session::Session;
 use ttuyrmsh_core::sync::{ChatSync, Event};
@@ -652,11 +652,6 @@ pub(crate) async fn client_of(h: &AppHandle) -> Result<(Arc<Backend>, ChatClient
     Ok((b, c))
 }
 
-/// Hands a file or link to the system (its viewer, its browser).
-pub(crate) fn open_with_system(target: &str) -> Result<(), String> {
-    std::process::Command::new("xdg-open").arg(target).spawn().map(|_| ()).map_err(|e| e.to_string())
-}
-
 #[tauri::command]
 pub async fn react(h: AppHandle, conv: String, id: String, key: String, add: bool) -> Result<(), String> {
     let (b, c) = client_of(&h).await?;
@@ -770,7 +765,7 @@ pub fn versions(h: AppHandle, conv: String, id: u64) -> Result<Vec<MessageRow>, 
 pub async fn join(h: AppHandle, conv: String) -> Result<(), String> {
     let (_, c) = client_of(&h).await?;
     let url = c.meeting_join_url(&conv).await.map_err(err)?.ok_or("this chat has no meeting")?;
-    open_with_system(&url)
+    system::open_url(&url).map_err(err)
 }
 
 #[derive(Serialize)]
@@ -855,7 +850,7 @@ pub async fn open_image(h: AppHandle, full: String) -> Result<(), String> {
     let b = live(&app)?;
     let s = fresh_session(&b).await?;
     let path = media::fetch_original(&b.http, &s, &url).await.map_err(err)?;
-    open_with_system(&path.to_string_lossy())
+    system::open_file(&path).map_err(err)
 }
 
 /// A shared file: downloaded to the downloads folder, then opened.
@@ -866,7 +861,7 @@ pub async fn open_file(h: AppHandle, url: String, name: String) -> Result<String
     let token = b.session.lock().await.token_for(&b.http, share::GRAPH_RESOURCE).await.map_err(err)?;
     let dir = share::downloads_dir().map_err(err)?;
     let path = share::download(&b.http, &token, &url, &name, &dir).await.map_err(err)?;
-    open_with_system(&path.to_string_lossy())?;
+    system::open_file(&path).map_err(err)?;
     Ok(path.to_string_lossy().into_owned())
 }
 

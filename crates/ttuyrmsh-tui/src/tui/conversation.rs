@@ -1315,8 +1315,10 @@ impl App {
             .await;
             let status = match result {
                 Ok(path) => {
-                    open_url(&path.to_string_lossy());
-                    format!("opened {}", path.display())
+                    match ttuyrmsh_core::system::open_file(&path) {
+                        Ok(()) => format!("opened {}", path.display()),
+                        Err(e) => format!("image: {e:#}"),
+                    }
                 }
                 Err(e) => format!("image: {e:#}"),
             };

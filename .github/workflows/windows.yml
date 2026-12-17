@@ -1,0 +1,33 @@
+name: Windows
+
+# Builds and tests on Windows, and keeps the programs for someone to try
+# (the run's page, Artifacts). Calls are left out: WebRTC.
+on:
+  push:
+    branches: [main, windows]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Test
+        run: cargo test --profile fast --workspace --exclude ttuyrmsh-call --no-fail-fast
+      - name: Build
+        run: cargo build --profile fast -p ttuyrmsh-cli -p ttuyrmsh-gui
+      - name: It starts
+        run: |
+          ./target/fast/ttuyrmsh.exe --help
+          ./target/fast/ttuyrmsh.exe --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ttuyrmsh-windows
+          path: |
+            target/fast/ttuyrmsh.exe
+            target/fast/ttuyrmsh-gui.exe

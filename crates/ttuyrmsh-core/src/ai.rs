@@ -17,7 +17,16 @@ use crate::cache::{Cache, Frame};
 
 /// The command: `TTUYRMSH_CLAUDE` when set, else `claude` on the PATH.
 fn claude() -> String {
-    std::env::var("TTUYRMSH_CLAUDE").ok().filter(|c| !c.trim().is_empty()).unwrap_or_else(|| "claude".into())
+    std::env::var("TTUYRMSH_CLAUDE").ok().filter(|c| !c.trim().is_empty()).unwrap_or_else(|| on_path().unwrap_or_else(|| "claude".into()))
+}
+
+/// Windows runs "claude" only as claude.exe; npm installs a claude.cmd.
+fn on_path() -> Option<String> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let dirs: Vec<PathBuf> = std::env::split_paths(&std::env::var_os("PATH")?).collect();
+    ["claude.exe", "claude.cmd"].iter().find_map(|n| dirs.iter().map(|d| d.join(n)).find(|p| p.is_file())).map(|p| p.to_string_lossy().into_owned())
 }
 
 /// `claude` with `args`, as a new terminal would run it: through your
@@ -61,6 +70,7 @@ fn command(args: Vec<String>) -> std::process::Command {
             cmd.env_remove(&*k);
         }
     }
+    crate::system::no_window(&mut cmd);
     cmd
 }
 
@@ -181,6 +191,11 @@ pub fn stop(tag: &str) -> bool {
     let pid = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(t, _)| t == tag).map(|(_, p)| *p);
     let Some(pid) = pid else { return false };
     STOPPED.lock().unwrap_or_else(|e| e.into_inner()).push(tag.to_string());
+    if cfg!(windows) {
+        // the process and what it started
+        let _ = crate::system::no_window(std::process::Command::new("taskkill").args(["/T", "/F", "/PID", &pid.to_string()])).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        return true;
+    }
     let group = format!("-{pid}");
     let _ = std::process::Command::new("kill").args(["-TERM", "--", &group]).stderr(Stdio::null()).status();
     // what ignores TERM, a moment later
@@ -342,8 +357,8 @@ pub fn new_uuid() -> String {
 
 /// "~/x" as your home's x.
 pub fn expand_home(p: &str) -> PathBuf {
-    match (p.strip_prefix("~/"), std::env::var_os("HOME")) {
-        (Some(rest), Some(home)) => Path::new(&home).join(rest),
+    match (p.strip_prefix("~/"), dirs::home_dir()) {
+        (Some(rest), Some(home)) => home.join(rest),
         _ => PathBuf::from(p),
     }
 }

@@ -1,0 +1,3 @@
+# the same bytes everywhere: tests compare files, Windows would turn lines into CRLF
+* text=auto eol=lf
+vendor/** -text

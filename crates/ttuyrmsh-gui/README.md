@@ -31,4 +31,6 @@ While developing, use `target/fast` in place of `target/release`. If GNOME
 still shows the gear, log out and in.
 
 `icons/icon.png` is rendered from the SVG:
-`magick -background none -density 384 icons/icon.svg -resize 256x256 -depth 8 -strip PNG32:icons/icon.png`
+`magick -background none -density 384 icons/icon.svg -resize 256x256 -depth 8 -strip PNG32:icons/icon.png`.
+Windows' is made from it:
+`magick icons/icon.png -define icon:auto-resize=256,128,64,48,32,16 icons/icon.ico`

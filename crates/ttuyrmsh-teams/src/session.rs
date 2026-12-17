@@ -46,7 +46,8 @@ fn now() -> i64 {
 }
 
 pub fn config_dir() -> Result<PathBuf> {
-    Ok(dirs::config_dir()
+    // on Windows the local AppData: the login should not roam
+    Ok(dirs::config_local_dir()
         .ok_or_else(|| anyhow!("no config dir"))?
         .join("ttuyrmsh"))
 }

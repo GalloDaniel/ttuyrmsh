@@ -22,3 +22,7 @@ ratatui = "0.30"
 ratatui-image = { version = "12", default-features = false, features = ["crossterm"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 unicode-width = "0.2"
+
+# the clipboard; elsewhere wl-copy and xclip
+[target.'cfg(windows)'.dependencies]
+arboard = { version = "3", default-features = false }

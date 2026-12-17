@@ -206,9 +206,10 @@ pub fn open_or_warn() -> Option<std::sync::Arc<Cache>> {
     }
 }
 
-/// Where the cache lives: `$XDG_DATA_HOME/ttuyrmsh/cache.db`.
+/// Where the cache lives: `$XDG_DATA_HOME/ttuyrmsh/cache.db` (on Windows
+/// the local AppData, not the one that roams between computers).
 pub fn default_path() -> Result<PathBuf> {
-    Ok(dirs::data_dir().ok_or_else(|| anyhow!("no data dir"))?.join("ttuyrmsh").join("cache.db"))
+    Ok(dirs::data_local_dir().ok_or_else(|| anyhow!("no data dir"))?.join("ttuyrmsh").join("cache.db"))
 }
 
 fn pack(v: &Value) -> Vec<u8> {

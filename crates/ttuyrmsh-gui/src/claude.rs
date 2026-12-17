@@ -183,16 +183,17 @@ pub async fn frame_answer(h: AppHandle, id: i64, text: String) -> Result<Vec<Pri
     };
     let exe = tui_exe().ok_or("Claude reads the chat through the ttuyrmsh program: put it next to ttuyrmsh-gui or on the PATH")?;
     let mcp = ai::mcp_config(&ttuyrmsh_core::session::config_dir().map_err(err)?, &exe, "talkback-mcp-gui.json").map_err(err)?;
-    ai::talk_frame(&app.cache, id, text.trim(), &transcript, system, mcp, std::env::var_os("HOME").map(PathBuf::from)).await.map_err(err)?;
+    ai::talk_frame(&app.cache, id, text.trim(), &transcript, system, mcp, std::env::home_dir()).await.map_err(err)?;
     privates(h.clone(), frame.conv)
 }
 
 /// The TUI's program (its `mcp` serves the chat to Claude): next to this
 /// one, else on the PATH.
 fn tui_exe() -> Option<PathBuf> {
-    let here = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("ttuyrmsh")));
+    let name = format!("ttuyrmsh{}", std::env::consts::EXE_SUFFIX);
+    let here = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(&name)));
     here.into_iter()
-        .chain(std::env::var_os("PATH").into_iter().flat_map(|p| std::env::split_paths(&p).map(|d| d.join("ttuyrmsh")).collect::<Vec<_>>()))
+        .chain(std::env::var_os("PATH").into_iter().flat_map(|p| std::env::split_paths(&p).map(|d| d.join(&name)).collect::<Vec<_>>()))
         .find(|p| p.is_file())
 }
 

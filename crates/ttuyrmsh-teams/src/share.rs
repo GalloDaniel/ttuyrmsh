@@ -219,6 +219,14 @@ pub async fn download(http: &Client, token: &str, url: &str, name: &str, dir: &s
         return Err(e.context(format!("writing {}", path.display())));
     }
     std::fs::rename(&partial, &path).with_context(|| format!("writing {}", path.display()))?;
+    // "from the internet", as browsers mark it: SmartScreen and Office's
+    // Protected View look at this
+    #[cfg(windows)]
+    {
+        let mut zone = path.clone().into_os_string();
+        zone.push(":Zone.Identifier");
+        let _ = std::fs::write(zone, "[ZoneTransfer]\r\nZoneId=3\r\n");
+    }
     Ok(path)
 }
 
@@ -227,9 +235,20 @@ pub fn downloads_dir() -> Result<std::path::PathBuf> {
     dirs::download_dir().or_else(dirs::home_dir).ok_or_else(|| anyhow!("no Downloads folder"))
 }
 
-/// `dir/name`, or `dir/stem (2).ext`, … when taken; slashes in the name go.
+/// `dir/name`, or `dir/stem (2).ext`, … when taken; slashes in the name go
+/// (on Windows, all it does not take).
 fn free_path(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
-    let name: String = name.chars().map(|c| if matches!(c, '/' | '\\' | '\0') { '_' } else { c }).collect();
+    let bad = |c: char| matches!(c, '/' | '\\' | '\0') || (cfg!(windows) && (c.is_control() || "<>:\"|?*".contains(c)));
+    let mut name: String = name.chars().map(|c| if bad(c) { '_' } else { c }).collect();
+    if cfg!(windows) {
+        // it drops trailing dots and spaces, and CON, NUL, COM1… are devices
+        name.truncate(name.trim_end_matches(['.', ' ']).len());
+        let stem = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+        let numbered = |p: &str| stem.strip_prefix(p).is_some_and(|n| n.chars().count() == 1);
+        if ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str()) || numbered("COM") || numbered("LPT") {
+            name.insert(0, '_');
+        }
+    }
     let name = if name.trim_matches('.').is_empty() { "file".to_string() } else { name };
     let (stem, ext) = match name.rfind('.').filter(|&i| i > 0) {
         Some(i) => (&name[..i], &name[i..]),
@@ -284,6 +303,10 @@ mod tests {
         assert_eq!(free_path(&dir, "a.pdf"), dir.join("a (2).pdf"));
         assert_eq!(free_path(&dir, "../x"), dir.join(".._x"));
         assert_eq!(free_path(&dir, ".."), dir.join("file"));
+        #[cfg(windows)]
+        for (from, to) in [("a:b?.txt", "a_b_.txt"), ("nul.txt", "_nul.txt"), ("com1", "_com1"), ("a.exe. ", "a.exe"), ("comum.txt", "comum.txt")] {
+            assert_eq!(free_path(&dir, from), dir.join(to));
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

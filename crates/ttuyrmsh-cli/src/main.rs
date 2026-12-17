@@ -3,7 +3,6 @@
 //! command at all ttuyrmsh-tui's terminal app.
 
 use std::io::{self, BufRead, Write};
-use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -311,11 +310,7 @@ async fn login(http: &Client, tenant: &str, manual: bool) -> Result<()> {
         println!("1. Log in on the browser page that is opening (or open this URL yourself):\n\n{url}\n");
         println!("2. You will land on a blank page that redirects away after 3 seconds.");
         println!("   Copy its full URL (it contains `code=`) before that and paste it here:");
-        let _ = Command::new("xdg-open")
-            .arg(&url)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
+        util::open_url(&url);
         print!("> ");
         io::stdout().flush()?;
         let mut line = String::new();

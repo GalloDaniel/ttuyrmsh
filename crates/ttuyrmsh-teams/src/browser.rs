@@ -26,10 +26,24 @@ const CANDIDATES: &[&str] = &[
     "brave-browser",
 ];
 
-/// `$TTUYRMSH_BROWSER`, or the first Chromium-family browser on PATH.
+/// Where Windows keeps them, under Program Files or the user's own apps:
+/// they are not on PATH. Edge is always there.
+const WINDOWS: &[&str] = &[
+    r"Google\Chrome\Application\chrome.exe",
+    r"Microsoft\Edge\Application\msedge.exe",
+    r"BraveSoftware\Brave-Browser\Application\brave.exe",
+    r"Chromium\Application\chrome.exe",
+];
+
+/// `$TTUYRMSH_BROWSER`, or the first Chromium-family browser on PATH (on
+/// Windows, where they install).
 pub fn find_browser() -> Option<PathBuf> {
     if let Some(b) = std::env::var_os("TTUYRMSH_BROWSER") {
         return Some(PathBuf::from(b));
+    }
+    if cfg!(windows) {
+        let roots: Vec<PathBuf> = ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"].iter().filter_map(std::env::var_os).map(PathBuf::from).collect();
+        return WINDOWS.iter().find_map(|app| roots.iter().map(|r| r.join(app)).find(|p| p.is_file()));
     }
     let path = std::env::var_os("PATH")?;
     CANDIDATES.iter().find_map(|name| {
@@ -56,6 +70,10 @@ const MEDIA_ORIGINS: &[&str] = &[
 /// Chrome's SingletonLock is a symlink to "<host>-<pid>". A lock left by a
 /// browser that died (or was killed) doesn't count.
 fn profile_in_use(profile: &Path) -> bool {
+    if cfg!(windows) {
+        // there, a file that goes away with the browser
+        return profile.join("lockfile").exists();
+    }
     let Ok(target) = std::fs::read_link(profile.join("SingletonLock")) else {
         return false;
     };
@@ -173,11 +191,14 @@ pub async fn capture_redirect(authorize_url: &str, timeout: Duration) -> Result<
     let http = reqwest::Client::new();
     let deadline = Instant::now() + timeout;
     let mut port = None;
+    let mut seen = Instant::now(); // when DevTools last answered
     loop {
         if Instant::now() > deadline {
             bail!("timed out waiting for the login to finish");
         }
-        if let Some(status) = browser.0.try_wait()? {
+        // on Windows the process started may hand over to another and end:
+        // the browser is closed only when its DevTools stay silent too
+        if let Some(status) = browser.0.try_wait()?.filter(|s| !cfg!(windows) || !s.success() || seen.elapsed() > Duration::from_secs(10)) {
             bail!(
                 "browser closed before the login finished ({status}). If a ttuyrmsh \
                  browser window (Teams web / a meeting) is open, close it and retry"
@@ -192,6 +213,7 @@ pub async fn capture_redirect(authorize_url: &str, timeout: Duration) -> Result<
                 .send()
                 .await;
             if let Ok(resp) = list {
+                seen = Instant::now();
                 if let Ok(targets) = resp.json::<Vec<Target>>().await {
                     if let Some(t) = targets.iter().find(|t| {
                         t.url.starts_with(REDIRECT_URI)
@@ -235,6 +257,8 @@ mod tests {
         std::fs::write(&prefs, "{}").unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink("host-1", dir.join("SingletonLock")).unwrap();
+        #[cfg(windows)]
+        std::fs::write(dir.join("lockfile"), "").unwrap();
         grant_media_permissions(&dir).unwrap();
         assert_eq!(std::fs::read_to_string(&prefs).unwrap(), "{}");
         std::fs::remove_dir_all(&dir).unwrap();
