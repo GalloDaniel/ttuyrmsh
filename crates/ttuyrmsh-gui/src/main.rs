@@ -785,7 +785,7 @@ mod tests {
         assert_eq!(html, r#"<span class="mention" data-item="0">Ana</span> 😀"#);
         // with an id, and typed as text: Teams' picture, from our folder
         let html = sanitize(r#"<p><span class="animated-emoticon-50-cool"><img itemtype="http://schema.skype.com/Emoji" itemid="cool" alt="😎" title="Cool" src="https://x/e.png" style="width:50px; height:50px"></span> 🔥</p>"#);
-        assert!(html.contains(r#"class="emoji big""#) && html.contains(r#"data-id="cool""#) && html.contains(r#"src="media://localhost/emoji/cool""#) && html.contains("emoji/fire"), "{html}");
+        assert!(html.contains(r#"class="emoji big""#) && html.contains(r#"data-id="cool""#) && html.contains(&format!(r#"src="{}""#, emoji_src("cool").unwrap())) && html.contains("emoji/fire"), "{html}");
         assert!(!html.contains("https://"), "{html}");
     }
 }
