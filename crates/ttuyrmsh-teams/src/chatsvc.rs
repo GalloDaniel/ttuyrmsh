@@ -1095,6 +1095,16 @@ impl ChatClient {
             .ok_or_else(|| anyhow!("new group: no id in the answer"))
     }
 
+    /// Makes our 1:1 chat with Teams' test-call bot (Teams makes it on the
+    /// first test call; a call adds the bot naming it). Only that bot.
+    pub async fn create_echo_chat(&self, me: &str) -> Result<()> {
+        const ECHO_BOT: &str = "28:cf28171e-fcfd-47e4-a1d6-79460b0b3ca0";
+        let members = json!([{ "id": me, "role": "Admin" }, { "id": ECHO_BOT, "role": "Admin" }]);
+        let props = json!({ "threadType": "chat", "fixedRoster": true, "uniquerosterthread": true, "chatFilesIndexId": "2" });
+        let req = self.req(reqwest::Method::POST, "/v1/threads").json(&json!({ "members": members, "properties": props }));
+        self.ok(req, "the test bot's chat").await
+    }
+
     /// Renames a group chat (empty: back to the members' names).
     pub async fn rename(&self, conv_id: &str, topic: &str) -> Result<()> {
         let path = format!("/v1/threads/{}/properties?name=topic", encode(conv_id));

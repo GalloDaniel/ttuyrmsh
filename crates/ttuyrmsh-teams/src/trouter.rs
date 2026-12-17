@@ -338,7 +338,11 @@ impl Connection {
     /// the service waits for (a call's callbacks), often empty.
     pub async fn reply(&mut self, req: &Request, status: u16, body: &str) -> Result<()> {
         let mut headers = serde_json::Map::new();
-        headers.insert("trouter-request".into(), json!("{\"id\":\"\",\"src\":\"\"}"));
+        // the request's own, or the service retries it and gives up
+        match header(&req.headers, "trouter-request") {
+            Some(own) => headers.insert("trouter-request".into(), json!(own)),
+            None => headers.insert("trouter-request".into(), json!("{\"id\":\"\",\"src\":\"\"}")),
+        };
         headers.insert("trouter-timeout".into(), json!("0"));
         if let Some(cv) = header(&req.headers, "MS-CV") {
             headers.insert("MS-CV".into(), json!(format!("{cv}.0")));

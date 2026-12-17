@@ -115,6 +115,8 @@ async fn run(
     let started = Instant::now();
     let mut connected_at: Option<Instant> = None;
     let mut tick = tokio::time::interval(Duration::from_secs(1));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let (failed_tx, mut failed) = tokio::sync::mpsc::channel::<String>(1);
     let answer_by = Duration::from_secs(40);
     loop {
         if connected_at.is_some_and(|t| t.elapsed() > length) {
@@ -125,6 +127,7 @@ async fn run(
         }
         tokio::select! {
             _ = stop.changed() => return Ok("hung up".into()),
+            Some(why) = failed.recv() => bail!(why),
             _ = tick.tick() => {
                 if connected_at.is_some() {
                     tell(Update::Counts(media.counts().await));
@@ -133,6 +136,12 @@ async fn run(
             }
             req = push.next_request() => {
                 let req = req?;
+                if let Some(path) = std::env::var_os("TTUYRMSH_CALL_TRACE") {
+                    use std::io::Write;
+                    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+                        let _ = writeln!(f, "{:>6} ms {} {}\n{}\n", started.elapsed().as_millis(), req.url, req.headers, req.text().unwrap_or_default());
+                    }
+                }
                 let Some(path) = req.callback_path().map(str::to_string) else {
                     push.reply(&req, 200, "").await?;
                     continue;
@@ -155,11 +164,13 @@ async fn run(
                         push.reply(&req, 200, &reply).await?;
                         media.answered(sdp).await?;
                         tell(Update::Step("Teams answered; asking for the test bot".into()));
-                        let add = signaling.post("adding the test bot", conversation.link("addParticipantAndModality")?, Some(&signal::echo_bot_body(from, echo_thread, callbacks))).await;
-                        if let Err(e) = add {
-                            // the media still flows to Teams: worth measuring
-                            tell(Update::Step(format!("{e:#}")));
-                        }
+                        // its answer waits for callbacks we must keep answering
+                        let (signaling, url, body, done) = (signaling.clone(), conversation.link("addParticipantAndModality")?.to_string(), signal::echo_bot_body(from, echo_thread, callbacks), failed_tx.clone());
+                        tokio::spawn(async move {
+                            if let Err(e) = signaling.post("adding the test bot", &url, Some(&body)).await {
+                                let _ = done.send(format!("{e:#}")).await;
+                            }
+                        });
                         connected_at = Some(Instant::now());
                     }
                     ("conversation", "conversationEnd") | ("call", "end") => {

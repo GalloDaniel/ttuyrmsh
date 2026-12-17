@@ -771,6 +771,16 @@ async fn call(http: &Client, test: bool, tone: bool, seconds: u64) -> Result<()>
             break;
         }
     }
+    if echo_thread.is_none() {
+        eprintln!("· making your chat with the test bot (once, as Teams does)");
+        chat.create_echo_chat(&s.me).await?;
+        for id in ttuyrmsh_call::echo_thread_ids(&s.me) {
+            if chat.thread_info(&id).await.is_ok() {
+                echo_thread = Some(id);
+                break;
+            }
+        }
+    }
     let me = ttuyrmsh_call::Me { mri: s.me.clone(), display_name: s.display_name.clone(), skype_token: s.skype_token.clone(), ic3_token, echo_thread };
     let (stop_tx, stop) = tokio::sync::watch::channel(false);
     tokio::spawn(async move {

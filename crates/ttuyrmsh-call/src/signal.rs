@@ -233,6 +233,7 @@ pub fn routed(url: &str) -> Result<String> {
 }
 
 /// Sends call requests with the ic3 token.
+#[derive(Clone)]
 pub struct Signaling {
     pub http: Client,
     pub token: String,
