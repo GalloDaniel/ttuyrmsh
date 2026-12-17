@@ -114,6 +114,13 @@ fn main() -> anyhow::Result<()> {
     release.html(12, CAIO, &quote, json!({}));
     let last = release.say(3, BIA, "Changelog is up for review: <https://example.com/changelog>");
     release.react(&last, "like", &[CAIO]);
+    // its link card, as the sender's Teams leaves it in the message
+    if let Some(m) = release.msgs.iter_mut().find(|m| m["id"] == last) {
+        m["properties"]["links"] = json!(json!([{
+            "@type": "http://schema.skype.com/HyperLink", "url": "https://example.com/changelog", "previewenabled": true,
+            "preview": { "title": "Changelog: what is new in 2.4", "description": "Faster sync, link previews and calls that ring." },
+        }]).to_string());
+    }
 
     let mut ana = Chat::new(&one_on_one(ANA), json!({ "threadType": "chat" }));
     ana.say(300, ANA, "Got a minute later for the review?");

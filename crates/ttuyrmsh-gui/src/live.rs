@@ -368,6 +368,26 @@ pub async fn custom_emoji(h: AppHandle) -> Result<Vec<(String, String, String)>,
         .cloned()
 }
 
+/// A link's card from Teams' preview service (for a message whose link
+/// came without one); `None`: nothing to show. Kept for the run.
+#[tauri::command]
+pub async fn link_preview(h: AppHandle, url: String) -> Result<Option<ttuyrmsh_core::links::LinkPreview>, String> {
+    static SEEN: std::sync::OnceLock<std::sync::Mutex<HashMap<String, Option<ttuyrmsh_core::links::LinkPreview>>>> = std::sync::OnceLock::new();
+    let seen = SEEN.get_or_init(Default::default);
+    if let Some(c) = seen.lock().ok().and_then(|s| s.get(&url).cloned()) {
+        return Ok(c);
+    }
+    let app = h.state::<App>();
+    let b = live(&app)?;
+    let s = fresh_session(&b).await?;
+    let card = ttuyrmsh_core::links::fetch(&b.http, &s, &url).await.map_err(err)?;
+    let card = crate::link_cards(card.into_iter().collect()).pop();
+    if let Ok(mut m) = seen.lock() {
+        m.insert(url, card.clone());
+    }
+    Ok(card)
+}
+
 /// The composer is being typed in (the page sends this every few seconds
 /// at most): Teams shows "typing…" to the others.
 #[tauri::command]

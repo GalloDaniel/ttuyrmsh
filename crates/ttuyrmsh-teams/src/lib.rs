@@ -28,6 +28,7 @@ pub mod calls;
 pub mod chatsvc;
 mod emoji_ids;
 pub mod html;
+pub mod links;
 pub mod media;
 pub mod palette;
 pub mod profiles;

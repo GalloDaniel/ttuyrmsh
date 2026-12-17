@@ -757,6 +757,19 @@ fn message_rows(m: &Message, o: &Opts, bg: Color, accent: Color, max_inner: usiz
         };
         rows.extend(forward_rows(who, inner, &people, bg, accent, max_inner));
     }
+    // link cards, as one quiet line each ("▎ site · title"): a click opens it
+    for c in ttuyrmsh_core::links::previews(m).into_iter().take(2) {
+        let what = match (&c.site, &c.title) {
+            (Some(site), Some(t)) => format!("{site} · {t}"),
+            (_, Some(t)) => t.clone(),
+            (Some(site), None) => format!("{site} · {}", c.description.clone().unwrap_or_default()),
+            (None, None) => c.description.clone().unwrap_or_default(),
+        };
+        let label = format!(" {} ", crate::util::fit(&what, max_inner.saturating_sub(4)).trim_end());
+        let w = width_of(&label) + 1;
+        let spans = vec![Span::styled("▎", Style::new().fg(accent).bg(bg)), Span::styled(label, dim.bg(bg))];
+        rows.extend(padded_row(Row { spans, width: w, hits: vec![(0, w, Target::Link(c.url))], pre: false, rule: false }, bg));
+    }
     let files = m.files();
     if !files.is_empty() && !rows.is_empty() {
         // a blank line between the text and the attachments

@@ -1050,3 +1050,16 @@ body.frame-drag, body.frame-drag * { cursor: ns-resize !important; user-select: 
 .to-bar.named .to-open .ico { transform: rotate(180deg); }
 .meta .mark { display: inline-flex; color: #e86fae; margin-left: -2px; }
 .meta .mark .ico { width: 15px; height: 15px; }
+
+/* link cards, as Teams' */
+.linkcard {
+  display: flex; gap: 10px; margin-top: 6px; padding: 8px; max-width: 460px; width: 100%;
+  border: 1px solid var(--line); border-left: 3px solid var(--brand); border-radius: 4px; background: var(--card);
+  text-align: left; cursor: pointer;
+}
+.linkcard:hover { border-color: var(--brand); }
+.linkcard .lc-pic { width: 72px; height: 72px; object-fit: cover; border-radius: 3px; flex: none; }
+.linkcard .lc-text { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.linkcard .lc-site { font-size: 11px; color: var(--fg3); }
+.linkcard .lc-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.linkcard .lc-desc { font-size: 12px; color: var(--fg2); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }

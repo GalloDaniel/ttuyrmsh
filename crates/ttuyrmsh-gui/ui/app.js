@@ -2359,6 +2359,13 @@ function drawMessage(m, first) {
   else body.innerHTML = m.html; // sanitized in Rust (ammonia); CSP forbids inline script
   if (!m.deleted && m.forwards && m.forwards.length) forwardHeads(body, m.forwards);
   b.appendChild(body);
+  for (const c of m.links || []) b.appendChild(linkCard(c));
+  // a link that came without a card: Teams' preview service, once shown
+  if (LIVE && m.link_ask && !(m.links || []).length) {
+    const slot = el("div");
+    b.appendChild(slot);
+    invoke("link_preview", { url: m.link_ask }).then((c) => c && slot.replaceWith(linkCard(c))).catch(() => {});
+  }
   for (const f of m.files || []) {
     const card = el("button", "file");
     card.title = f.url ? t("Download and open") : t("No link to this file");
@@ -2877,6 +2884,26 @@ async function historyDialog(m) {
     row.appendChild(ok);
     card.appendChild(row);
   });
+}
+
+// a link's card: title, site, description, picture; opens the link
+function linkCard(c) {
+  const card = el("button", "linkcard");
+  card.title = c.url;
+  if (c.image) {
+    const img = el("img", "lc-pic");
+    img.src = c.image;
+    img.loading = "lazy";
+    img.addEventListener("error", () => img.remove());
+    card.appendChild(img);
+  }
+  const text = el("div", "lc-text");
+  if (c.site) text.appendChild(el("div", "lc-site", c.site));
+  if (c.title) text.appendChild(el("div", "lc-title", c.title));
+  if (c.description) text.appendChild(el("div", "lc-desc", c.description));
+  card.appendChild(text);
+  card.addEventListener("click", () => invoke("open_url", { url: c.url }).catch(() => {}));
+  return card;
 }
 
 let toastTimer;

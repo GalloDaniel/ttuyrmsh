@@ -89,6 +89,10 @@ pub(crate) struct MessageRow {
     deleted: bool,
     reactions: Vec<ReactionRow>,
     files: Vec<FileRow>,
+    /// link cards; `link_ask`: a link with none, to ask Teams' preview
+    /// service about when it shows
+    links: Vec<ttuyrmsh_core::links::LinkPreview>,
+    link_ask: Option<String>,
     /// a thread or call event: the line to show instead of a bubble
     event: Option<String>,
     /// its link (a recording)
@@ -301,6 +305,8 @@ pub(crate) fn row(app: &App, m: &Message) -> Option<MessageRow> {
             })
             .collect(),
         files: if deleted { Vec::new() } else { m.files().into_iter().map(|f| FileRow { name: f.name, kind: f.kind, url: f.url }).collect() },
+        links: if deleted { Vec::new() } else { link_cards(ttuyrmsh_core::links::previews(m)) },
+        link_ask: if deleted { None } else { ttuyrmsh_core::links::without_preview(m).filter(|_| ttuyrmsh_core::links::previews(m).is_empty()) },
         event,
         event_url,
         event_icon: activity.as_ref().map(event_icon),
@@ -389,6 +395,14 @@ fn quotes(src: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// Link cards for the page: their pictures through the media scheme.
+pub(crate) fn link_cards(cards: Vec<ttuyrmsh_core::links::LinkPreview>) -> Vec<ttuyrmsh_core::links::LinkPreview> {
+    cards.into_iter().take(2).map(|mut c| {
+        c.image = c.image.map(|u| media_url(&u));
+        c
+    }).collect()
 }
 
 /// `media://localhost/<base64url>`: the app's own scheme for images, served
@@ -599,6 +613,7 @@ fn main() {
             live::paste_image,
             live::emoji,
             live::custom_emoji,
+            live::link_preview,
         ])
         .plugin(tauri_plugin_dialog::init())
         .register_asynchronous_uri_scheme_protocol("media", |ctx, req, responder| {
