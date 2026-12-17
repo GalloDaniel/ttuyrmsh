@@ -53,7 +53,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Log in through your browser
+    /// Log in through your browser (or, with --device, with a code on any device)
     Login {
         /// Tenant id or domain; "organizations" works for most work accounts
         #[arg(long, default_value = "organizations")]
@@ -61,6 +61,10 @@ enum Cmd {
         /// Paste the redirect URL by hand instead of driving a local Chrome
         #[arg(long)]
         manual: bool,
+        /// No browser here: open a page on any device (a phone will do) and
+        /// type the code shown. For SSH and machines without a desktop
+        #[arg(long, conflicts_with = "manual")]
+        device: bool,
     },
     /// Forget the stored session
     Logout,
@@ -190,7 +194,13 @@ async fn main() -> Result<()> {
         return ttuyrmsh_tui::run(http, !cli.no_notify, !cli.no_mouse, cli.stats, !cli.no_backfill, cli.previews.as_deref()).await;
     };
     match cmd {
-        Cmd::Login { tenant, manual } => login(&http, &tenant, manual).await,
+        Cmd::Login { tenant, manual, device } => {
+            if device {
+                login_device(&http, &tenant).await
+            } else {
+                login(&http, &tenant, manual).await
+            }
+        }
         Cmd::Logout => {
             Session::delete()?;
             println!("session removed");
@@ -302,6 +312,17 @@ async fn login(http: &Client, tenant: &str, manual: bool) -> Result<()> {
     };
     let code = auth::extract_code(&redirect)?;
     let tokens = auth::redeem_code(http, tenant, &code, &pkce.verifier).await?;
+    let s = Session::from_oauth(http, tenant, tokens).await?;
+    s.save()?;
+    println!("\nLogged in as {} ({})", s.display_name, s.me);
+    Ok(())
+}
+
+async fn login_device(http: &Client, tenant: &str) -> Result<()> {
+    let code = auth::device_code_start(http, tenant).await?;
+    println!("On any device (your phone will do), open\n\n    {}\n\nand enter the code\n\n    {}\n", code.verification_uri, code.user_code);
+    println!("Waiting for you to finish there (the code lasts {} minutes)…", code.expires_in / 60);
+    let tokens = auth::device_code_wait(http, tenant, &code).await?;
     let s = Session::from_oauth(http, tenant, tokens).await?;
     s.save()?;
     println!("\nLogged in as {} ({})", s.display_name, s.me);

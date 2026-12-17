@@ -89,12 +89,15 @@ rewrites of what you typed are one key away.
 
 ## Get it running
 
-You need Rust (stable) and Chrome or Chromium, for the login only.
+You need Rust (stable), and Chrome or Chromium for the login only, unless
+you log in with a code (`login --device`, no browser on the machine).
 
 ```sh
 git clone https://github.com/rafaelsolli/ttuyrmsh && cd ttuyrmsh
 cargo build --release
 ./target/release/ttuyrmsh login   # a browser window; sign in as usual, it closes itself
+# over SSH, or with no browser here: a code to type on your phone
+# ./target/release/ttuyrmsh login --device
 ./target/release/ttuyrmsh         # the terminal app
 ```
 
@@ -154,7 +157,9 @@ speaks, and keeps everything on disk.
 
 - **Login**: a real browser signs you in (MFA, conditional access, SSO
   all work), with Teams' own client id; ttuyrmsh reads the redirect
-  through DevTools and exchanges the token for Teams' skypetoken.
+  through DevTools and exchanges the token for Teams' skypetoken. Or,
+  with no browser at hand, the device-code flow: a page on any device
+  and a code (a tenant may forbid it by policy).
 - **Live**: Teams' push socket (Trouter) says *something changed*; an
   incremental sync from a cursor fetches exactly that, edits and reactions
   on old messages included.
