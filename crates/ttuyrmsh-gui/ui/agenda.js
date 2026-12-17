@@ -30,8 +30,9 @@ const addDays = (d, n) => {
 };
 const sunday = (d) => addDays(startOfDay(d), -startOfDay(d).getDay());
 
-function length(ev) {
-  const min = Math.round((ev.end_ms - ev.start_ms) / 60e3);
+const length = (ev) => span(ev.end_ms - ev.start_ms);
+function span(ms) {
+  const min = Math.round(ms / 60e3);
   if (min < 60) return t("{n} min", { n: min });
   const h = Math.floor(min / 60), m = min % 60;
   return m ? t("{h} h {m} min", { h, m }) : t("{h} h", { h });
@@ -210,6 +211,7 @@ function drawAgenda() {
   back.addEventListener("click", () => goDay(today));
   box.replaceChildren(head, strip, list, back);
   list.addEventListener("scroll", () => {
+    list.at = list.scrollTop; // gone once the list is out of the page
     todayButton();
     if (list.scrollTop + list.clientHeight >= list.scrollHeight - 80) moreDays(list);
   });
@@ -274,23 +276,59 @@ function drawDays(list, from, days) {
     head.append(el("b", null, d.toLocaleDateString(LOCALE, { day: "numeric", month: "short", weekday: rel ? undefined : "short" })), el("span", null, rel));
     list.appendChild(head);
     if (!evs.length) list.appendChild(el("p", "ag-free", t("Nothing scheduled")));
-    for (const ev of evs) list.appendChild(ev === live ? liveCard(ev) : eventLine(ev));
+    // where now is: a mark on what is on, else a line between two events
+    const timed = evs.filter((e) => busy(e) && !e.all_day);
+    const free = +d === +today && timed.length && !timed.some((e) => goingOn(e, now));
+    const next = free && timed.find((e) => e.start_ms > now);
+    let line = free && nowLine(now, next);
+    for (const ev of evs) {
+      if (line && !ev.all_day && ev.start_ms > now) {
+        list.appendChild(line);
+        line = null;
+      }
+      list.appendChild(ev === live ? liveCard(ev) : eventLine(ev));
+    }
+    if (line) list.appendChild(line); // the day's last one is over
   }
 }
 
-function eventLine(ev) {
-  const row = el("button", "ag-ev " + ev.response + (ev.cancelled ? " cancelled" : ""));
+const goingOn = (ev, now) => busy(ev) && !ev.all_day && ev.start_ms <= now && now < ev.end_ms;
+
+function nowLine(now, next) {
+  const row = el("div", "ag-now");
+  row.append(el("b", null, hm(now)), el("span", "ag-dot"), el("span", "ag-rule"));
+  // rounded up: "in 0 min" says nothing
+  if (next) row.appendChild(el("span", "ag-in", t("in {time}", { time: span(Math.ceil((next.start_ms - now) / 60e3) * 60e3) })));
+  return row;
+}
+
+// on its bar (or its card's edge), as far down as the event has gone
+function nowDot(ev, now) {
+  const dot = el("span", "ag-dot");
+  dot.style.top = Math.round(((now - ev.start_ms) / (ev.end_ms - ev.start_ms)) * 100) + "%";
+  return dot;
+}
+
+// the hours of an event: how long it takes; while it is on, until when
+function hours(ev, now) {
   const when = el("div", "ag-when");
   if (ev.all_day) when.appendChild(el("span", null, t("All day")));
-  else when.append(el("span", null, hm(ev.start_ms)), el("span", "len", length(ev)));
+  else when.append(el("span", null, hm(ev.start_ms)), goingOn(ev, now) ? el("span", "until", t("until {time}", { time: hm(ev.end_ms) })) : el("span", "len", length(ev)));
+  return when;
+}
+
+function eventLine(ev) {
+  const now = Date.now(), on = goingOn(ev, now);
+  const row = el("button", "ag-ev " + ev.response + (ev.cancelled ? " cancelled" : "") + (on ? " on" : !ev.all_day && ev.end_ms <= now ? " past" : ""));
   const what = el("div", "ag-what");
   const title = el("div", "ag-title");
   title.appendChild(el("span", null, ev.subject));
   if (ev.recurring) title.appendChild(icon("arrows-clockwise"));
   what.append(title, el("div", "ag-sub", subtitle(ev)));
-  row.append(when, el("span", "ag-bar"), what);
+  const bar = el("span", "ag-bar");
+  if (on) bar.appendChild(nowDot(ev, now));
+  row.append(hours(ev, now), bar, what);
   // going on now, without the card: its Join and chat on its line
-  const now = Date.now();
   if (!ev.all_day && !ev.cancelled && ev.start_ms <= now && now < ev.end_ms && (ev.join_url || meetingChat(ev))) {
     const acts = el("div", "ag-line-acts");
     meetingButtons(ev, acts, "small");
@@ -313,8 +351,7 @@ function subtitle(ev) {
 
 function liveCard(ev) {
   const card = el("div", "ag-live");
-  const when = el("div", "ag-when");
-  when.append(el("span", null, hm(ev.start_ms)), el("span", "len", length(ev)));
+  const now = Date.now();
   const body = el("button", "ag-card");
   const acts = el("div", "ag-line-acts");
   meetingButtons(ev, acts, "small");
@@ -325,7 +362,8 @@ function liveCard(ev) {
   if (acts.childElementCount) body.appendChild(acts); // under the title, which keeps the whole width
   body.appendChild(people);
   body.addEventListener("click", () => openDetail(ev));
-  card.append(when, body);
+  if (goingOn(ev, now)) body.appendChild(nowDot(ev, now));
+  card.append(hours(ev, now), body);
   return card;
 }
 
@@ -527,6 +565,17 @@ document.body.classList.toggle("agenda-shut", !agenda.open);
 const AGENDA_OFF = new URLSearchParams(location.search).get("agenda") === "0";
 if (AGENDA_OFF) drawAgenda();
 else loadAgenda();
-// the card of the meeting on now moves with the clock; Outlook is read again
-setInterval(() => !agenda.detail && drawAgenda(), 60e3);
+// the card of the meeting on now and the mark of now move with the clock,
+// the list staying where it was scrolled to; Outlook is read again
+function tickAgenda() {
+  if (agenda.detail) return;
+  const was = $("ag-list");
+  drawAgenda();
+  const list = $("ag-list");
+  if (!was || !list || !was.shownTo || !list.shownTo) return;
+  const more = Math.round((was.shownTo - list.shownTo) / 864e5);
+  if (more > 0) drawDays(list, new Date(list.shownTo), more);
+  list.scrollTop = was.at || 0;
+}
+setInterval(tickAgenda, 60e3);
 setInterval(() => !AGENDA_OFF && loadAgenda(true), 10 * 60e3);

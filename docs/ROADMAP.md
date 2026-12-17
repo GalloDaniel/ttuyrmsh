@@ -753,7 +753,9 @@ there when the other needs it. Checked items are done in the GUI.
 - [x] Calendar: on the right, as the Teams app's agenda (a week strip, the
       days, the meeting on now as a card with Join); an event's details:
       answer (with a message), its people and their answers, its chat,
-      Outlook, delete; a new Teams meeting with invitations
+      Outlook, delete; a new Teams meeting with invitations. Now is marked: a red line
+      between two events, with how long to the next, or a dot down the bar
+      of the one going on, with until when; what is over is dim
 - [x] English, Portuguese and Spanish; light, dark or the system's theme
 - [x] Settings, as Teams': language, the calendar pane, theme, chat density,
       zoom (Ctrl+= / Ctrl+-), notifications (all, @mentions, off; preview;
