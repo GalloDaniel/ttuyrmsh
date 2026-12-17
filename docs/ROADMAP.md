@@ -696,6 +696,10 @@ The GUI (`crates/ttuyrmsh-gui`) does what the TUI does; the goal set on
 there when the other needs it. Checked items are done in the GUI.
 
 - [x] Chat list from the cache, live sync and push, typing (in and out)
+- [x] First start (2026-12-17): the chat list at once (it waited for new
+      messages to bring each chat), then the history behind, as the TUI:
+      each chat's latest page, newest chats first, then the older ones.
+      Not yet in the GUI: how much of it is in ("history 63%")
 - [x] Conversation window from the cache, paging both ways
 - [x] Send (echo, retry), mark read on open and while focused
 - [x] Images in messages: Teams' thumbnail through the app's `media://`

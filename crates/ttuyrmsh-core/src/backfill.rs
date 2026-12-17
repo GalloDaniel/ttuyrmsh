@@ -3,7 +3,10 @@
 //! between them, yielding to the user, backing off on errors) so the
 //! traffic looks like someone scrolling, never like a bulk download.
 //!
-//! Order: most recently active chats first, newest pages first. Resumable
+//! Order: the latest page of every chat, the most recently active first, so
+//! that on a new computer each has something soon (the chat list itself
+//! comes in pages, read as they are needed); then each chat's older pages,
+//! one chat after the other. Resumable
 //! for free: where each chat stands is its cache chain (`cache::Chain`),
 //! and a chat is complete when its chain reached the start (no link).
 
@@ -18,6 +21,11 @@ pub const PAGE: u32 = 200;
 const CHATS: u32 = 100_000;
 /// cache meta: link to the next page of the chat list, "" once all came
 const LIST_LINK: &str = "backfill_list_link";
+/// cache meta: "<pid> <ms>", who asked last and when. The apps share the
+/// cache: two open at once take turns, not twice the pace.
+const ASKED: &str = "backfill_asked";
+/// after this long without a request, another process may go on
+const TURN_MS: u64 = 15_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Progress {
@@ -48,35 +56,48 @@ type Next = Option<(String, Option<String>)>;
 
 fn plan(cache: &Cache) -> Result<(Progress, Next)> {
     let mut progress = Progress { done: 0, total: 0 };
-    let mut next = None;
+    let mut next: Next = None;
     for c in cache.conversations(CHATS)?.into_iter().filter(|c| c.is_chat()) {
         progress.total += 1;
         match cache.chain(&c.id)? {
             Some(chain) if chain.link.is_none() => progress.done += 1,
-            chain => {
-                if next.is_none() {
-                    next = Some((c.id, chain.and_then(|ch| ch.link)));
-                }
-            }
+            // never read: before any chat's older pages
+            None if next.as_ref().is_none_or(|(_, link)| link.is_some()) => next = Some((c.id, None)),
+            Some(chain) if next.is_none() => next = Some((c.id, chain.link)),
+            _ => {}
         }
     }
     Ok((progress, next))
 }
 
-/// One request for the next incomplete chat; the progress after it.
+/// Whether it is process `pid`'s turn to ask, given who asked last.
+fn my_turn(asked: Option<&str>, pid: u32, now_ms: u64) -> bool {
+    let last = asked.and_then(|a| a.split_once(' ')).and_then(|(p, t)| Some((p.parse::<u32>().ok()?, t.parse::<u64>().ok()?)));
+    last.is_none_or(|(p, t)| p == pid || t + TURN_MS < now_ms)
+}
+
+/// One request for the next incomplete chat; the progress after it. None
+/// while another process is at it.
 /// `client` must write to `cache` (`ChatClient::with_cache`).
 pub async fn step(client: &ChatClient, cache: &Cache) -> Result<Progress> {
-    // the whole chat list first (a few pages): the app only loads the
-    // 200 most recent chats
-    match cache.meta(LIST_LINK)? {
-        Some(l) if l.is_empty() => {}
-        link => {
-            let (_, next) = client.conversations_page(link.as_deref()).await?;
-            cache.set_meta(LIST_LINK, next.as_deref().unwrap_or(""))?;
-            return progress(cache);
+    let (pid, now_ms) = (std::process::id(), chrono::Utc::now().timestamp_millis() as u64);
+    if !my_turn(cache.meta(ASKED)?.as_deref(), pid, now_ms) {
+        return progress(cache);
+    }
+    cache.set_meta(ASKED, &format!("{pid} {now_ms}"))?;
+    let (now, next) = plan(cache)?;
+    // then the rest of the chat list, a page at a time (the app only loads
+    // the 200 most recent chats), once those known were each read
+    if !matches!(next, Some((_, None))) {
+        let link = cache.meta(LIST_LINK)?;
+        if link.as_deref() != Some("") {
+            let (_, older) = client.conversations_page(link.as_deref()).await?;
+            cache.set_meta(LIST_LINK, older.as_deref().unwrap_or(""))?;
+            let p = progress(cache)?;
+            // not complete while there is list to read
+            return Ok(if older.is_some() && p.complete() { Progress { total: p.total + 1, ..p } } else { p });
         }
     }
-    let (now, next) = plan(cache)?;
     match next {
         None => return Ok(now),
         Some((conv, None)) => {
@@ -103,7 +124,15 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn plan_picks_the_most_recent_incomplete_chat() {
+    fn one_process_at_a_time() {
+        assert!(my_turn(None, 1, 100_000));
+        assert!(my_turn(Some("1 99000"), 1, 100_000));
+        assert!(!my_turn(Some("2 99000"), 1, 100_000));
+        assert!(my_turn(Some("2 80000"), 1, 100_000), "it stopped");
+    }
+
+    #[test]
+    fn plan_reads_every_chat_once_then_goes_deeper() {
         let c = Cache::in_memory().unwrap();
         c.put_conversations(&[
             json!({ "id": "19:old@thread.v2", "lastMessage": { "id": "100" } }),
@@ -121,8 +150,12 @@ mod tests {
         c.set_chain("19:mid@thread.v2", &Chain { floor: 5, link: Some("https://x/older".into()) }).unwrap();
         let (p, next) = plan(&c).unwrap();
         assert_eq!(p, Progress { done: 1, total: 3 });
-        assert_eq!(next, Some(("19:mid@thread.v2".into(), Some("https://x/older".into()))));
+        // the old one was never read: before the rest of the middle one
+        assert_eq!(next, Some(("19:old@thread.v2".into(), None)));
         assert_eq!(p.percent(), 33);
+
+        c.set_chain("19:old@thread.v2", &Chain { floor: 5, link: Some("https://x/old".into()) }).unwrap();
+        assert_eq!(plan(&c).unwrap().1, Some(("19:mid@thread.v2".into(), Some("https://x/older".into()))));
     }
 
     #[test]

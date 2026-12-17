@@ -28,6 +28,8 @@ use ttuyrmsh_core::trouter::{self, Push};
 use crate::{chat_rows, row, App, ChatRow, MessageRow};
 
 const SYNC_CURSOR: &str = "gui_sync_cursor";
+/// cache meta: the chat list was read whole once
+const LISTED: &str = "gui_chat_list";
 const ENDPOINT: &str = "endpoint_id_gui";
 /// how far back a start catches up on what came while closed
 const CATCH_UP_MS: u64 = 3 * 24 * 3600 * 1000;
@@ -35,6 +37,13 @@ const CATCH_UP_MS: u64 = 3 * 24 * 3600 * 1000;
 const POLL: Duration = Duration::from_secs(5);
 const POLL_PUSHED: Duration = Duration::from_secs(180);
 const POLL_AFTER_ERROR: Duration = Duration::from_secs(30);
+
+/// History, as the TUI: a page this often, while there was no input for
+/// `HISTORY_IDLE_MS`; after an error; once everything is in.
+const HISTORY_PAUSE: Duration = Duration::from_secs(3);
+const HISTORY_BACKOFF: Duration = Duration::from_secs(30);
+const HISTORY_RECHECK: Duration = Duration::from_secs(10 * 60);
+const HISTORY_IDLE_MS: u64 = 5000;
 
 /// What changed, for the page.
 #[derive(Serialize, Clone)]
@@ -129,7 +138,10 @@ pub fn start(h: AppHandle) {
     let Some(b) = h.state::<App>().live.get().cloned() else { return };
     tauri::async_runtime::spawn(push(h.clone(), b.clone()));
     tauri::async_runtime::spawn(crate::alerts::meetings(h.clone()));
-    tauri::async_runtime::spawn(sync(h, b));
+    tauri::async_runtime::spawn(sync(h.clone(), b.clone()));
+    if std::env::var_os("TTUYRMSH_GUI_NO_BACKFILL").is_none() {
+        tauri::async_runtime::spawn(history(h, b));
+    }
 }
 
 pub(crate) fn err(e: anyhow::Error) -> String {
@@ -641,15 +653,76 @@ async fn push(h: AppHandle, b: Arc<Backend>) {
     }
 }
 
+/// Every chat's history into the cache, the newest first, for search and
+/// for opening chats at once (`backfill.rs`): one page every few seconds.
+async fn history(h: AppHandle, b: Arc<Backend>) {
+    use ttuyrmsh_core::backfill;
+    let app = h.state::<App>();
+    let mut backoff = HISTORY_BACKOFF;
+    loop {
+        let quiet = (chrono::Utc::now().timestamp_millis() as u64).saturating_sub(b.last_input_ms.load(Ordering::Relaxed));
+        // the first start's list comes before any history (`list_chats`)
+        if quiet < HISTORY_IDLE_MS || app.cache.meta(LISTED).ok().flatten().is_none() {
+            tokio::time::sleep(HISTORY_PAUSE).await;
+            continue;
+        }
+        let delay = match async { backfill::step(&b.client(&app).await?, &app.cache).await }.await {
+            Ok(p) if p.complete() => HISTORY_RECHECK,
+            Ok(_) => {
+                backoff = HISTORY_BACKOFF;
+                HISTORY_PAUSE
+            }
+            Err(e) if backfill::is_throttle(&e) => {
+                let d = backoff;
+                backoff = (backoff * 2).min(HISTORY_RECHECK);
+                d
+            }
+            Err(e) => {
+                eprintln!("ttuyrmsh-gui: history: {e:#}");
+                HISTORY_BACKOFF
+            }
+        };
+        tokio::time::sleep(delay).await;
+    }
+}
+
+/// Whether the sync alone would leave chats out: it tells what changes from
+/// its cursor on, so a first start (no list yet) or one after longer than
+/// `CATCH_UP_MS` needs the list itself.
+fn needs_list(listed: bool, cursor: Option<u64>, now: u64) -> bool {
+    !listed || cursor.is_none_or(|c| c + CATCH_UP_MS < now)
+}
+
+/// The most recent chats, as Teams lists them, into the cache and the page.
+async fn list_chats(h: &AppHandle, app: &App, b: &Backend) -> Result<()> {
+    let convs = b.client(app).await?.conversations().await?;
+    let people = convs.iter().filter(|c| c.is_chat()).flat_map(|c| {
+        let last = c.last_message.as_ref().and_then(|m| m.sender_mri()).map(str::to_string);
+        [c.other_member(&app.me), last]
+    });
+    resolve(app, b, people.flatten().collect()).await;
+    app.cache.set_meta(LISTED, "1")?;
+    let _ = h.emit("synced", Synced { chats: chat_rows(app)?, messages: Vec::new() });
+    Ok(())
+}
+
 async fn sync(h: AppHandle, b: Arc<Backend>) {
     let app = h.state::<App>();
     let now = chrono::Utc::now().timestamp_millis() as u64;
     let saved = app.cache.meta(SYNC_CURSOR).ok().flatten().and_then(|v| v.parse::<u64>().ok());
     let mut sync = ChatSync::new(saved.map_or(now, |c| c.clamp(now - CATCH_UP_MS, now)));
+    let mut list = needs_list(app.cache.meta(LISTED).ok().flatten().is_some(), saved, now);
     // the bell's stream, as last seen: it comes with the chats
     let mut feed = None;
     loop {
-        let failed = match async { sync.tick(&b.client(&app).await?).await }.await {
+        let tick = async {
+            if list {
+                list_chats(&h, &app, &b).await?;
+                list = false;
+            }
+            sync.tick(&b.client(&app).await?).await
+        };
+        let failed = match tick.await {
             Ok(events) => {
                 let _ = app.cache.set_meta(SYNC_CURSOR, &sync.cursor_ms().to_string());
                 if !events.is_empty() {
@@ -1057,6 +1130,16 @@ mod tests {
         assert_eq!(super::public_name(&names, "8:orgid:ana", || None), "Ana Souza");
         assert_eq!(super::public_name(&names, "8:orgid:bia", || Some("Bia Rocha".into())), "Bia Rocha");
         assert_eq!(super::public_name(&names, "8:orgid:bia", || None), "");
+    }
+
+    #[test]
+    fn the_whole_list_on_a_first_start_or_after_long() {
+        let now = 1_800_000_000_000;
+        assert!(super::needs_list(false, None, now));
+        // a start before this was asked left a cursor and half a list
+        assert!(super::needs_list(false, Some(now - 1000), now));
+        assert!(!super::needs_list(true, Some(now - 1000), now));
+        assert!(super::needs_list(true, Some(now - super::CATCH_UP_MS - 1), now));
     }
 
     #[test]

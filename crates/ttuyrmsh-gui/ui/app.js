@@ -307,6 +307,7 @@ function sectionLists() {
   });
 }
 
+let listed = !LIVE; // the first start's list came (or none will)
 function drawChats() {
   // your own chat, "Your Name (You)" from Rust: "(You)" in your language
   for (const c of chats) {
@@ -320,6 +321,7 @@ function drawChats() {
   const f = fold($("filter").value.trim());
   const ul = $("chats");
   const frag = document.createDocumentFragment();
+  if (!chats.length && !listed) return ul.replaceChildren(el("li", "nothing", t("Loading…")));
   if (f || chip || !sections.length) {
     for (const c of chats) if (keeps(c, f)) frag.appendChild(chatRow(c));
     if (!frag.childNodes.length) frag.appendChild(el("li", "nothing", f || chip ? t("No chats match") : t("No chats yet")));
@@ -3274,6 +3276,7 @@ document.addEventListener("click", (e) => {
 const listen = window.__TAURI__.event.listen;
 
 listen("synced", ({ payload }) => {
+  listed = true;
   chats = payload.chats;
   if (current) current = chats.find((c) => c.id === current.id) || current;
   drawChats();
