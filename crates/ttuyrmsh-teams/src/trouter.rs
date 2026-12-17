@@ -58,6 +58,47 @@ pub struct Connection {
 /// No key or click for this long: away, as Teams.
 pub const IDLE_AFTER: Duration = Duration::from_secs(5 * 60);
 
+/// A request the service sent to this endpoint (`3:::{id, method, url,
+/// headers, body}`), to answer with [`Connection::reply`].
+#[derive(Debug, Clone)]
+pub struct Request {
+    pub id: Value,
+    pub url: String,
+    pub headers: Value,
+    /// as sent: JSON text, or base64 gzip (see [`Request::text`])
+    pub body: String,
+}
+
+impl Request {
+    /// Where a call's callback points (`callAgent/<call>/<tag>/<scope>/<event>/`),
+    /// for a URL a call handed out.
+    pub fn callback_path(&self) -> Option<&str> {
+        self.url.find("callAgent/").map(|at| &self.url[at..])
+    }
+
+    /// The body as text: gzip and base64 undone when the service packed it.
+    pub fn text(&self) -> Result<String> {
+        let packed = header(&self.headers, "X-Microsoft-Skype-Content-Encoding").or_else(|| header(&self.headers, "Content-Encoding"));
+        if !packed.is_some_and(|e| e.eq_ignore_ascii_case("gzip")) {
+            return Ok(self.body.clone());
+        }
+        use base64::Engine;
+        use std::io::Read;
+        let bytes = base64::engine::general_purpose::STANDARD.decode(self.body.trim()).context("push: callback body is not base64")?;
+        let mut out = String::new();
+        flate2::read::GzDecoder::new(&bytes[..]).take(8 << 20).read_to_string(&mut out).context("push: callback body is not gzip")?;
+        Ok(out)
+    }
+}
+
+/// A header's value, whatever its case.
+fn header(headers: &Value, name: &str) -> Option<String> {
+    headers.as_object()?.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| match v {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    })
+}
+
 /// How often the calls registration (ttl one hour) is made again.
 const RING_RENEW: Duration = Duration::from_secs(40 * 60);
 
@@ -285,6 +326,37 @@ impl Connection {
     /// The next event's body; answers the server and pings meanwhile.
     pub async fn next(&mut self) -> Result<Value> {
         loop {
+            let req = self.next_request().await?;
+            self.reply(&req, 200, "").await?;
+            if let Ok(body) = serde_json::from_str::<Value>(&req.body) {
+                return Ok(body);
+            }
+        }
+    }
+
+    /// Answers a request from [`Connection::next_request`]: `body` is what
+    /// the service waits for (a call's callbacks), often empty.
+    pub async fn reply(&mut self, req: &Request, status: u16, body: &str) -> Result<()> {
+        let mut headers = serde_json::Map::new();
+        headers.insert("trouter-request".into(), json!("{\"id\":\"\",\"src\":\"\"}"));
+        headers.insert("trouter-timeout".into(), json!("0"));
+        if let Some(cv) = header(&req.headers, "MS-CV") {
+            headers.insert("MS-CV".into(), json!(format!("{cv}.0")));
+        }
+        if let Some(chain) = header(&req.headers, "X-Microsoft-Skype-Chain-ID") {
+            headers.insert("X-Microsoft-Skype-Chain-ID".into(), json!(chain));
+        }
+        if !body.is_empty() {
+            headers.insert("Content-Type".into(), json!("application/json"));
+        }
+        let frame = json!({ "id": req.id, "status": status, "headers": headers, "body": body });
+        self.send(format!("3:::{frame}")).await
+    }
+
+    /// The next request the service sends to this endpoint, not answered
+    /// yet ([`Connection::reply`]); answers the server and pings meanwhile.
+    pub async fn next_request(&mut self) -> Result<Request> {
+        loop {
             if self.last_frame.elapsed() > DEAD_AFTER {
                 bail!("push: silent for too long");
             }
@@ -324,16 +396,17 @@ impl Connection {
                 bail!("push: closed by the server");
             } else if t.starts_with("3:") {
                 let Some(req) = payload(&t).and_then(|p| serde_json::from_str::<Value>(p).ok()) else { continue };
-                let ack = json!({
-                    "id": req["id"],
-                    "status": 200,
-                    "headers": { "MS-CV": req["headers"]["MS-CV"], "trouter-request": "{\"id\":\"\",\"src\":\"\"}", "trouter-timeout": "0" },
-                    "body": "",
+                let body = match &req["body"] {
+                    Value::String(b) => b.clone(),
+                    Value::Null => String::new(),
+                    other => other.to_string(),
+                };
+                return Ok(Request {
+                    id: req["id"].clone(),
+                    url: req["url"].as_str().unwrap_or_default().to_string(),
+                    headers: req["headers"].clone(),
+                    body,
                 });
-                self.send(format!("3:::{ack}")).await?;
-                if let Some(body) = req["body"].as_str().and_then(|b| serde_json::from_str::<Value>(b).ok()) {
-                    return Ok(body);
-                }
             }
         }
     }
@@ -459,6 +532,24 @@ fn host_is_trouter(url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_calls_callback() {
+        use base64::Engine;
+        use std::io::Write;
+        let mut z = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        z.write_all(br#"{"callAcceptance":{}}"#).unwrap();
+        let req = Request {
+            id: json!(7),
+            url: "https://pub-ent-x.trouter.teams.microsoft.com:3443/v4/f/abc/callAgent/c1/t1/call/acceptance/".into(),
+            headers: json!({ "x-microsoft-skype-content-encoding": "gzip" }),
+            body: base64::engine::general_purpose::STANDARD.encode(z.finish().unwrap()),
+        };
+        assert_eq!(req.callback_path(), Some("callAgent/c1/t1/call/acceptance/"));
+        assert_eq!(req.text().unwrap(), r#"{"callAcceptance":{}}"#);
+        let plain = Request { id: json!(8), url: "https://x/v4/f/abc/".into(), headers: json!({}), body: "{}".into() };
+        assert_eq!((plain.callback_path(), plain.text().unwrap().as_str()), (None, "{}"));
+    }
 
     #[test]
     fn a_call_rings() {
