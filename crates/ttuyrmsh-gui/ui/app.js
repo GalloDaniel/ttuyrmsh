@@ -9,6 +9,8 @@ const $ = (id) => document.getElementById(id);
 const PAGE = 40;
 // started by the benchmark (it opens a chat): report when things show
 const BENCH = location.hash !== "";
+// WebKitGTK: its scrollbars are ours (style.css)
+document.documentElement.classList.toggle("gtk", !/Chrome|Macintosh/.test(navigator.userAgent));
 // a session and the network (not the benchmark's offline mode)
 const LIVE = !!window.__TTUYRMSH_LIVE__;
 

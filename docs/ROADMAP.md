@@ -1016,6 +1016,9 @@ Left as they are, and why:
   - Mesa's driver with LLVM in our own process, loaded by WebKit's question
     about the GPU (`no_gpu_driver_here`), and a malloc arena per thread
     (`few_arenas`).
+  CPU: GTK's overlay scrollbars fade out, and without the GPU each step
+  painted the whole window: 3.2 s of CPU in the 5 s after a chat opens,
+  0.25 s with our own (`.gtk ::-webkit-scrollbar`).
   Tried, no gain: WebKit's cache model (the smallest one costs more), media
   and WebGL off, other font lists, unusual characters in titles.
 
