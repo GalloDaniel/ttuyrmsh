@@ -78,6 +78,11 @@ screen lives in memory.
   to answer); chat events still arrive beside it (tried). The ring
   itself needs a real call: when someone calls you, see if ttuyrmsh
   says so.
+- **Away when idle (the user, with no other Teams open).** The TUI and
+  GUI register as a presence device and report active/inactive over the
+  push socket (5 minutes without input). With Teams open elsewhere the
+  status is that device's; close the others, leave ttuyrmsh alone 5
+  minutes and see whether you show as Away, then Available on a key.
 - **A message blocked by policy (the user, when one shows up).** None of
   the 304,764 cached messages has a policy/DLP property, so its shape is
   unknown. If one comes, `ttuyrmsh inventory` lists its fields (no
