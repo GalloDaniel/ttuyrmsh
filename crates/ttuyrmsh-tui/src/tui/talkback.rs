@@ -307,7 +307,8 @@ impl App {
             let body = m.card_html().or_else(|| m.content.clone()).unwrap_or_default();
             (crate::util::dated_time(m.time()), who, html::to_plain(&body))
         }));
-        let title = self.conv(&conv).map(|c| self.title(c)).unwrap_or_default();
+        // without your nicknames: they could end up in a draft you send
+        let title = self.conv(&conv).map(|c| c.real_title(&self.me, &self.names)).unwrap_or_default();
         let system = ai::talk_system(&self.display_name, &title, &conv);
         self.talkback.asking.insert(frame.id);
         self.talkback.since.insert(frame.id, std::time::Instant::now());
@@ -356,7 +357,8 @@ impl App {
             let body = m.card_html().or_else(|| m.content.clone()).unwrap_or_default();
             (crate::util::dated_time(m.time()), who, html::to_plain(&body))
         }));
-        let title = self.conv(conv).map(|c| self.title(c)).unwrap_or_default();
+        // without your nicknames: they could end up in a draft you send
+        let title = self.conv(conv).map(|c| c.real_title(&self.me, &self.names)).unwrap_or_default();
         let what = span.label(msgs.len());
         let conv = conv.to_string();
         self.talkback.busy.insert(conv.clone());

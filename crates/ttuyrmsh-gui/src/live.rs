@@ -233,8 +233,13 @@ pub(crate) fn outgoing(html: &str) -> String {
 pub struct Quote {
     id: String,
     mri: String,
-    name: String,
     html: String,
+}
+
+/// A person's name as others may see it: never your nickname for them.
+/// `written`: the name on their message, when theirs is not known.
+fn public_name(names: &ttuyrmsh_core::profiles::Names, mri: &str, written: impl FnOnce() -> Option<String>) -> String {
+    names.real(mri).map(str::to_string).or_else(written).unwrap_or_default()
 }
 
 /// The composer's HTML as sent: Teams' subset, its "@Name"s as mentions;
@@ -275,7 +280,9 @@ pub async fn send(
     let b = live(&app)?;
     let mut body = outgoing(&html);
     if let Some(q) = &reply {
-        body = html::reply_with(&q.id, &q.mri, &q.name, &q.html, &body);
+        let written = || q.id.parse().ok().and_then(|id| cached_message(&app, &conv, id).ok()).and_then(|m| m.imdisplayname);
+        let name = public_name(&*app.names.read().map_err(|_| "names")?, &q.mri, written);
+        body = html::reply_with(&q.id, &q.mri, &name, &q.html, &body);
     }
     let people: Vec<html::Mention> = people.into_iter().map(|p| html::Mention { name: p.name, mri: p.mri, contact: false }).collect();
     let (mut body, mentions) = html::with_mentions(&body, &people);
@@ -548,7 +555,7 @@ async fn sync(h: AppHandle, b: Arc<Backend>) {
 /// with the list and the messages.
 /// Names for the people (MRIs) not known yet.
 pub(crate) async fn resolve(app: &App, b: &Backend, mris: Vec<String>) {
-    let mut wanted: Vec<String> = mris.into_iter().filter(|m| app.names.read().is_ok_and(|n| n.get(m).is_none())).collect();
+    let mut wanted: Vec<String> = mris.into_iter().filter(|m| app.names.read().is_ok_and(|n| n.real(m).is_none())).collect();
     wanted.sort();
     wanted.dedup();
     if wanted.is_empty() {
@@ -769,8 +776,8 @@ pub async fn join(h: AppHandle, conv: String) -> Result<(), String> {
 #[derive(Serialize)]
 pub struct ChatInfo {
     pinned: Vec<String>,
-    /// (MRI, name)
-    members: Vec<(String, String)>,
+    /// (MRI, the name shown here, their own: what a mention sends)
+    members: Vec<(String, String, String)>,
     meeting: bool,
     /// how far each member has read: (MRI, ms), for "Seen" (chats of up to
     /// 20, as Teams)
@@ -790,7 +797,7 @@ pub async fn chat_info(h: AppHandle, conv: String) -> Result<ChatInfo, String> {
         Vec::new()
     };
     let app = h.state::<App>();
-    let missing: Vec<String> = info.members.iter().filter(|m| app.names.read().is_ok_and(|n| n.get(m).is_none())).cloned().collect();
+    let missing: Vec<String> = info.members.iter().filter(|m| app.names.read().is_ok_and(|n| n.real(m).is_none())).cloned().collect();
     if !missing.is_empty() {
         let mut names = app.names.read().map(|n| n.clone()).unwrap_or_default();
         let s = b.session.lock().await.clone();
@@ -803,7 +810,7 @@ pub async fn chat_info(h: AppHandle, conv: String) -> Result<ChatInfo, String> {
     let names = app.names.read().map_err(|_| "names".to_string())?;
     Ok(ChatInfo {
         pinned: info.pinned,
-        members: info.members.iter().map(|m| (m.clone(), names.get(m).unwrap_or("").to_string())).collect(),
+        members: info.members.iter().map(|m| (m.clone(), names.get(m).unwrap_or("").to_string(), names.real(m).unwrap_or("").to_string())).collect(),
         meeting: info.meeting.is_some_and(|m| m.join_url.is_some()),
         horizons,
     })
@@ -900,6 +907,16 @@ pub async fn media_response(h: &AppHandle, path: &str) -> tauri::http::Response<
 #[cfg(test)]
 mod tests {
     use super::outgoing;
+
+    #[test]
+    fn a_nickname_is_never_sent() {
+        let mut names = ttuyrmsh_core::profiles::Names::default();
+        names.insert("8:orgid:ana".into(), "Ana Souza".into());
+        names.set_nicks([("8:orgid:ana".to_string(), "Aninha".to_string()), ("8:orgid:bia".to_string(), "Bibi".to_string())].into());
+        assert_eq!(super::public_name(&names, "8:orgid:ana", || None), "Ana Souza");
+        assert_eq!(super::public_name(&names, "8:orgid:bia", || Some("Bia Rocha".into())), "Bia Rocha");
+        assert_eq!(super::public_name(&names, "8:orgid:bia", || None), "");
+    }
 
     #[test]
     fn the_editor_html_becomes_what_teams_sends() {

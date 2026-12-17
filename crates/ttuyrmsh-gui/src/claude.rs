@@ -67,14 +67,16 @@ pub async fn summarize(h: AppHandle, conv: String, span: Option<String>) -> Resu
     Ok(private_row(p))
 }
 
+/// The chat's title for Claude: without your nicknames, which could end up
+/// in a draft you send.
 fn title(app: &App, conv: &str, names: &ttuyrmsh_core::profiles::Names) -> String {
-    app.cache.conversations(5000).ok().and_then(|cs| cs.into_iter().find(|c| c.id == conv)).map(|c| c.title(&app.me, names)).unwrap_or_default()
+    app.cache.conversations(5000).ok().and_then(|cs| cs.into_iter().find(|c| c.id == conv)).map(|c| c.real_title(&app.me, names)).unwrap_or_default()
 }
 
-/// "[time] Name: text" lines of `msgs`.
+/// "[time] Name: text" lines of `msgs`, with people's own names.
 fn transcript(msgs: &[Message], names: &ttuyrmsh_core::profiles::Names) -> String {
     ai::transcript(msgs.iter().map(|m| {
-        let who = m.sender_mri().and_then(|s| names.get(s)).map(str::to_string).or_else(|| m.imdisplayname.clone()).unwrap_or_default();
+        let who = m.sender_mri().and_then(|s| names.real(s)).map(str::to_string).or_else(|| m.imdisplayname.clone()).unwrap_or_default();
         let when = m
             .time()
             .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())

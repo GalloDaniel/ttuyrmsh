@@ -3353,16 +3353,18 @@ function mentionPopup() {
   const q = mentionQuery();
   if (!q) return;
   const list = info.members
-    .filter(([mri, name]) => name && mri !== window.__TTUYRMSH_ME__)
-    .filter(([, name]) => !q.q || name.toLowerCase().split(/\s+/).some((w) => w.startsWith(q.q)) || name.toLowerCase().includes(q.q))
+    .filter(([mri, , real]) => real && mri !== window.__TTUYRMSH_ME__)
+    // a nickname finds them too; the mention carries their own name
+    .filter(([, name, real]) => !q.q || [name, real].some((n) => n.toLowerCase().includes(q.q)))
     .slice(0, 8);
   if (!list.length) return;
   const pop = el("div", "menu mention-pop");
   pop.id = "mention-pop";
   pop.appendChild(el("div", "mention-h", t("Suggestions")));
-  list.forEach(([mri, name], i) => {
+  list.forEach(([, name, real], i) => {
     const b = el("button", "mi" + (i === 0 ? " sel" : ""));
-    b.append(avatar(name, "one"), el("span", null, name));
+    b.append(avatar(real, "one"), el("span", null, real));
+    if (name !== real) b.appendChild(el("span", "detail", name)); // what you call them, only here
     b.addEventListener("mousedown", (e) => {
       e.preventDefault();
       pickMention(i);
@@ -3464,7 +3466,7 @@ function trimMention(e) {
 
 function pickMention(i) {
   const { node, start, end, list } = mention;
-  const [mri, name] = list[i];
+  const [mri, , name] = list[i];
   closeMention();
   const range = document.createRange();
   range.setStart(node, start);
@@ -3808,7 +3810,7 @@ async function sendNow(atMs) {
   }
   const { html, cmid } = await invoke("draft", { html: raw });
   const reply = ctx && ctx.kind === "reply"
-    ? { id: String(ctx.m.id), mri: ctx.m.sender_mri, name: ctx.m.sender, html: ctx.m.html }
+    ? { id: String(ctx.m.id), mri: ctx.m.sender_mri, name: ctx.m.sender, html: ctx.m.html } // Rust sends their own name, not this one
     : null;
   if (editing) {
     try {

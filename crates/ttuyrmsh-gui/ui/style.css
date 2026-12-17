@@ -448,6 +448,7 @@ button.react { cursor: pointer; }
 .mention-h { margin: 10px 0 10px 20px; color: var(--fg-icon); }
 .mention-pop .mi { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 4px 19px; margin: 2px 0; border-radius: 2px; }
 .mention-pop .mi.sel { background: var(--hover); }
+.mention-pop .detail { margin-left: auto; font-size: 12px; color: var(--fg2); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .mention-pop .avatar { width: 32px; height: 32px; font-size: 12px; margin-right: 12px; }
 /* measured on Teams web: 318 px, a tab row, a search box with a line
    under it, headed sections of 46 px cells, six to a row */

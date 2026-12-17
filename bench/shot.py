@@ -58,7 +58,7 @@ def fixtures(now):
         msg(34, t + 820_000, "", "", event="Call ended 12m 5s", event_icon="video-camera"),
         msg(4, now - 3_000_000, "", "<p>Vou testar no meu notebook à tarde.</p>", mine=True),
         msg(5, now - 2_900_000, "", "<p>Alguém lembra qual era o <b>limite de memória</b> que combinamos?</p>", mine=True, edited=True),
-        msg(6, now - 120_000, "Bia Rocha", '<blockquote class="quote" data-mid="' + str(now - 2_900_000) + '">Alguém lembra qual era o limite de memória que combinamos?</blockquote><p><span class="mention">Você</span>, 250 MB com tudo ligado.</p>'),
+        msg(6, now - 120_000, "Bia Rocha", '<blockquote class="quote" data-mid="' + str(now - 2_900_000) + '">Alguém lembra qual era o limite de memória que combinamos?</blockquote><p><span class="mention" data-item="0">Ana Souza</span>, 250 MB com tudo ligado.</p>', mentions=[["0", "8:orgid:1"]]),
         msg(7, now - 60_000, "Bia Rocha", "<p>Ficou ótimo, só ajustaria o espaçamento entre as bolhas.</p>"),
     ]
     return chats, {"19:design@thread.v2": design}
@@ -83,7 +83,7 @@ MOCK = """
       case "draft": return { html: a.html, cmid: "echo" + Date.now() };
       case "emoji": return [["like", "👍"], ["heart", "❤️"], ["laugh", "😆"], ["surprised", "😮"], ["sad", "😢"], ["angry", "😠"], ["fire", "🔥"], ["party", "🎉"], ["clap", "👏"], ["rocket", "🚀"]];
       case "send": return new Promise(() => {});  // stays "Sending…" in the picture
-      case "chat_info": return { pinned: [], members: [["8:orgid:1", "Ana Souza"], ["8:orgid:2", "Bia Rocha"], ["8:orgid:3", "Caio Lima"]], meeting: a.conv.startsWith("19:meeting"), horizons: [["8:orgid:me", 9e12], ["8:orgid:1", 9e12], ["8:orgid:2", 1]] };
+      case "chat_info": return { pinned: [], members: [["8:orgid:1", "Ana Souza", "Ana Souza"], ["8:orgid:2", "Bibi", "Bia Rocha"], ["8:orgid:3", "Caio Lima", "Caio Lima"]], meeting: a.conv.startsWith("19:meeting"), horizons: [["8:orgid:me", 9e12], ["8:orgid:1", 9e12], ["8:orgid:2", 1]] };
       case "saved_ids": return [];
       case "shared": return [
         { file: true, name: "layout-v2.fig", url: "https://example.com/f", who: "Caio Lima", time: new Date(Date.now() - 3600e3).toISOString(), msg: "31" },

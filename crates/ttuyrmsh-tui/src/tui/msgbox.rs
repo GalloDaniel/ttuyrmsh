@@ -1457,7 +1457,13 @@ impl App {
         let (body, mentions) = if self.compose.d.is_blank() { (String::new(), "[]".to_string()) } else { self.compose.d.to_html() };
         match &self.reply_to {
             Some(m) => {
-                let name = self.sender_name(m);
+                // their own name, never your nickname for them
+                let mri = m.sender_mri().unwrap_or_default();
+                let name = if mri == self.me {
+                    self.display_name.clone()
+                } else {
+                    m.imdisplayname.clone().filter(|n| !n.is_empty()).or_else(|| self.names.real(mri).map(str::to_string)).unwrap_or_default()
+                };
                 (html::reply_with(&bubbles::key(m), m.sender_mri().unwrap_or_default(), &name, m.content.as_deref().unwrap_or(""), &body), mentions)
             }
             None => (body, mentions),
