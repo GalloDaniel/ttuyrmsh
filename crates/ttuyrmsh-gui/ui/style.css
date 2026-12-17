@@ -907,8 +907,8 @@ body.agenda-shut .ag-head { justify-content: flex-end; padding-left: 7px; }
 .agenda-fold .ico { transform: scaleX(-1); }
 /* its line meets the one under the conversation's header */
 .list > .chips { min-height: 61px; align-items: center; align-content: center; }
-body.list-shut .list > :not(.list-head, .strip), body:not(.list-shut) .list > .strip, body.list-shut .list-head > :not(#list-fold) { display: none; }
-body.list-shut .list-head { padding: 8px 7px; }
+body.list-shut .list > :not(.list-head, .strip), body:not(.list-shut) .list > .strip, body.list-shut .list > .list-head > :not(#list-fold) { display: none; }
+body.list-shut .list > .list-head { padding: 8px 7px; }
 #list-fold { position: relative; flex: none; }
 .strip {
   position: relative; display: flex; flex-direction: column; align-items: center; gap: 6px; flex: 1; min-height: 0; padding: 4px 0 12px;
