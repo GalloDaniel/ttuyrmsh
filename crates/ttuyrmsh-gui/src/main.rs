@@ -738,7 +738,7 @@ mod ui_tests {
         let ui = concat!(env!("CARGO_MANIFEST_DIR"), "/ui");
         let mut seen: std::collections::HashMap<String, String> = Default::default();
         let mut clashes = Vec::new();
-        for f in ["i18n.js", "i18n-pt.js", "i18n-es.js", "app.js", "agenda.js", "settings.js"] {
+        for f in ["i18n.js", "i18n-pt.js", "i18n-es.js", "panes.js", "app.js", "agenda.js", "settings.js"] {
             let src = std::fs::read_to_string(format!("{ui}/{f}")).unwrap();
             for line in src.lines() {
                 let rest = ["const ", "let ", "var ", "function ", "async function ", "class "].iter().find_map(|k| line.strip_prefix(k));

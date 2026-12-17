@@ -140,6 +140,7 @@ DICT.pt = {
   "Draft by Claude": "Rascunho do Claude",
   "Drag down to take in later messages": "Arraste para baixo para incluir as mensagens seguintes",
   "Drag the frame's edges to take in the messages Claude should look at, then ask.": "Arraste as bordas do quadro para incluir as mensagens que o Claude deve ler e depois pergunte.",
+  "Drag to resize · double click: the usual width": "Arraste para mudar a largura · clique duplo: a largura padrão",
   "Drag up to take in earlier messages": "Arraste para cima para incluir mensagens anteriores",
   "Due date": "Prazo",
   "Due date…": "Prazo…",

@@ -80,12 +80,23 @@
   --shadow: 3;
   color-scheme: dark;
 }
+/* the columns: the width you drag them to (panes.js), narrower down to
+   the least when the window has no room for the conversation's least */
+:root {
+  --min-list: 240px; --min-side: 220px; --min-agenda: 280px; --min-conv: 400px;
+  /* the conversation's margins, less when it is narrow */
+  --gap-r: clamp(16px, (100% - 400px) / 2, 80px); --gap-l: clamp(16px, (100% - 480px) / 2, 40px);
+  --w-list: 360px; --w-side: 280px; --w-agenda: 340px;
+  --col-list: minmax(var(--min-list), var(--w-list));
+  --col-side: minmax(var(--min-side), var(--w-side));
+  --col-agenda: minmax(var(--min-agenda), var(--w-agenda));
+}
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html, body { margin: 0; height: 100%; overflow: hidden; }
 body {
   display: grid;
-  grid-template-columns: 360px 1fr;
+  grid-template-columns: var(--col-list) minmax(min(var(--min-conv), 100% - var(--min-list)), 1fr);
   grid-template-rows: 48px 1fr;
   grid-template-areas: "top top" "list conv";
   background: var(--rail);
@@ -194,7 +205,7 @@ body.previews .chat .prev { display: block; }
 
 .messages { flex: 1; overflow-y: auto; padding: 16px 0 8px; overflow-anchor: none; }
 #msgs > .item { display: block; }
-#msgs { max-width: 1180px; margin: 0 auto; padding: 0 80px 0 40px; }
+#msgs { max-width: 1180px; margin: 0 auto; padding: 0 var(--gap-r) 0 var(--gap-l); }
 #msgs .msg.mine .col { max-width: min(80%, 760px); }
 .day { margin: 20px 0 8px; text-align: center; font-size: 12px; color: var(--fg2); }
 .msg { display: flex; gap: 8px; margin-top: 2px; }
@@ -281,10 +292,10 @@ body.previews .chat .prev { display: block; }
 .react.add .ico { width: 16px; height: 16px; }
 .msg.mine .react { background: var(--card); }
 
-.typing { height: 18px; padding: 0 80px 0 40px; max-width: 1180px; width: 100%; margin: 0 auto; font-size: 12px; color: var(--fg2); }
+.typing { height: 18px; padding: 0 var(--gap-r) 0 var(--gap-l); max-width: 1180px; width: 100%; margin: 0 auto; font-size: 12px; color: var(--fg2); }
 /* measured on Teams web: under the bubbles' column, 24 px from the
    bottom; one 46 px line with a 6 px corner, the tools inside it */
-.composer { width: 100%; max-width: 1180px; margin: 0 auto; padding: 2px 80px 24px; }
+.composer { width: 100%; max-width: 1180px; margin: 0 auto; padding: 2px var(--gap-r) 24px; }
 .composer .box {
   display: flex; flex-direction: column; gap: 0;
   background: var(--card); border-radius: 6px; padding: 0 6px 0 12px;
@@ -417,7 +428,7 @@ button.react { cursor: pointer; }
 .editor .mention, .body .mention { color: var(--brand); font-weight: 600; }
 /* Teams' bar: 32 px icon buttons in groups, no rule under it; the box
    grows to a few lines while it shows */
-.fmt { display: flex; align-items: center; gap: 0; }
+.fmt { display: flex; flex-wrap: wrap; align-items: center; gap: 0; }
 .fbtn { width: 32px; height: 32px; border-radius: 4px; color: var(--fg-icon); display: inline-flex; align-items: center; justify-content: center; }
 .fbtn .ico { width: 20px; height: 20px; }
 .fbtn:hover { background: var(--hover); color: var(--brand); }
@@ -467,7 +478,7 @@ button.react { cursor: pointer; }
 }
 .filters .field:focus { border: 0; box-shadow: 0 1px 2px rgba(0,0,0,calc(.14 * var(--shadow))), inset 0 -2px 0 var(--brand); }
 #filter-btn.on { color: var(--brand); }
-.chips { display: flex; gap: 4px; padding: 8px 16px 8px 32px; border-bottom: 1px solid var(--line); flex: none; }
+.chips { display: flex; flex-wrap: wrap; white-space: nowrap; gap: 4px; padding: 8px 16px 8px 32px; border-bottom: 1px solid var(--line); flex: none; }
 .chips button {
   height: 24px; padding: 0 8px; border-radius: 999px; border: 1px solid var(--chip-line); font-size: 12px; line-height: 16px; color: var(--fg-icon); background: transparent;
 }
@@ -510,7 +521,7 @@ button.react { cursor: pointer; }
 .newline::before, .newline::after { content: ""; flex: 1; height: 1px; background: var(--red); }
 .seen span { display: none; }
 .seen {
-  max-width: 1180px; margin: -16px auto 0; padding: 0 80px 0 40px; display: flex; justify-content: flex-end; align-items: center;
+  max-width: 1180px; margin: -16px auto 0; padding: 0 var(--gap-r) 0 var(--gap-l); display: flex; justify-content: flex-end; align-items: center;
   height: 16px; font-size: 11px; color: var(--fg3);
 }
 .seen .ico { width: 16px; height: 16px; color: var(--brand); position: relative; right: -20px; }
@@ -595,7 +606,7 @@ blockquote.quote[data-mid]:hover { border-left-color: var(--brand); }
 .call-ico.over { background: var(--red-bg); }
 .call-ico .ico { width: 16px; height: 16px; }
 .week { font-size: 13px; font-weight: 600; color: var(--fg2); margin-left: 6px; }
-.scheduled { max-width: 1180px; margin: 0 auto; padding: 0 80px 0 40px; }
+.scheduled { max-width: 1180px; margin: 0 auto; padding: 0 var(--gap-r) 0 var(--gap-l); }
 /* as Teams': your bubble outlined, "Sending on …" in it, a clock beside */
 .msg.mine.sched { margin-top: 12px; align-items: center; }
 .msg.mine.sched .bubble { position: relative; background: none; border: 1px solid var(--quote-line); border-radius: 6px; }
@@ -691,8 +702,8 @@ blockquote.quote[data-mid]:hover { border-left-color: var(--brand); }
 .priv .hit-tools { margin-top: 6px; }
 
 /* ---- Saved, as Teams': a column between the list and the chat ---- */
-body.with-side { grid-template-columns: 360px 280px 1fr; grid-template-areas: "top top top" "list side conv"; }
-body.with-side.with-agenda { grid-template-columns: 360px 280px 1fr 340px; grid-template-areas: "top top top top" "list side conv agenda"; }
+body.with-side { grid-template-columns: var(--col-list) var(--col-side) minmax(min(var(--min-conv), 100% - var(--min-list) - var(--min-side)), 1fr); grid-template-areas: "top top top" "list side conv"; }
+body.with-side.with-agenda { grid-template-columns: var(--col-list) var(--col-side) minmax(min(var(--min-conv), 100% - var(--min-list) - var(--min-side) - var(--min-agenda)), 1fr) var(--col-agenda); grid-template-areas: "top top top top" "list side conv agenda"; }
 .side { grid-area: side; display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--pane); border-right: 1px solid var(--line); }
 .side .list-head { padding-left: 32px; }
 .side ul { list-style: none; margin: 0; padding: 8px 16px; overflow-y: auto; flex: 1; }
@@ -713,7 +724,7 @@ body.with-side.with-agenda { grid-template-columns: 360px 280px 1fr 340px; grid-
 
 /* ---- layout with the calendar on the right ---- */
 body.with-agenda {
-  grid-template-columns: 360px 1fr 340px;
+  grid-template-columns: var(--col-list) minmax(min(var(--min-conv), 100% - var(--min-list) - var(--min-agenda)), 1fr) var(--col-agenda);
   grid-template-areas: "top top top" "list conv agenda";
 }
 .agenda { display: none; }
@@ -721,6 +732,16 @@ body.with-agenda .agenda {
   grid-area: agenda; display: flex; flex-direction: column; min-height: 0; position: relative;
   background: var(--pane); border-left: 1px solid var(--line);
 }
+/* the lines that drag: mostly to the right of the border, off the
+   scrollbar at its left */
+.split { grid-area: list; justify-self: end; width: 8px; margin-right: -6px; z-index: 4; cursor: col-resize; touch-action: none; }
+.split::before { content: ""; display: block; width: 2px; height: 100%; margin-left: 1px; background: var(--brand); opacity: 0; transition: opacity .1s; }
+.split:hover::before { opacity: 1; transition-delay: .15s; }
+body.split-drag .split:active::before { opacity: 1; }
+.split[data-pane="side"], .split[data-pane="agenda"] { display: none; }
+body.with-side .split[data-pane="side"] { display: block; grid-area: side; }
+body.with-agenda .split[data-pane="agenda"] { display: block; grid-area: agenda; justify-self: start; margin: 0 0 0 -2px; }
+body.split-drag, body.split-drag * { cursor: col-resize !important; user-select: none; }
 .rail .spacer { flex: 1; }
 .rail { padding-bottom: 10px; }
 .agenda-btn { position: absolute; right: 60px; }
