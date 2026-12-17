@@ -1006,6 +1006,18 @@ Left as they are, and why:
   used for the comparison showed neither, so ours are unchanged.
 - The idle PSS cap asked for was 235 MB; the calendar pane, added just
   before, keeps it at ~238.5 MB (see the calendar entry above).
+- GUI memory, 2026-12-17, the real account on an offscreen display (PSS,
+  same build profile): 213 → 178 MB at rest, 236 → 195 MB while messages
+  arrive. What held it, found by taking the page apart:
+  - date formatters: each `toLocaleString` made its own, 222 000 ICU strings
+    at the start (`dateText`, one per shape);
+  - the chat list: a row in full is ~124 KB, and 300 were drawn for the ~20
+    seen (`fillRows`: the others stay empty at their height);
+  - Mesa's driver with LLVM in our own process, loaded by WebKit's question
+    about the GPU (`no_gpu_driver_here`), and a malloc arena per thread
+    (`few_arenas`).
+  Tried, no gain: WebKit's cache model (the smallest one costs more), media
+  and WebGL off, other font lists, unusual characters in titles.
 
 ## Housekeeping
 
