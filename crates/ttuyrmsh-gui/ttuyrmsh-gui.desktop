@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=ttuyrmsh
+GenericName=Teams client
+Comment=A light, Teams-like window
+Exec=ttuyrmsh-gui
+Icon=ttuyrmsh-gui
+Terminal=false
+Categories=Network;Chat;InstantMessaging;
+StartupWMClass=ttuyrmsh-gui
