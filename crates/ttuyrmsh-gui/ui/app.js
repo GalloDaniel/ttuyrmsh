@@ -2715,6 +2715,22 @@ document.addEventListener("mousedown", (e) => {
   if (!e.target.closest("#menu, #submenu, #me")) closeMenu();
 });
 
+// A click whose mouse slipped a pixel or two marks the letter under it
+// (WebKit has no least distance for marking text): it is still a click.
+// Not in a text field, nor for a double click or Shift.
+let pressed = null;
+document.addEventListener("mousedown", (e) => {
+  pressed = e.button === 0 && e.detail === 1 && !e.shiftKey ? { x: e.clientX, y: e.clientY } : null;
+}, true);
+document.addEventListener("mouseup", (e) => {
+  const from = pressed;
+  pressed = null;
+  if (!from || Math.hypot(e.clientX - from.x, e.clientY - from.y) >= 4) return;
+  if (e.target.closest?.("input, textarea, [contenteditable]")) return;
+  const sel = getSelection();
+  if (!sel.isCollapsed) sel.removeAllRanges();
+}, true);
+
 function modal(title, build) {
   const back = el("div", "modal");
   const card = el("div", "card");
