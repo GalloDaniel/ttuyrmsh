@@ -584,9 +584,10 @@ fn view_of(key: &(String, u64, usize), sent: &str) -> Option<CardView> {
     card_views().lock().ok()?.get(key).filter(|v| v.sent == sent).cloned()
 }
 
-fn keep_view(key: (String, u64, usize), sent: String, card: serde_json::Value) {
+/// The bot's view of a card, as asked for `at`.
+fn keep_view(key: (String, u64, usize), sent: String, card: serde_json::Value, at: std::time::Instant) {
     if let Ok(mut v) = card_views().lock() {
-        v.insert(key, CardView { sent, card, at: std::time::Instant::now() });
+        v.insert(key, CardView { sent, card, at });
     }
 }
 
@@ -611,6 +612,10 @@ fn card_out(card: &serde_json::Value, refresh: bool) -> CardOut {
 /// The message `id` of `conv`, from the cache, and the bot that sent it.
 fn card_message(app: &App, conv: &str, id: u64) -> Result<(chatsvc::Message, String), String> {
     let m = app.cache.messages_before(conv, Some(id + 1), 1).map_err(err)?.into_iter().find(|m| m.sort_key().0 == id).ok_or("message not found")?;
+    // only an app's own card is answered here, never a person's
+    if !m.from_app() {
+        return Err("only an app's card is answered here".into());
+    }
     let bot = m.sender_mri().ok_or("no sender")?.to_string();
     Ok((m, bot))
 }
@@ -652,10 +657,11 @@ pub async fn card_view(h: AppHandle, conv: String, id: u64, ask: bool) -> Result
         let mut shown = had.map(|v| v.card).unwrap_or_else(|| card.clone());
         if let Some(action) = asked {
             let (_, c) = client_of(&h).await?;
+            let at = std::time::Instant::now();
             // kept only when the bot gave a card: a failed refresh leaves
             // the last view it gave, else the card as sent
             if let Ok(chatsvc::CardReply::Card(mine)) = c.card_action(&conv, &id.to_string(), &bot, activity::execute_value(action, &Default::default(), trigger)).await {
-                keep_view(key, sent, mine.clone());
+                keep_view(key, sent, mine.clone(), at);
                 shown = mine;
             }
         }
@@ -692,10 +698,21 @@ pub async fn card_action(
     }
     let action = activity::find_execute(&shown, &key).ok_or("this button is no longer on the card")?;
     let (_, c) = client_of(&h).await?;
+    let asked = std::time::Instant::now();
     let reply = c.card_action(&conv, &id.to_string(), &bot, activity::execute_value(&action, &inputs, "manual")).await.map_err(err)?;
     Ok(match reply {
         chatsvc::CardReply::Card(card) => {
-            keep_view(k, sent, card.clone());
+            // under the card as it is now: the bot may have edited the
+            // message before it answered; a view asked for after the click
+            // is newer
+            let now = card_message(&app, &conv, id).ok().and_then(|(m, _)| m.bot_cards().into_iter().nth(k.2)).map_or(sent, |c| activity::card_rev(&c));
+            let card = match view_of(&k, &now).filter(|v| v.at > asked) {
+                Some(newer) => newer.card,
+                None => {
+                    keep_view(k, now, card.clone(), asked);
+                    card
+                }
+            };
             ActionOut { card: Some(card_out(&card, manual)), note: None, changed: false }
         }
         chatsvc::CardReply::Message(s) => ActionOut { card: None, note: Some(s), changed: false },

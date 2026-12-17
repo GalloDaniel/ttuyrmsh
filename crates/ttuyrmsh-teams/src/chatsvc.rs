@@ -1191,12 +1191,20 @@ impl ChatClient {
             "conversation": { "id": conv_id },
         });
         let path = format!("/v1/agents/{}/invoke", encode(bot));
-        let resp = self.req(reqwest::Method::POST, &path).json(&body).send().await?;
+        // each error says whether it may have been taken: only one that
+        // never left, or that the app refused, surely wasn't
+        let resp = self.req(reqwest::Method::POST, &path).json(&body).send().await.map_err(|e| {
+            if e.is_connect() {
+                anyhow!("Teams couldn't be reached ({e}); nothing was sent")
+            } else {
+                anyhow!("no answer came ({e}); look in Teams before trying again")
+            }
+        })?;
         let status = resp.status();
-        // a body cut short says nothing of whether it was taken: an error
-        let text = resp.text().await.map_err(|e| anyhow!("card action: the answer didn't arrive whole ({e}); look in Teams before trying again"))?;
+        // a body cut short says nothing of whether it was taken
+        let text = resp.text().await.map_err(|e| anyhow!("the answer didn't arrive whole ({e}); look in Teams before trying again"))?;
         if !status.is_success() {
-            bail!("card action: HTTP {status}: {text}");
+            bail!("HTTP {status}: {text}");
         }
         card_reply(&text)
     }
@@ -1307,7 +1315,7 @@ fn card_reply(text: &str) -> Result<CardReply> {
     if text.trim().is_empty() {
         return Ok(CardReply::Done);
     }
-    let v: Value = serde_json::from_str(text).map_err(|e| anyhow!("card action: an answer that can't be read ({e}); look in Teams before trying again"))?;
+    let v: Value = serde_json::from_str(text).map_err(|e| anyhow!("an answer that can't be read ({e}); look in Teams before trying again"))?;
     let code = v["statusCode"].as_u64().unwrap_or(200);
     let value = &v["value"];
     if code >= 400 {

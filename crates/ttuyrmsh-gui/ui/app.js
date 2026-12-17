@@ -2961,6 +2961,8 @@ function drawCards(body, conv, m, view) {
 // what to say of an input left as it is, or null when it can go
 function inputProblem(p, value, control) {
   const bad = p.error || null;
+  // half typed (a number as "12-", part of a date): it reads as empty
+  if (control && control.validity && control.validity.badInput) return bad || t("This doesn't look right");
   if (p.required && (p.input === "toggle" ? value !== p.on : value === "")) return bad || t("Fill this in");
   if (value === "") return null;
   if (control && control.validity && !control.validity.valid) return bad || t("This doesn't look right");
@@ -3014,7 +3016,8 @@ function drawCard(conv, m, n, c) {
       const name = `card-${++cardSeq}`;
       const options = p.input === "toggle" ? [{ title: p.title, value: p.on }] : p.choices;
       const multi = p.input === "toggle" || p.multi;
-      const on = p.input === "toggle" ? [value === p.on ? p.on : ""] : value ? value.split(",") : [];
+      // only a multiple choice joins its values with commas
+      const on = p.input === "toggle" ? [value === p.on ? p.on : ""] : !value ? [] : p.multi ? value.split(",") : [value];
       for (const o of options) {
         const label = el("label", "choice");
         const i = el("input");
@@ -3111,7 +3114,8 @@ function drawCardButtons(conv, m, n, c, card, buttons, fields, hidden) {
         }
         if (r.note) toast(r.note);
       } catch (err) {
-        toast(t("The app didn't take it: {0}", { 0: err }));
+        // the error says whether it may have been taken
+        toast(t("Sending to the app: {0}", { 0: err }));
       } finally {
         cardSending.delete(sending);
         // the bot said nothing new of the card: as it was left, buttons back

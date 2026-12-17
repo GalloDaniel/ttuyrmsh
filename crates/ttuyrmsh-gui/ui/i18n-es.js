@@ -496,7 +496,7 @@ DICT.es = {
   "Tentative, with a message…": "Provisional, con un mensaje…",
   "That message isn't in the history here": "Ese mensaje no está en el historial de aquí",
   "That time has passed": "Esa hora ya pasó",
-  "The app didn't take it: {0}": "La aplicación no lo aceptó: {0}",
+  "Sending to the app: {0}": "Envío a la aplicación: {0}",
   "The app's language; dates follow it. Messages are not translated.": "El idioma de la aplicación; las fechas lo siguen. Los mensajes no se traducen.",
   "The group is made with its first message": "El grupo se crea con su primer mensaje",
   "The group's name (empty: the members' names)": "El nombre del grupo (vacío: los nombres de los miembros)",

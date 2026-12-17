@@ -242,9 +242,15 @@ impl Message {
     }
 
     /// A bot's card with something to answer here: an `Action.Execute`
-    /// (a poll's vote, its refresh…).
+    /// (a poll's vote, its refresh…). Only an app's own message (`28:`): a
+    /// card a person posted never becomes an invoke in your name.
     pub fn has_card_actions(&self) -> bool {
-        self.bot_cards().iter().any(|c| is_adaptive(c) && has_execute(c))
+        self.from_app() && self.bot_cards().iter().any(|c| is_adaptive(c) && has_execute(c))
+    }
+
+    /// Sent by an app (a bot, `28:…`), not a person.
+    pub fn from_app(&self) -> bool {
+        self.sender_mri().is_some_and(|s| s.starts_with("28:"))
     }
 
     /// The cards in `properties.cards`, each as HTML; a link preview the
@@ -436,7 +442,9 @@ pub fn card_view(card: &Value) -> Vec<CardPart> {
     let mut out = Vec::new();
     let mut undrawn = false;
     card_parts(card, "", &mut out, &mut undrawn);
-    if undrawn {
+    // an input in a container the walk doesn't know would go unsent
+    let reached = out.iter().filter(|p| matches!(p, CardPart::Input(i) if !i.id.is_empty()) || matches!(p, CardPart::Hidden { .. })).count();
+    if undrawn || reached < inputs_in(card) {
         // what it asks can't all be answered here: Teams only
         for p in &mut out {
             if let CardPart::Buttons { buttons } = p {
@@ -445,6 +453,19 @@ pub fn card_view(card: &Value) -> Vec<CardPart> {
         }
     }
     out
+}
+
+/// How many inputs with an id a card has, outside its buttons (a sub-card's
+/// go with its own).
+fn inputs_in(v: &Value) -> usize {
+    match v {
+        Value::Array(a) => a.iter().map(inputs_in).sum(),
+        Value::Object(o) if o.get("type").and_then(Value::as_str).is_some_and(|t| t.starts_with("Input.")) => {
+            usize::from(o.get("id").and_then(Value::as_str).is_some_and(|i| !i.is_empty()))
+        }
+        Value::Object(o) => o.iter().filter(|(k, _)| k.as_str() != "actions").map(|(_, x)| inputs_in(x)).sum(),
+        _ => 0,
+    }
 }
 
 /// Parts as HTML, for the text clients: the choices one per line, the
@@ -597,8 +618,9 @@ fn card_parts(v: &Value, at: &str, out: &mut Vec<CardPart>, undrawn: &mut bool) 
                 }
                 _ => {}
             }
-            // containers, in reading order (the JSON map is sorted by key)
-            for k in ["card", "body", "columns", "items"] {
+            // containers, in reading order (the JSON map is sorted by key):
+            // a table's rows and cells, a carousel's pages too
+            for k in ["card", "body", "columns", "rows", "cells", "pages", "items"] {
                 if let Some(x) = o.get(k) {
                     card_parts(x, &below(at, k), out, undrawn);
                 }
@@ -684,7 +706,7 @@ fn hidden_inputs(v: &Value, out: &mut Vec<CardPart>, undrawn: &mut bool) {
 
 /// A card's buttons (`v`, at `at` in the card): links, actions answered
 /// here (`Action.Execute`), and those that only work in Teams (submit,
-/// dialogs, sub-cards).
+/// dialogs, sub-cards, showing or hiding a part of the card).
 fn actions(v: Option<&Value>, at: &str, out: &mut Vec<CardPart>) {
     let list: Vec<(&Value, String)> = match v {
         Some(Value::Array(a)) => a.iter().enumerate().map(|(n, x)| (x, below(at, &n.to_string()))).collect(),
@@ -702,7 +724,7 @@ fn actions(v: Option<&Value>, at: &str, out: &mut Vec<CardPart>) {
             match a["type"].as_str() {
                 Some("Action.OpenUrl") => a["url"].as_str().filter(|u| u.starts_with("https://")).map(|u| button(Some(u.to_string()), None)),
                 Some("Action.Execute") => Some(button(None, Some(path))),
-                Some("Action.Submit" | "Action.ShowCard") => Some(button(None, None)),
+                Some("Action.Submit" | "Action.ShowCard" | "Action.ToggleVisibility") => Some(button(None, None)),
                 _ => None,
             }
         })
@@ -1046,7 +1068,10 @@ mod tests {
         assert_eq!(find_execute(&card, "/actions/9"), None);
         // the message: a bot's card, with something to answer
         let b64 = base64::engine::general_purpose::STANDARD.encode(json!({ "attachments": [{ "content": card }] }).to_string());
-        let m = msg("RichText/Media_Card", &format!(r#"<URIObject><Swift b64="{b64}" /></URIObject>"#), json!({}));
+        let mut m = msg("RichText/Media_Card", &format!(r#"<URIObject><Swift b64="{b64}" /></URIObject>"#), json!({}));
+        // a person's card is never answered here: only an app's
+        assert!(!m.has_card_actions());
+        m.from = Some("https://x/v1/users/ME/contacts/28:bot".into());
         assert!(m.has_card_actions());
         assert_eq!(m.bot_cards(), vec![card]);
         assert!(!msg("RichText/Html", "<p>oi</p>", json!({})).has_card_actions());
@@ -1125,6 +1150,55 @@ mod tests {
     }
 
     #[test]
+    fn inputs_in_a_table_or_a_carousel_are_drawn() {
+        let name = json!({ "type": "Input.Text", "id": "why", "isRequired": true });
+        let send = json!([{ "type": "Action.Execute", "verb": "send", "title": "Send" }]);
+        let table = json!({ "type": "Table", "columns": [{ "width": 1 }], "rows": [{ "type": "TableRow", "cells": [{ "type": "TableCell", "items": [name] }] }] });
+        let carousel = json!({ "type": "Carousel", "pages": [{ "type": "CarouselPage", "items": [name] }] });
+        for holder in [table, carousel] {
+            let card = json!({ "type": "AdaptiveCard", "body": [holder], "actions": send });
+            match &card_view(&card)[..] {
+                [CardPart::Input(i), CardPart::Buttons { buttons }] => {
+                    assert_eq!((i.id.as_str(), i.required), ("why", true));
+                    assert_eq!(buttons[0].execute.as_deref(), Some("/actions/0"));
+                }
+                v => panic!("{v:?}"),
+            }
+        }
+        // in a container not known here: the card stays for Teams
+        let odd = json!({ "type": "Accordion", "sections": [{ "items": [name] }] });
+        match &card_view(&json!({ "type": "AdaptiveCard", "body": [odd], "actions": send }))[..] {
+            [CardPart::Buttons { buttons }] => assert_eq!(buttons[0].execute, None),
+            v => panic!("{v:?}"),
+        }
+        // a sub-card's input goes with its own buttons, not these
+        let sub = json!({ "type": "Action.ShowCard", "title": "More", "card": { "type": "AdaptiveCard", "body": [name] } });
+        let card = json!({ "type": "AdaptiveCard", "body": [], "actions": [send[0], sub] });
+        match &card_view(&card)[..] {
+            [CardPart::Buttons { buttons }] => assert_eq!(buttons.iter().map(|b| b.execute.is_some()).collect::<Vec<_>>(), [true, false]),
+            v => panic!("{v:?}"),
+        }
+    }
+
+    #[test]
+    fn a_button_that_shows_a_part_is_named_for_teams() {
+        let card = json!({ "type": "AdaptiveCard",
+            "body": [{ "type": "Container", "id": "more", "isVisible": false, "items": [{ "type": "Input.Text", "id": "why" }] }],
+            "actions": [{ "type": "Action.ToggleVisibility", "title": "Add a reason", "targetElements": ["more"] },
+                        { "type": "Action.Execute", "verb": "send", "title": "Send" }] });
+        let parts = card_view(&card);
+        match &parts[..] {
+            [CardPart::Hidden { id, .. }, CardPart::Buttons { buttons }] => {
+                assert_eq!(id, "why");
+                assert_eq!((buttons[0].title.as_str(), buttons[0].execute.is_some()), ("Add a reason", false));
+                assert!(buttons[1].execute.is_some());
+            }
+            v => panic!("{v:?}"),
+        }
+        assert!(parts_html(&parts).contains("[Add a reason] [Send] in Teams"));
+    }
+
+    #[test]
     fn a_card_is_refreshed_as_microsoft_documents() {
         let card = |ids: Option<Value>| {
             let mut r = json!({ "action": { "type": "Action.Execute", "verb": "refresh" } });
@@ -1157,7 +1231,8 @@ mod tests {
         let one = json!({ "type": "AdaptiveCard", "body": [{ "type": "TextBlock", "text": "One" }] });
         let two = json!({ "type": "AdaptiveCard", "body": [{ "type": "TextBlock", "text": "Two" }], "actions": [{ "type": "Action.Execute", "verb": "x", "title": "Go" }] });
         let b64 = base64::engine::general_purpose::STANDARD.encode(json!({ "attachments": [{ "content": one }, { "content": two }] }).to_string());
-        let m = msg("RichText/Media_Card", &format!(r#"<URIObject><Title>Report</Title><Swift b64="{b64}" /></URIObject>"#), json!({}));
+        let mut m = msg("RichText/Media_Card", &format!(r#"<URIObject><Title>Report</Title><Swift b64="{b64}" /></URIObject>"#), json!({}));
+        m.from = Some("https://x/v1/users/ME/contacts/28:bot".into());
         assert_eq!(m.card_title().as_deref(), Some("<p><b>Report</b></p>"));
         assert_eq!(m.bot_cards(), vec![one.clone(), two.clone()]);
         assert!(m.has_card_actions());
