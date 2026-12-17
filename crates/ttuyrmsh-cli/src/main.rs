@@ -13,7 +13,7 @@ use ttuyrmsh_core::chatsvc::{
     http_client, new_client_message_id, ChatClient, ConversationKind, NOTES_ID,
 };
 use ttuyrmsh_core::session::{self, Session};
-use ttuyrmsh_core::profiles::Names;
+use ttuyrmsh_core::profiles::{self, Names};
 use ttuyrmsh_core::sync::{ChatSync, Event};
 use ttuyrmsh_core::{auth, browser, html};
 
@@ -173,6 +173,13 @@ enum Cmd {
     },
     /// Delete one of your messages
     Delete { chat: String, message: String },
+    /// Find people in your organization by name, or by e-mail address
+    People {
+        query: String,
+        /// Print the result as JSON
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[tokio::main]
@@ -210,6 +217,7 @@ async fn main() -> Result<()> {
         Cmd::Scheduled { cancel, json } => scheduled(&http, cancel.as_deref(), json).await,
         Cmd::Edit { chat, message, text } => edit(&http, &chat, &message, &text.join(" ")).await,
         Cmd::Delete { chat, message } => delete(&http, &chat, &message).await,
+        Cmd::People { query, json } => people(&http, &query, json).await,
         Cmd::Backfill => backfill(&http).await,
         Cmd::Presence => presence(&http).await,
         Cmd::Agenda { days, json } => agenda(&http, days, json).await,
@@ -436,6 +444,43 @@ async fn read(http: &Client, chat: &str, limit: u32) -> Result<()> {
             body.push_str(&format!("📎 {}", f.name));
         }
         println!("[{}] {}: {}", short_time(m.time()), who, body);
+    }
+    Ok(())
+}
+
+/// `people`: an address goes straight to its person, anything else to the
+/// search of Teams' "new chat" box.
+async fn people(http: &Client, query: &str, json: bool) -> Result<()> {
+    let s = load(http).await?;
+    let q = query.trim();
+    let is_address = q.contains('@') && !q.contains(char::is_whitespace);
+    let mut found = if is_address { profiles::fetch_by_email(http, &s, &[q.to_string()]).await? } else { Vec::new() };
+    let via = if found.is_empty() {
+        found = profiles::search(http, &s, q).await?;
+        "search"
+    } else {
+        "address"
+    };
+    if json {
+        let list: Vec<_> = found
+            .iter()
+            .map(|p| serde_json::json!({ "mri": p.mri, "name": p.display_name, "email": p.email, "title": p.job_title, "department": p.department, "via": via }))
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&list)?);
+        return Ok(());
+    }
+    if found.is_empty() {
+        println!("nobody found");
+    }
+    for p in &found {
+        let extra: Vec<&str> = [p.job_title.as_deref(), p.department.as_deref()].into_iter().flatten().filter(|x| !x.is_empty()).collect();
+        println!(
+            "{}  <{}>  {}{}",
+            p.display_name.as_deref().unwrap_or("?"),
+            p.email.as_deref().unwrap_or(""),
+            p.mri,
+            if extra.is_empty() { String::new() } else { format!("  ({})", extra.join(", ")) }
+        );
     }
     Ok(())
 }

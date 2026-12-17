@@ -104,6 +104,7 @@ impl Names {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ShortProfile {
+    #[serde(default)]
     pub mri: String,
     #[serde(rename = "displayName")]
     pub display_name: Option<String>,
@@ -146,6 +147,36 @@ pub async fn fetch_short_profiles(
         value: Vec<ShortProfile>,
     }
     Ok(serde_json::from_str::<Resp>(&body)?.value)
+}
+
+/// The people with these e-mail addresses (`fetchShortProfile` with
+/// `isMailAddress=true`): how an address becomes an MRI. Addresses
+/// nobody has are left out.
+pub async fn fetch_by_email(http: &reqwest::Client, session: &Session, emails: &[String]) -> Result<Vec<ShortProfile>> {
+    let url = format!(
+        "{}/beta/users/fetchShortProfile?isMailAddress=true&enableGuest=true&includeIBBarredUsers=true&skypeTeamsInfo=true",
+        session.middle_tier_url()
+    );
+    let resp = http
+        .post(url)
+        .bearer_auth(&session.access_token)
+        .header("X-Skypetoken", &session.skype_token)
+        .header("Accept", "application/json")
+        .json(emails)
+        .send()
+        .await?;
+    let status = resp.status();
+    let body = resp.text().await?;
+    if !status.is_success() {
+        bail!("fetchShortProfile by e-mail: HTTP {status}");
+    }
+    #[derive(Deserialize)]
+    struct Resp {
+        #[serde(default)]
+        value: Vec<ShortProfile>,
+    }
+    // an address nobody has can come back as an entry without an MRI
+    Ok(serde_json::from_str::<Resp>(&body)?.value.into_iter().filter(|p| !p.mri.is_empty()).collect())
 }
 
 /// People in the organization whose name (or address) matches `query`,

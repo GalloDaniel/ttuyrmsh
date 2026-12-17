@@ -114,6 +114,7 @@ ttuyrmsh read 3                      # the latest messages of the 3rd
 ttuyrmsh send me "remember the milk" # to your own Notes
 ttuyrmsh send 3 --at "tomorrow 9h" "good morning!"   # Teams' scheduled send
 ttuyrmsh search --server "deploy friday"
+ttuyrmsh people ana@contoso.com      # who an address is (or search by name)
 ttuyrmsh watch                       # new messages, live
 ```
 
