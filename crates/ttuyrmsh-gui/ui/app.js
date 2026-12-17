@@ -19,6 +19,8 @@ let loading = false;
 let reported = new Set();
 let info = { pinned: new Set(), members: [], meeting: false, horizons: [] }; // of the open chat
 let newLineId = null;   // the first unread message when the chat opened: a line goes above it
+let landing = null;     // { line, readMs, top } from a chat's opening until the reader moves it (land)
+let stuck = true;       // at the bottom, the chat stays there when the composer grows or shrinks
 let unseen = 0;         // messages come while scrolled up
 let savedIds = new Set();
 
@@ -376,6 +378,7 @@ async function openChat(id) {
   msgs = [];
   info = { pinned: new Set(), members: [], meeting: false, horizons: [] };
   newLineId = null;
+  landing = null;
   unseen = 0;
   drawJump();
   closeShared();
@@ -401,12 +404,8 @@ async function openChat(id) {
   atOldest = page.length < PAGE;
   loadedTotal = page.length;
   msgs = page;
-  // "New messages" above the first one after your read marker (none when
-  // they go past this page, as the TUI)
-  if (c.unread) {
-    const first = page.find((m) => m.id > c.read_ms && !m.mine && !m.event);
-    if (first && page[0].id <= c.read_ms) newLineId = first.id;
-  }
+  landing = { line: true, readMs: c.unread ? c.read_ms : null, top: 0 };
+  markNewLine();
   const frag = document.createDocumentFragment();
   msgs.forEach((m, i) => frag.appendChild(item(i)));
   $("msgs").replaceChildren(frag);
@@ -415,10 +414,7 @@ async function openChat(id) {
   drawPrivates();
   loadPrivates(c);
   loadFrames(c);
-  const box = $("messages");
-  box.scrollTop = box.scrollHeight;
-  const line = $("msgs").querySelector(".newline");
-  if (line && line.offsetTop < box.scrollHeight - box.clientHeight) box.scrollTop = line.offsetTop - 40;
+  land();
   report("chat open");
   if (LIVE) {
     if (c.unread) {
@@ -428,6 +424,29 @@ async function openChat(id) {
     invoke("open_chat", { conv: id }).catch((e) => console.warn("open_chat", e));
     loadInfo(c);
   }
+}
+
+// "New messages" above the first one after your read marker (none when
+// they go past this page, as the TUI)
+function markNewLine() {
+  if (newLineId || !landing || landing.readMs == null || !msgs.length) return;
+  const first = msgs.find((m) => m.id > landing.readMs && !m.mine && !m.event);
+  if (first && msgs[0].id <= landing.readMs) newLineId = first.id;
+}
+
+// Where a chat opens, as Teams: as far down as it goes with the "New
+// messages" line still in view. Pictures, Claude's notes and messages the
+// cache missed come after that and make the chat taller, so it lands again
+// each time, until the reader scrolls or clicks in it.
+function land() {
+  if (!landing) return;
+  const box = $("messages");
+  const line = landing.line && $("msgs").querySelector(".newline");
+  let top = box.scrollHeight - box.clientHeight;
+  if (line) top = Math.min(top, line.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop - 12);
+  box.scrollTop = top;
+  landing.top = box.scrollTop;
+  stuck = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
 }
 
 // pinned messages, members (for mentions), the meeting, who read how far
@@ -506,6 +525,7 @@ $("msgs").addEventListener("click", (e) => {
 
 async function jumpTo(id) {
   const chat = current;
+  landing = null;
   let i = msgs.findIndex((m) => m.id === id);
   if (i < 0) {
     const rows = await invoke("around", { conv: chat.id, id, pages: 20 }).catch((e) => (toast(String(e)), null));
@@ -2206,11 +2226,13 @@ async function reloadNewest() {
   const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
   const echoes = msgs.filter((m) => (m.pending || m.failed) && !page.some((r) => r.cmid === m.cmid));
   msgs = page.concat(echoes);
+  markNewLine();
   atOldest = page.length < PAGE;
   const frag = document.createDocumentFragment();
   msgs.forEach((m, i) => frag.appendChild(item(i)));
   $("msgs").replaceChildren(frag);
-  if (atBottom) box.scrollTop = box.scrollHeight;
+  if (landing) land();
+  else if (atBottom) box.scrollTop = box.scrollHeight;
 }
 
 // one message, with the day line above it when the day changes
@@ -2251,6 +2273,7 @@ function anchored(change) {
   const before = anchor ? anchor.getBoundingClientRect().top : 0;
   change();
   if (anchor && anchor.isConnected) box.scrollTop += anchor.getBoundingClientRect().top - before;
+  if (landing) landing.top = box.scrollTop; // not the reader's scroll
 }
 
 async function loadOlder() {
@@ -2971,15 +2994,22 @@ $("msgs").addEventListener("load", (e) => {
   if (BENCH && e.target.tagName === "IMG") invoke("ready", { what: "image shown", at: Date.now() });
 }, true);
 
-// at the bottom, the chat stays there when the composer grows or shrinks
-let stuck = true;
 new ResizeObserver(() => {
-  if (stuck) $("messages").scrollTop = $("messages").scrollHeight;
+  if (landing) land();
+  else if (stuck) $("messages").scrollTop = $("messages").scrollHeight;
 }).observe(document.querySelector(".composer"));
+const grown = new ResizeObserver(land);
+for (const id of ["msgs", "privates", "scheduled"]) grown.observe($(id));
+$("messages").addEventListener("pointerdown", () => { landing = null; });
 
 $("messages").addEventListener("scroll", (e) => {
   const box = e.target;
   stuck = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+  // moved by someone else than land(): at the bottom it stays there
+  if (landing && Math.abs(box.scrollTop - landing.top) > 2) {
+    if (stuck) Object.assign(landing, { line: false, top: box.scrollTop });
+    else landing = null;
+  }
   if (stuck && atNewest && unseen) {
     unseen = 0;
     drawJump();

@@ -814,7 +814,7 @@ there when the other needs it. Checked items are done in the GUI.
   - [x] previous / next chat and "go to chat" from anywhere: `Alt+↑↓` (headers skipped), `Ctrl+Alt+G` as Teams web
   - [x] who reacted: right-click a reaction chip (the left button toggles it, as in Teams) or `w` on a selected message; names in the status line. Not on hover: every mouse move would redraw
   - [x] search in this chat: `Ctrl+F` or the header's 🔍 start in the open chat, `Tab` widens to every chat
-  - [x] "new messages" line, opening at the first unread (from the read marker when opened; the line stays until another chat opens; unread past the first page: no line)
+  - [x] "new messages" line, opening as far down as keeps the line in view, also while pictures and late messages come in (from the read marker when opened; the line stays until another chat opens; unread past the first page: no line)
   - [x] the chat's menu in the list and the header's ⋯: mark read/unread, move
         to section, remove from section, copy link, hide (right-click, `m`,
         Shift+F10; `/` still finds a hidden chat, whose menu shows it again;
