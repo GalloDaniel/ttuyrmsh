@@ -2971,13 +2971,7 @@ function drawMessage(m, first) {
     b.appendChild(slot);
     invoke("link_preview", { url: m.link_ask }).then((c) => c && slot.replaceWith(linkCard(c))).catch(() => {});
   }
-  for (const f of m.files || []) {
-    const card = el("button", "file");
-    card.title = f.url ? t("Download and open") : t("No link to this file");
-    card.append(icon("paperclip"), el("span", "fname", f.name), el("span", "fkind", (f.kind || "").toUpperCase()));
-    card.addEventListener("click", () => openFile(f));
-    b.appendChild(card);
-  }
+  for (const f of m.files || []) b.appendChild(f.preview ? filePic(f) : fileCard(f));
   let reacts = null;
   if (m.reactions.length) {
     const r = el("div", "reacts");
@@ -3224,6 +3218,35 @@ function copy(text) {
   toast(ok ? t("Copied") : t("Couldn't copy"));
 }
 
+function fileCard(f) {
+  const card = el("button", "file");
+  card.title = f.url ? t("Download and open") : t("No link to this file");
+  card.append(icon("paperclip"), el("span", "fname", f.name), el("span", "fkind", (f.kind || "").toUpperCase()));
+  card.addEventListener("click", () => openFile(f));
+  return card;
+}
+// an image sent as a file: Teams' reduced copy in its place, the file
+// itself on a click; the card if the copy doesn't come
+function filePic(f) {
+  const [src, size] = f.preview;
+  const b = el("button", "filepic");
+  b.title = f.name;
+  const img = el("img");
+  img.alt = f.name;
+  img.loading = "lazy";
+  img.decoding = "async";
+  if (size) {
+    // as big as it shows, so the chat doesn't jump when it comes
+    const k = Math.min(1, 240 / size[1], 360 / size[0]);
+    img.style.width = `${Math.round(size[0] * k)}px`;
+    img.style.height = `${Math.round(size[1] * k)}px`;
+  }
+  img.addEventListener("error", () => b.replaceWith(fileCard(f)));
+  img.src = src;
+  b.appendChild(img);
+  b.addEventListener("click", () => openFile(f));
+  return b;
+}
 function openFile(f) {
   if (!f.url) return toast(t("No link to this file"));
   toast(t("Downloading {0}…", { 0: f.name }));
@@ -3556,7 +3579,7 @@ $("msgs").addEventListener("click", (e) => {
   invoke("open_image", { full: img.dataset.full }).catch((err) => toast(t("Couldn't open it: {0}", { 0: err })));
 });
 $("msgs").addEventListener("error", (e) => {
-  if (e.target.tagName !== "IMG" || e.target.matches(".emoji")) return; // emoji.js has those
+  if (e.target.tagName !== "IMG" || e.target.matches(".emoji") || e.target.closest(".filepic")) return; // emoji.js and filePic have those
   if (BENCH) invoke("ready", { what: "image failed", at: Date.now() });
   e.target.replaceWith(el("span", "imgph", t("Image unavailable")));
 }, true);

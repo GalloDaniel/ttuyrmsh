@@ -368,6 +368,9 @@ body.previews .chat .prev { display: block; }
 .file:hover { border-color: var(--brand); }
 .file .fname { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file .fkind { font-size: 11px; color: var(--fg3); }
+/* an image sent as a file, as Teams shows it */
+.filepic { display: block; margin-top: 6px; padding: 0; border: 0; background: none; cursor: zoom-in; }
+.filepic img { display: block; max-width: min(360px, 100%); max-height: 240px; object-fit: cover; border-radius: 4px; background: var(--chip-bg); }
 button.react { cursor: pointer; }
 .react.mine { border-color: var(--brand); background: var(--brand-bg); }
 /* measured on Teams web: right on the bubble's top right corner, 32 px

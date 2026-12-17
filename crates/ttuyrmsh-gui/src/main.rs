@@ -153,6 +153,8 @@ pub(crate) struct FileRow {
     name: String,
     kind: String,
     url: Option<String>,
+    /// an image's reduced one (media://) and its width and height
+    preview: Option<(String, Option<(u32, u32)>)>,
 }
 
 /// Prints when `what` happened, in seconds since the process started (for
@@ -312,7 +314,7 @@ pub(crate) fn row(app: &App, m: &Message) -> Option<MessageRow> {
                 key: r.key,
             })
             .collect(),
-        files: if deleted { Vec::new() } else { m.files().into_iter().map(|f| FileRow { name: f.name, kind: f.kind, url: f.url }).collect() },
+        files: if deleted { Vec::new() } else { m.files().into_iter().map(|f| FileRow { name: f.name, kind: f.kind, url: f.url, preview: f.preview.map(|p| (media_url(&p.url), p.size)) }).collect() },
         links: if deleted { Vec::new() } else { link_cards(ttuyrmsh_core::links::previews(m)) },
         link_ask: if deleted { None } else { ttuyrmsh_core::links::without_preview(m).filter(|_| ttuyrmsh_core::links::previews(m).is_empty()) },
         event,

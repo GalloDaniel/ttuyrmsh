@@ -55,6 +55,7 @@ def fixtures(now):
         msg(2, t + 60_000, "Ana Souza", '<p>O link está no <a href="https://example.com">board</a>.</p>'),
         msg(3, t + 600_000, "Caio Lima", "<p>Olhei agora: a lista ficou bem mais leve " + emoji("clap", "👏") + "</p>" + pic, reactions=[react("like", "👍", 2, True), react("heart", "❤️", 1)]),
         msg(31, t + 660_000, "Caio Lima", "", files=[dict(name="layout-v2.fig", kind="fig", url="https://example.com/f")]),
+        msg(33, t + 670_000, "Caio Lima", "", files=[dict(name="cartaz.jpeg", kind="jpeg", url="https://example.com/c", preview=["/photo/group", [387, 516]])]),
         msg(32, t + 680_000, "Caio Lima", '<p>Referência: <a href="https://example.com/guia">https://example.com/guia</a></p>',
             links=[dict(url="https://example.com/guia", title="Guia de espaçamento", site="example.com",
                         description="Como alinhar listas e cartões numa grade de 4 px, com exemplos.", image=None)]),
