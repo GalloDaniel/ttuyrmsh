@@ -2886,6 +2886,8 @@ function toast(text) {
     document.body.appendChild(t);
   }
   t.textContent = text;
+  t.onclick = null;
+  t.style.cursor = "";
   t.hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => (t.hidden = true), 3500);
@@ -3021,6 +3023,20 @@ listen("push", ({ payload: up }) => {
 // who is typing, by chat: name -> timer (Teams repeats the signal while
 // typing goes on; silence for a while means it stopped)
 const typing = new Map();
+
+// someone calling us: a banner while it rings; answering is in Teams web
+listen("ring", ({ payload: { name, video, conv } }) => {
+  toast(video ? t("📞 {0} is calling you (video): answer in Teams", { 0: name }) : t("📞 {0} is calling you: answer in Teams", { 0: name }));
+  const tt = $("toast");
+  if (conv && tt) {
+    tt.style.cursor = "pointer";
+    tt.onclick = () => {
+      tt.hidden = true;
+      tt.onclick = null;
+      invoke("open_url", { url: "https://teams.microsoft.com/l/chat/" + encodeURIComponent(conv) + "/0" }).catch(() => {});
+    };
+  }
+});
 
 listen("presence", ({ payload: got }) => {
   for (const [m, p] of Object.entries(got)) presences.set(m, p);

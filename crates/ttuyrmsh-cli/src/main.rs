@@ -783,6 +783,17 @@ async fn watch(http: &Client, interval: u64, since_minutes: u64, notify: bool) -
                 *pushed = Some(false);
                 false
             }
+            Push::Event(body) if trouter::incoming_call(&body).is_some() => {
+                if let Some(c) = trouter::incoming_call(&body) {
+                    let who = if c.name.is_empty() { c.from.clone() } else { c.name.clone() };
+                    let kind = if c.video { "video call" } else { "call" };
+                    println!("📞 {who} is calling you ({kind}): answer in Teams");
+                    if notify {
+                        ttuyrmsh_core::notify::desktop_notify(&format!("📞 {who} is calling you"), "", &format!("{kind} · answer in Teams"));
+                    }
+                }
+                false
+            }
             // typing is for the TUI
             Push::Event(body) => trouter::typing(&body).is_none() && ttuyrmsh_core::teams::presence_push(&body).is_none(),
         }

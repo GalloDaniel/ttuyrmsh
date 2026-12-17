@@ -117,6 +117,12 @@ access. Keep the browser login as the fallback. Source: mautrix
   "transports": { "TROUTER": [{ "context": "", "path": "{surl}", "ttl": 3600 }] } }
 ```
 
+**Beside, not instead (tried):** with the chat registration's `registrationId`
+and `path`, the calls registration replaces it and chat events stop (rusty
+runs it on a separate instance). We give it its own id and the path
+`{surl}SkypeSpacesWeb`; then both arrive on the one socket. It lives an
+hour, so it is made again every 40 minutes.
+
 **What arrives:** a call comes as a Trouter request whose body is
 `{ evt, gp | cp }`:
 

@@ -73,9 +73,11 @@ screen lives in memory.
 - **The ring of a 1:1 call (the user, with someone who calls).** Mapped by
   rusty-teams (see [`api/peers.md`](api/peers.md#the-ring-of-a-11-call)):
   a second registration (`SkypeSpacesWeb_2.6`, `productContext`) and a
-  pushed `{evt: 107|109, gp|cp}` naming the caller. Still needs a real
-  call to confirm it here. Today only calls posted in the chat (group
-  calls, meetings) are noticed.
+  pushed `{evt: 107|109, gp|cp}` naming the caller. Built: TUI, GUI and
+  `watch` say who is calling (Alt+J / a click opens the chat in Teams web
+  to answer); chat events still arrive beside it (tried). The ring
+  itself needs a real call: when someone calls you, see if ttuyrmsh
+  says so.
 - **A message blocked by policy (the user, when one shows up).** None of
   the 304,764 cached messages has a policy/DLP property, so its shape is
   unknown. If one comes, `ttuyrmsh inventory` lists its fields (no

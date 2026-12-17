@@ -150,6 +150,8 @@ enum Msg {
     Input(CtEvent),
     /// every `CLOCK`: reminders, scheduled messages, the agenda
     Clock,
+    /// someone is calling us
+    Ring(ttuyrmsh_core::trouter::IncomingCall),
     Convs(Result<Vec<Conversation>>),
     /// a page of history; `true` for an older page (scrolling up)
     History(String, Result<Page>, bool),
@@ -799,6 +801,9 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
                     Push::Event(body) if teams::presence_push(&body).is_some() => {
                         tx.send(Msg::Presences(teams::presence_push(&body).unwrap_or_default()))
                     }
+                    Push::Event(body) if trouter::incoming_call(&body).is_some() => {
+                        tx.send(Msg::Ring(trouter::incoming_call(&body).expect("checked")))
+                    }
                     Push::Event(body) => match trouter::typing(&body) {
                         Some(t) => tx.send(Msg::Typing(t)),
                         None => {
@@ -1382,6 +1387,7 @@ impl App {
                 // open conversation needs no reloads
                 self.on_events(events);
             }
+            Msg::Ring(call) => self.on_ring(call),
             Msg::Clock => {
                 self.agenda_tick();
                 self.talkback_tick();

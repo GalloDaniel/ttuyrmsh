@@ -392,6 +392,11 @@ async fn push(h: AppHandle, b: Arc<Backend>) {
                     teams::presence_push(&body).unwrap_or_default().into_iter().map(|(m, p)| (m, p.into())).collect();
                 let _ = h.emit("presence", rows);
             }
+            Push::Event(body) if trouter::incoming_call(&body).is_some() => {
+                if let Some(c) = trouter::incoming_call(&body) {
+                    crate::alerts::ringing(&h, &c);
+                }
+            }
             Push::Event(body) => match trouter::typing(&body) {
                 Some((conv, who, still)) => {
                     let app = h.state::<App>();

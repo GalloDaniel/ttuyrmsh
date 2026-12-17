@@ -15,6 +15,7 @@ anyhow.workspace = true
 base64.workspace = true
 chrono.workspace = true
 dirs.workspace = true
+flate2.workspace = true
 futures-util.workspace = true
 pulldown-cmark.workspace = true
 rand.workspace = true

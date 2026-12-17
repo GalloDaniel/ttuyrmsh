@@ -290,6 +290,8 @@ DICT.es = {
   "Open the meeting's chat": "Abrir el chat de la reunión",
   "Opened": "Abrió",
   "Opening the image…": "Abriendo la imagen…",
+  "📞 {0} is calling you: answer in Teams": "📞 {0} te está llamando: contesta en Teams",
+  "📞 {0} is calling you (video): answer in Teams": "📞 {0} te está llamando (video): contesta en Teams",
   "Organizer": "Organizador",
   "Overdue · {0}": "Vencido · {0}",
   "Participants ({n})": "Participantes ({n})",

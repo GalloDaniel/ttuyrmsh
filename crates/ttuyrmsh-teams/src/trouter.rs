@@ -9,7 +9,8 @@
 //!    authenticates (`user.authenticate`, with an ic3 token) and the server
 //!    answers `trouter.connected`.
 //! 4. The registrar learns that this endpoint takes Teams' chat events
-//!    (`TeamsCDLWebWorker`, ttl one day).
+//!    (`TeamsCDLWebWorker`, ttl one day), and, under its own id and path,
+//!    that calls to us ring here (`SkypeSpacesWeb`, ttl one hour).
 //!
 //! Then events come as `3:::{id, method, url, headers, body}` requests,
 //! each answered with `3:::{id, status: 200}`. Bodies are JSON
@@ -44,6 +45,100 @@ pub struct Connection {
     seq: u64,
     last_frame: Instant,
     last_sent: Instant,
+    /// to renew the calls registration (it lives an hour): registrar,
+    /// skype token, endpoint id, and when it was last made
+    ring: (String, String, String, Option<Instant>),
+    http: Client,
+}
+
+/// How often the calls registration (ttl one hour) is made again.
+const RING_RENEW: Duration = Duration::from_secs(40 * 60);
+
+/// The registrar entry that makes calls to us ring here too (Teams web's
+/// calling app, as rusty-teams does): incoming calls come as events whose
+/// body is `{evt, gp|cp}`, see [`incoming_call`].
+fn ring_registration(epid: &str, surl: &str) -> Value {
+    json!({
+        "clientDescription": {
+            "appId": "SkypeSpacesWeb",
+            "aesKey": "",
+            "languageId": "en-US",
+            "platform": "chrome",
+            "templateKey": "SkypeSpacesWeb_2.6",
+            "platformUIVersion": "49/24062722442",
+            "productContext": "",
+        },
+        "registrationId": ring_id(epid),
+        "nodeId": "",
+        "transports": { "TROUTER": [{ "context": "", "path": format!("{surl}SkypeSpacesWeb"), "ttl": 3600 }] },
+    })
+}
+
+/// The calls registration's own id, and (in [`ring_registration`]) its own
+/// path under the endpoint's: sharing the chat registration's, it replaced
+/// it, and chat events stopped (tried). Made from the endpoint id, so it
+/// stays the same across runs.
+fn ring_id(epid: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let h = Sha256::digest(format!("ring:{epid}").as_bytes());
+    let mut b = [0u8; 16];
+    b.copy_from_slice(&h[..16]);
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let x: String = b.iter().map(|v| format!("{v:02x}")).collect();
+    format!("{}-{}-{}-{}-{}", &x[..8], &x[8..12], &x[12..16], &x[16..20], &x[20..])
+}
+
+async fn register(http: &Client, registrar: &str, skype_token: &str, body: &Value) -> Result<()> {
+    http.post(registrar).header("X-Skypetoken", skype_token).json(body).send().await?.error_for_status().context("push: registering")?;
+    Ok(())
+}
+
+/// Someone calling us.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IncomingCall {
+    /// the caller's MRI and name
+    pub from: String,
+    pub name: String,
+    /// a group (meeting-style) call
+    pub group: bool,
+    /// asks for video
+    pub video: bool,
+}
+
+/// An incoming call, from a pushed event's body (`evt` 107: a Teams call,
+/// 109: a group video call; the details base64 JSON in `gp`, or deflated
+/// in `cp`).
+pub fn incoming_call(body: &Value) -> Option<IncomingCall> {
+    use base64::Engine;
+    use std::io::Read;
+    let evt = body["evt"].as_i64()?;
+    if evt != 107 && evt != 109 {
+        return None;
+    }
+    let b64 = |s: &str| base64::engine::general_purpose::STANDARD.decode(s.trim()).ok();
+    let payload: Value = if let Some(gp) = body["gp"].as_str() {
+        serde_json::from_slice(&b64(gp)?).ok()?
+    } else {
+        let bytes = b64(body["cp"].as_str()?)?;
+        let inflate = |r: &mut dyn Read| {
+            let mut out = String::new();
+            r.take(8 << 20).read_to_string(&mut out).ok()?;
+            serde_json::from_str::<Value>(&out).ok()
+        };
+        inflate(&mut flate2::read::ZlibDecoder::new(&bytes[..]))
+            .or_else(|| inflate(&mut flate2::read::DeflateDecoder::new(&bytes[..])))
+            .or_else(|| inflate(&mut flate2::read::GzDecoder::new(&bytes[..])))?
+    };
+    let n = &payload["callNotification"];
+    let from = n["from"]["id"].as_str().filter(|s| !s.is_empty())?.to_string();
+    let video = evt == 109 || n["callModalities"].as_array().is_some_and(|m| m.iter().any(|x| x == "Video"));
+    Some(IncomingCall {
+        from,
+        name: n["from"]["displayName"].as_str().unwrap_or_default().to_string(),
+        group: payload["conversationInvitation"]["isMultiParty"].as_bool().unwrap_or(false),
+        video,
+    })
 }
 
 /// A new endpoint id (a random UUID v4), to keep for the installation.
@@ -124,7 +219,7 @@ impl Connection {
         let tcp = tcp(&host, 443).await.context("push: reaching the socket")?;
         let (ws, _) = tokio_tungstenite::client_async_tls(url, tcp).await.context("push: opening the socket")?;
         let surl = alloc["surl"].as_str().ok_or_else(|| anyhow!("push: no endpoint path"))?.to_string();
-        let mut c = Self { ws, surl, seq: 0, last_frame: Instant::now(), last_sent: Instant::now() };
+        let mut c = Self { ws, surl, seq: 0, last_frame: Instant::now(), last_sent: Instant::now(), ring: Default::default(), http: http.clone() };
 
         // 1:: then authenticate, until trouter.connected
         let auth = json!({
@@ -172,13 +267,11 @@ impl Connection {
             "nodeId": "",
             "transports": { "TROUTER": [{ "context": "", "path": surl, "ttl": 86400 }] },
         });
-        http.post(registrar)
-            .header("X-Skypetoken", skype_token)
-            .json(&body)
-            .send()
-            .await?
-            .error_for_status()
-            .context("push: registering")?;
+        register(http, registrar, skype_token, &body).await?;
+        // and calls: not worth failing the chat events for (refused once,
+        // not renewed either)
+        let rings = register(http, registrar, skype_token, &ring_registration(epid, &surl)).await.is_ok();
+        c.ring = (registrar.to_string(), skype_token.to_string(), epid.to_string(), rings.then(Instant::now));
         Ok(c)
     }
 
@@ -187,6 +280,12 @@ impl Connection {
         loop {
             if self.last_frame.elapsed() > DEAD_AFTER {
                 bail!("push: silent for too long");
+            }
+            if self.ring.3.is_some_and(|t| t.elapsed() > RING_RENEW) {
+                self.ring.3 = Some(Instant::now());
+                let (registrar, token, epid) = (self.ring.0.clone(), self.ring.1.clone(), self.ring.2.clone());
+                // an old token: a new connection brings a fresh one
+                register(&self.http.clone(), &registrar, &token, &ring_registration(&epid, &self.surl)).await.context("push: renewing the calls registration")?;
             }
             if self.last_sent.elapsed() > PING_EVERY {
                 self.event(&json!({ "name": "ping" })).await?;
@@ -346,6 +445,31 @@ fn host_is_trouter(url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_call_rings() {
+        use base64::Engine;
+        use std::io::Write;
+        let details = json!({
+            "callNotification": { "from": { "id": "8:orgid:ana", "displayName": "Ana" }, "callModalities": ["Audio"], "links": { "attach": "https://x/attach" } },
+            "conversationInvitation": { "isMultiParty": false },
+        });
+        let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+        let plain = json!({ "evt": 107, "gp": b64(details.to_string().as_bytes()) });
+        assert_eq!(incoming_call(&plain), Some(IncomingCall { from: "8:orgid:ana".into(), name: "Ana".into(), group: false, video: false }));
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        z.write_all(details.to_string().as_bytes()).unwrap();
+        let packed = json!({ "evt": 109, "cp": b64(&z.finish().unwrap()) });
+        assert!(incoming_call(&packed).is_some_and(|c| c.video && c.name == "Ana"));
+        // other events, chat ones included, are not calls
+        assert_eq!(incoming_call(&json!({ "evt": 1, "gp": "" })), None);
+        assert_eq!(incoming_call(&json!({ "resource": {} })), None);
+        assert_eq!(ring_registration("ep", "https://s/")["clientDescription"]["appId"], "SkypeSpacesWeb");
+        // not the chat registration's id (it would replace it), the same each run
+        assert_ne!(ring_registration("ep", "https://s/")["registrationId"], "ep");
+        assert_eq!(ring_id("ep"), ring_id("ep"));
+        assert_eq!(ring_id("ep").len(), 36);
+    }
 
     #[test]
     fn frames_and_typing() {

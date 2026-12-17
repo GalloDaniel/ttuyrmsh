@@ -57,6 +57,21 @@ pub fn viewing(conv: Option<String>, focused: bool) {
     }
 }
 
+/// Someone is calling us (the push ring): a notification (unless they are
+/// all off, or Do not disturb), and the page offers to answer in Teams web.
+pub fn ringing(h: &AppHandle, call: &ttuyrmsh_core::trouter::IncomingCall) {
+    use tauri::Emitter;
+    let app = h.state::<App>();
+    let name = app.names.read().ok().and_then(|n| n.get(&call.from).map(str::to_string)).filter(|n| !n.is_empty()).unwrap_or_else(|| call.name.clone());
+    let kind = if call.video { "video call" } else { "call" };
+    let quiet = PREFS.lock().map(|p| p.chats == "off" || p.dnd).unwrap_or(false);
+    if on() && !quiet {
+        desktop_notify(&format!("📞 {name} is calling you"), "", &format!("{kind} · answer in Teams"));
+    }
+    let conv = (!call.group).then(|| ttuyrmsh_core::chatsvc::one_on_one_id(&app.me, &call.from));
+    let _ = h.emit("ring", serde_json::json!({ "name": name, "video": call.video, "conv": conv }));
+}
+
 /// A new message came: notify when it is news.
 pub fn message(app: &App, c: &Conversation, m: &Message) {
     if !on() {
