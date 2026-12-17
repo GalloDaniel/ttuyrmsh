@@ -780,8 +780,7 @@ body.split-drag, body.split-drag * { cursor: col-resize !important; user-select:
 .ag-live { display: grid; grid-template-columns: 64px 1fr; gap: 10px; padding: 8px 4px; }
 .ag-card { text-align: left; background: var(--brand); color: var(--on-brand); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
 .ag-card .ag-sub { color: var(--on-brand); opacity: .85; }
-.ag-card-top { display: flex; gap: 8px; align-items: flex-start; }
-.ag-card-top .ag-title { flex: 1; font-weight: 600; }
+.ag-card .ag-title { font-weight: 600; }
 .ag-card .btn.small { background: var(--on-brand); color: var(--brand); border: 0; font-weight: 600; }
 .ag-people { display: flex; align-items: center; }
 .ag-people .avatar { width: 24px; height: 24px; font-size: 10px; margin-right: -4px; box-shadow: 0 0 0 2px var(--brand); }
@@ -1070,6 +1069,7 @@ body.frame-drag, body.frame-drag * { cursor: ns-resize !important; user-select: 
 .ff-head .ff-end .ico { color: inherit; }
 /* the meeting's chat and Join on an event's line, while it goes on */
 .ag-line-acts { display: flex; gap: 6px; margin-top: 6px; }
+.ag-line-acts .btn { display: inline-flex; align-items: center; }
 .ag-chat { display: inline-flex; align-items: center; gap: 4px; }
 .ag-chat .ico { width: 14px; height: 14px; }
 .ag-live .ag-chat { background: rgba(255, 255, 255, .9); color: var(--brand); }

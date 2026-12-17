@@ -219,14 +219,14 @@ function liveCard(ev) {
   const when = el("div", "ag-when");
   when.append(el("span", null, hm(ev.start_ms)), el("span", "len", length(ev)));
   const body = el("button", "ag-card");
-  const top = el("div", "ag-card-top");
-  const title = el("div", "ag-title", ev.subject);
-  top.appendChild(title);
-  meetingButtons(ev, top, "small");
+  const acts = el("div", "ag-line-acts");
+  meetingButtons(ev, acts, "small");
   const people = el("div", "ag-people");
   for (const [name] of ev.guests.slice(0, 3)) people.appendChild(avatar(name || "?", "one"));
   if (ev.guests.length > 3) people.appendChild(el("span", "more", "+" + (ev.guests.length - 3)));
-  body.append(top, el("div", "ag-sub", subtitle(ev)), people);
+  body.append(el("div", "ag-title", ev.subject), el("div", "ag-sub", subtitle(ev)));
+  if (acts.childElementCount) body.appendChild(acts); // under the title, which keeps the whole width
+  body.appendChild(people);
   body.addEventListener("click", () => openDetail(ev));
   card.append(when, body);
   return card;
