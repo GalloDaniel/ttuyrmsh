@@ -64,6 +64,8 @@ pub(crate) struct ChatRow {
     muted: bool,
     /// "one" | "group" | "meeting" | "notes"
     kind: &'static str,
+    /// a group's own picture (media://)
+    picture: Option<String>,
     /// whom nicknames and tags are about: the other person of a 1:1, else the chat
     key: String,
     /// its tags, and the other person's in a 1:1
@@ -230,6 +232,7 @@ fn chat_rows(app: &App) -> anyhow::Result<Vec<ChatRow>> {
                 ms: c.last_message_ms(),
                 unread: c.is_unread(&app.me) && read_here.get(&c.id).is_none_or(|&ms| ms < c.last_message_ms()),
                 muted: c.is_muted(),
+                picture: c.thread_properties["picture"].as_str().and_then(ttuyrmsh_core::photos::group_url).map(|u| format!("{}/group/{}", media_base(), B64.encode(u))),
                 kind,
             })
         })
@@ -444,8 +447,15 @@ pub(crate) fn link_cards(cards: Vec<ttuyrmsh_core::links::LinkPreview>) -> Vec<t
 /// by `media` below. WebView2 has no schemes of an app's own: there Tauri
 /// serves it as a host.
 pub(crate) fn media_url(url: &str) -> String {
-    let base = if cfg!(windows) { "http://media.localhost" } else { "media://localhost" };
-    format!("{base}/{}", B64.encode(url))
+    format!("{}/{}", media_base(), B64.encode(url))
+}
+
+pub(crate) fn media_base() -> &'static str {
+    if cfg!(windows) {
+        "http://media.localhost"
+    } else {
+        "media://localhost"
+    }
 }
 
 /// Teams' media service for this account. The kept session tells it, as the
@@ -589,13 +599,14 @@ fn main() {
     }
     // JSON is a JS expression: the page finds its first screen ready
     let first = format!(
-        "window.__TTUYRMSH_CHATS__ = {}; window.__TTUYRMSH_LIVE__ = {}; window.__TTUYRMSH_ME__ = {}; window.__TTUYRMSH_MYNAME__ = {}; window.__TTUYRMSH_EMOJI__ = {:?};",
+        "window.__TTUYRMSH_CHATS__ = {}; window.__TTUYRMSH_LIVE__ = {}; window.__TTUYRMSH_ME__ = {}; window.__TTUYRMSH_MYNAME__ = {}; window.__TTUYRMSH_EMOJI__ = {:?}; window.__TTUYRMSH_PERSON__ = \"{}/person/\";",
         serde_json::to_string(&chat_rows(&app).unwrap_or_default()).unwrap_or_else(|_| "null".into()),
         app.live.get().is_some(),
         serde_json::to_string(&app.me).unwrap_or_else(|_| "\"\"".into()),
         serde_json::to_string(&app.names.read().ok().and_then(|n| n.get(&app.me).map(str::to_string)).unwrap_or_else(|| "Me".into()))
             .unwrap_or_else(|_| "\"Me\"".into()),
         emoji_src("ID").unwrap_or_default(),
+        media_base(),
     );
     // for the benchmark: open this chat straight away
     let open = std::env::var("TTUYRMSH_GUI_OPEN").unwrap_or_default();

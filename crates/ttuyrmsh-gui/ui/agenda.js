@@ -202,8 +202,8 @@ FLY.ev = (key) => {
   card.appendChild(el("div", "ag-resp " + cls, label));
   if (ev.guests.length) {
     const people = el("div", "ag-people");
-    for (const [name] of ev.guests.slice(0, 5)) {
-      const a = avatar(name || "?", "one");
+    for (const [name, email] of ev.guests.slice(0, 5)) {
+      const a = avatar(name || "?", "one", null, email);
       a.title = name;
       people.appendChild(a);
     }
@@ -442,7 +442,7 @@ function liveCard(ev) {
   const acts = el("div", "ag-line-acts");
   meetingButtons(ev, acts, "small");
   const people = el("div", "ag-people");
-  for (const [name] of ev.guests.slice(0, 3)) people.appendChild(avatar(name || "?", "one"));
+  for (const [name, email] of ev.guests.slice(0, 3)) people.appendChild(avatar(name || "?", "one", null, email));
   if (ev.guests.length > 3) people.appendChild(el("span", "more", "+" + (ev.guests.length - 3)));
   body.append(el("div", "ag-title", ev.subject), el("div", "ag-sub", subtitle(ev)));
   if (acts.childElementCount) body.appendChild(acts); // under the title, which keeps the whole width
@@ -554,7 +554,7 @@ function drawDetail(ev) {
   }
   // the people and their answers; the organizer first
   const people = [];
-  if (ev.organizer) people.push([ev.organizer, "", "organizer"]);
+  if (ev.organizer) people.push([ev.organizer, ev.guests.find((g) => g[0] === ev.organizer)?.[1] || "", "organizer"]);
   for (const g of ev.guests) if (g[0] !== ev.organizer) people.push(g);
   if (people.length) {
     body.appendChild(el("h4", null, t("Participants ({n})", { n: people.length })));
@@ -564,7 +564,7 @@ function drawDetail(ev) {
       const [label, cls] = ANSWER()[resp] || ANSWER().none;
       const who = el("div", "ag-who");
       who.append(el("span", null, name || email), el("span", "ag-resp " + cls, label));
-      li.append(avatar(name || email || "?", "one"), who);
+      li.append(avatar(name || email || "?", "one", null, email), who);
       ul.appendChild(li);
     }
     body.appendChild(ul);

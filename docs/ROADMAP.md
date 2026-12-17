@@ -714,6 +714,12 @@ there when the other needs it. Checked items are done in the GUI.
       picture is fetched when it first shows (~2 KB) and kept in the cache
       folder; memory is the same as with the system's glyphs
 - [x] The organization's emoji in messages too (`CustomEmoji`)
+- [x] People's photos and groups' own pictures, over the initials
+      (`teams/src/photos.rs`, `putPhoto` in `ui/app.js`): 64×64 from Graph
+      (~2 KB), 240×240 on the profile; only those near the screen are
+      fetched, and kept in the cache folder (a person's asked for again
+      after 7 days). Memory at the first screen, offline, 7 photos in
+      it: 259 → 263 MB PSS (3 runs each)
 - [ ] GIFs and stickers in the picker
 - [x] Message menu: reply, edit (also ↑ in an empty box), delete, forward,
       copy text and link, save, pin, remind, mark unread, edit history
@@ -998,8 +1004,6 @@ Left as they are, and why:
   group's people, does it).
 - A deleted message's look and the "New messages" line: the Teams chat
   used for the comparison showed neither, so ours are unchanged.
-- Teams' list rows show photos; ours show initials (we don't load
-  photos, to keep memory down).
 - The idle PSS cap asked for was 235 MB; the calendar pane, added just
   before, keeps it at ~238.5 MB (see the calendar entry above).
 

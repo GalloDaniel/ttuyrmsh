@@ -31,6 +31,7 @@ def fixtures(now):
     ]
     for c in chats:
         c.update(key="8:orgid:" + c["title"].split()[0].lower() if c["kind"] == "one" else c["id"], tags=[], real=c["title"], hidden=False, read_ms=0, claude=0, link="https://teams.microsoft.com/l/chat/" + c["id"])
+    chats[0]["picture"] = "/photo/group"
     chats[1]["tags"] = ["design"]
     chats[0]["read_ms"] = now - 2_000_000
     chats[4]["muted"] = True
@@ -80,6 +81,7 @@ MOCK = """
   const handlers = {};
   window.__TTUYRMSH_CHATS__ = data.chats;
   window.__TTUYRMSH_LIVE__ = true;
+  window.__TTUYRMSH_PERSON__ = "/photo/";
   window.__emit = (name, payload) => (handlers[name] || []).forEach((h) => h({ payload }));
   const invoke = async (cmd, a = {}) => {
     switch (cmd) {
@@ -463,6 +465,21 @@ def main():
     class Quiet(http.server.SimpleHTTPRequestHandler):
         def log_message(self, *args):
             pass
+
+        # made-up photos: Ana and a group have one, the others don't
+        def do_GET(self):
+            if not self.path.startswith("/photo/"):
+                return super().do_GET()
+            if not self.path.endswith(("/ana", "/1", "/ana@example.com", "/group")):
+                return self.send_error(404)
+            hue = 170 if self.path.endswith("/group") else 25
+            svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="hsl({hue},60%,70%)"/>'
+                   f'<circle cx="32" cy="25" r="12" fill="hsl({hue},40%,30%)"/><ellipse cx="32" cy="60" rx="23" ry="20" fill="hsl({hue},40%,30%)"/></svg>').encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "image/svg+xml")
+            self.send_header("Content-Length", str(len(svg)))
+            self.end_headers()
+            self.wfile.write(svg)
     handler = functools.partial(Quiet, directory=UI)
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()

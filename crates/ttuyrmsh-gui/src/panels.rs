@@ -33,6 +33,8 @@ pub struct ActivityRow {
     /// the chat's title, as the list has it
     title: Option<String>,
     name: String,
+    /// who did it, for their photo
+    mri: Option<String>,
     /// how many did it
     count: u32,
     preview: String,
@@ -74,6 +76,7 @@ pub async fn activity_list(h: AppHandle) -> Result<ActivityList, String> {
                 },
                 title: i.conversation.as_ref().and_then(|c| titles.get(c).cloned()).or(i.topic),
                 name: i.mri.as_deref().and_then(|m| names.get(m)).map(str::to_string).unwrap_or(i.name),
+                mri: i.mri,
                 emoji: reaction.then(|| reactions::emoji_for(&i.sub)),
                 picture: reaction.then(|| reactions::custom_picture(&i.sub, b.ams.as_deref()).map(|u| crate::media_url(&u)).or_else(|| crate::reaction_src(&i.sub))).flatten(),
                 id: i.id,
@@ -305,7 +308,7 @@ fn response_name(r: Response) -> &'static str {
     }
 }
 
-async fn graph_token(h: &AppHandle) -> Result<(std::sync::Arc<crate::live::Backend>, String), String> {
+pub(crate) async fn graph_token(h: &AppHandle) -> Result<(std::sync::Arc<crate::live::Backend>, String), String> {
     let app = h.state::<App>();
     let b = live(&app)?;
     let token = {

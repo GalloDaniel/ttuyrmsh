@@ -75,7 +75,7 @@ function feedBadge(a) {
 function feedRow(a) {
   const li = el("li", "act" + (feedUnread(a) ? " unread" : ""));
   const row = el("button");
-  const av = avatar(a.name || "?", "one");
+  const av = avatar(a.name || "?", "one", null, a.mri);
   av.appendChild(feedBadge(a));
   const what = el("span", "act-what");
   what.append(el("b", null, a.name + (a.count > 1 ? " +" + (a.count - 1) : "")), " " + feedText(a));

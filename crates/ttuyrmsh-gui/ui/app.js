@@ -61,8 +61,40 @@ function initials(name) {
   return (a + b).toUpperCase();
 }
 
-// `id`: the chat's, whose own icon (if you gave it one) takes the usual's place
-function avatar(name, kind, id) {
+// addresses that had no photo to give: not asked for again for now
+const noPhoto = new Set();
+
+// where the photo is: of a person (`who`: their mri, or an address), or of
+// the chat `id` (the other person's in a one-on-one, the group's own)
+function photoOf(who, id, big) {
+  if (!who && id) {
+    const c = chats.find((x) => x.id === id);
+    if (c && c.kind !== "one") return c.picture || null;
+    who = c && c.key;
+  }
+  const person = /^8:orgid:([\w-]+)$/.exec(who || "")?.[1] || (/^[\w.+'-]+@[\w.-]+$/.test(who || "") && who);
+  return person && window.__TTUYRMSH_PERSON__ ? window.__TTUYRMSH_PERSON__ + (big ? "big/" : "") + person : null;
+}
+
+// over the initials, which show until it comes, or stay when there is none
+function putPhoto(a, src) {
+  if (!src || noPhoto.has(src)) return;
+  const i = el("img", "photo");
+  i.alt = "";
+  i.loading = "lazy"; // only those near the screen
+  i.decoding = "async";
+  i.draggable = false;
+  i.addEventListener("error", () => {
+    noPhoto.add(src);
+    i.remove();
+  });
+  i.src = src;
+  a.appendChild(i);
+}
+
+// `id`: the chat's, whose own icon (if you gave it one) takes the usual's
+// place; `who`: the person's mri or address, for their photo
+function avatar(name, kind, id, who, big) {
   const a = el("div", "avatar");
   const [bg, fg] = COLORS[hash(name) % COLORS.length];
   a.style.background = bg;
@@ -72,6 +104,7 @@ function avatar(name, kind, id) {
   else if (kind === "meeting") a.appendChild(icon("calendar-blank"));
   else if (kind === "notes") a.appendChild(icon("note-pencil"));
   else a.textContent = initials(name);
+  if (!(id && icons[id]) && kind !== "notes") putPhoto(a, photoOf(who, id, big));
   return a;
 }
 
@@ -1116,7 +1149,7 @@ function hitRow(h) {
     el("span", "hit-when", when.toLocaleString(LOCALE, { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }).replace(",", "")));
   const col = el("div", "scard-col");
   col.append(line, marked(textOf(h.row).replace(/\s+/g, " "), search.q));
-  who.append(avatar(h.row.mine ? window.__TTUYRMSH_MYNAME__ || t("You") : h.row.sender || "?", "one"), col);
+  who.append(avatar(h.row.mine ? window.__TTUYRMSH_MYNAME__ || t("You") : h.row.sender || "?", "one", null, h.row.sender_mri), col);
   li.append(conv, who);
   li.addEventListener("click", () => openHit(h));
   return li;
@@ -2127,7 +2160,7 @@ async function profileCard(mri) {
     x.appendChild(icon("x"));
     x.addEventListener("click", close);
     const top = el("div", "pc-top");
-    const av = avatar(p.name, "one");
+    const av = avatar(p.name, "one", null, mri, true);
     av.classList.add("big");
     if (p.presence) av.appendChild(badge(p.presence));
     const id = el("div", "pc-id");
@@ -2219,7 +2252,7 @@ function membersDialog(c, anchor = $("people-btn")) {
     head.textContent = t("People ({0})", { 0: sorted.length });
     list.replaceChildren(...sorted.map(([mri, name]) => {
       const row = el("button", "mi pp-row");
-      const av = avatar(name || "?", "one");
+      const av = avatar(name || "?", "one", null, mri);
       if (pres[mri]) av.appendChild(badge(pres[mri]));
       const txt = el("span", "lbl");
       txt.appendChild(el("span", "pp-name", name || mri));
@@ -2323,7 +2356,7 @@ function pickPeople(title, label, start, done, extra, nobodyOk) {
         if (n !== asked) return;
         found.replaceChildren(...list.filter((p) => !picked.some((x) => x.mri === p.mri)).map((p) => {
           const b = el("button", "mi");
-          b.append(avatar(p.name, "one"), el("span", null, p.name), el("span", "detail", p.detail));
+          b.append(avatar(p.name, "one", null, p.mri), el("span", null, p.name), el("span", "detail", p.detail));
           b.addEventListener("click", () => {
             picked.push(p);
             drawChips();
@@ -2381,7 +2414,7 @@ function drawToBar(c) {
   };
   const drawChips = () => chips.replaceChildren(...c.fresh.people.map((p, i) => {
     const chip = el("span", "chip");
-    chip.append(avatar(p.name, "one"), el("span", null, p.name));
+    chip.append(avatar(p.name, "one", null, p.mri), el("span", null, p.name));
     const x = el("button", "x");
     x.appendChild(icon("x"));
     x.title = t("Remove");
@@ -2406,7 +2439,7 @@ function drawToBar(c) {
         const b = el("button", "mi");
         const txt = el("span", "lbl");
         txt.append(el("span", null, p.name), el("span", "detail", p.detail || ""));
-        b.append(avatar(p.name, "one"), txt);
+        b.append(avatar(p.name, "one", null, p.mri), txt);
         b.addEventListener("mousedown", (e) => e.preventDefault());
         b.addEventListener("click", () => {
           c.fresh.people.push(p);
@@ -2518,7 +2551,7 @@ async function loadMe() {
   if (!LIVE) return;
   const me = window.__TTUYRMSH_ME__;
   $("me").hidden = false;
-  $("me-avatar").replaceWith(Object.assign(avatar(window.__TTUYRMSH_MYNAME__ || t("Me"), "one"), { id: "me-avatar" }));
+  $("me-avatar").replaceWith(Object.assign(avatar(window.__TTUYRMSH_MYNAME__ || t("Me"), "one", null, me), { id: "me-avatar" }));
   myPresence = (await invoke("presence", { mris: [me] }).catch(() => ({})))[me] || null;
   if (typeof sendNotifyPrefs === "function") sendNotifyPrefs(); // settings.js, once loaded
   const d = $("me-dot");
@@ -2580,7 +2613,7 @@ $("me").addEventListener("click", async (e) => {
   menu.id = "menu";
   const org = el("div", "mc-org", (myCard && myCard.company) || "");
   const id = el("div", "mc-id");
-  const av = avatar(window.__TTUYRMSH_MYNAME__ || t("Me"), "one");
+  const av = avatar(window.__TTUYRMSH_MYNAME__ || t("Me"), "one", null, window.__TTUYRMSH_ME__);
   av.appendChild(badge(myPresence));
   const who = el("div");
   who.append(el("div", "mc-name", window.__TTUYRMSH_MYNAME__ || ""), el("div", "mc-mail", (myCard && myCard.email) || ""));
@@ -2852,7 +2885,7 @@ function drawEvent(m) {
 function drawMessage(m, first) {
   const row = el("div", "msg" + (m.mine ? " mine" : "") + (first ? " first" : "") + (m.pending && !m.sent ? " pending" : "") + (m.failed ? " failed" : ""));
   row.msg = m;
-  row.appendChild(avatar(m.sender || "?", "one"));
+  row.appendChild(avatar(m.sender || "?", "one", null, m.sender_mri));
   const b = el("div", "bubble");
   const meta = el("div", "meta");
   if (!m.mine) {
@@ -2955,7 +2988,7 @@ function forwardHeads(body, forwards) {
         profileCard(f.mri);
       });
     }
-    head.append(icon("arrow-bend-up-right"), avatar(name, "one"), who);
+    head.append(icon("arrow-bend-up-right"), avatar(name, "one", null, f.mri), who);
     if (f.ms) {
       const d = new Date(f.ms);
       head.appendChild(el("span", "at", d.toLocaleDateString(LOCALE, { day: "2-digit", month: "2-digit", year: "numeric" }) + " " + clock(f.ms)));
@@ -3313,7 +3346,7 @@ function forwardDialog(m) {
     const drawChips = () => {
       chips.replaceChildren(...picked.map((p, i) => {
         const chip = el("span", "chip");
-        chip.append(avatar(name(p), p.chat ? p.chat.kind : "one", p.chat?.id), el("span", null, name(p)));
+        chip.append(avatar(name(p), p.chat ? p.chat.kind : "one", p.chat?.id, p.person?.mri), el("span", null, name(p)));
         const x = el("button", "x", "×");
         x.title = t("Remove");
         x.addEventListener("click", (e) => {
@@ -3337,7 +3370,7 @@ function forwardDialog(m) {
       const b = el("button", "mi");
       const txt = el("span", "lbl");
       txt.append(el("span", null, title), el("span", "detail", detail || ""));
-      b.append(avatar(title, kind, p.chat?.id), txt);
+      b.append(avatar(title, kind, p.chat?.id, p.person?.mri), txt);
       b.addEventListener("mousedown", (e) => e.preventDefault());
       b.addEventListener("click", () => add(p));
       return b;
@@ -3616,6 +3649,7 @@ window.addEventListener("focus", () => {
 listen("push", ({ payload: up }) => {
   $("offline").hidden = up;
   pushUp = up;
+  if (up) noPhoto.clear(); // what failed offline may come now
   if (BENCH && up) invoke("ready", { what: "push up", at: Date.now() });
 });
 
@@ -4022,9 +4056,9 @@ function mentionPopup() {
   const pop = el("div", "menu mention-pop");
   pop.id = "mention-pop";
   pop.appendChild(el("div", "mention-h", t("Suggestions")));
-  list.forEach(([, name, real], i) => {
+  list.forEach(([mri, name, real], i) => {
     const b = el("button", "mi" + (i === 0 ? " sel" : ""));
-    b.append(avatar(real, "one"), el("span", null, real));
+    b.append(avatar(real, "one", null, mri), el("span", null, real));
     if (name !== real) b.appendChild(el("span", "detail", name)); // what you call them, only here
     b.addEventListener("mousedown", (e) => {
       e.preventDefault();

@@ -34,6 +34,7 @@ pub mod html;
 pub mod links;
 pub mod media;
 pub mod palette;
+pub mod photos;
 pub mod profiles;
 pub mod reactions;
 pub mod scheduled;

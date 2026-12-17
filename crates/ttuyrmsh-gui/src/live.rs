@@ -1074,6 +1074,62 @@ pub(crate) async fn fresh_session(b: &Backend) -> Result<Session, String> {
     Ok(s.clone())
 }
 
+fn photo(found: Result<Option<Vec<u8>>, String>) -> tauri::http::Response<Vec<u8>> {
+    let r = tauri::http::Response::builder();
+    match found {
+        Ok(Some(bytes)) => {
+            let kind = ttuyrmsh_core::upload::image_kind(&bytes).unwrap_or("jpeg");
+            r.header("Content-Type", format!("image/{kind}")).header("Cache-Control", "max-age=86400").body(bytes).unwrap()
+        }
+        Ok(None) => r.status(404).body(Vec::new()).unwrap(),
+        Err(_) => r.status(503).body(Vec::new()).unwrap(),
+    }
+}
+
+/// The first chats are drawn before we are connected: their photos wait for it.
+async fn connected(h: &AppHandle) -> Result<Arc<Backend>, String> {
+    for _ in 0..60 {
+        if let Ok(b) = live(&h.state::<App>()) {
+            return Ok(b);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    Err("offline".into())
+}
+
+/// A person's photo: what is kept, at once; an old one is asked for again
+/// meanwhile, for the next time.
+async fn person_photo(h: &AppHandle, who: &str, big: bool) -> Result<Option<Vec<u8>>, String> {
+    use ttuyrmsh_core::photos::{self, Kept};
+    async fn ask(h: AppHandle, who: String, big: bool) -> Result<Option<Vec<u8>>, String> {
+        connected(&h).await?;
+        let (b, token) = crate::panels::graph_token(&h).await?;
+        photos::person(&b.http, &token, &who, big).await.map_err(err)
+    }
+    if !photos::is_person(who) {
+        return Ok(None);
+    }
+    match photos::person_kept(who, big) {
+        Kept::Known(found, old) => {
+            if old {
+                tauri::async_runtime::spawn(ask(h.clone(), who.to_string(), big));
+            }
+            Ok(found)
+        }
+        Kept::Unknown => ask(h.clone(), who.to_string(), big).await,
+    }
+}
+
+async fn group_picture(h: &AppHandle, url: &str) -> Result<Option<Vec<u8>>, String> {
+    use ttuyrmsh_core::photos::{self, Kept};
+    if let Kept::Known(found, _) = photos::group_kept(url) {
+        return Ok(found);
+    }
+    let b = connected(h).await?;
+    let s = fresh_session(&b).await?;
+    photos::group(&b.http, &s, url).await.map_err(err)
+}
+
 /// Serves `media://localhost/<base64url>`: an image of a message, fetched
 /// once (with the token only for Teams' own media) and kept in the private
 /// image folder. The page asks only for images on screen.
@@ -1089,6 +1145,13 @@ pub async fn media_response(h: &AppHandle, path: &str) -> tauri::http::Response<
                 .unwrap(),
             _ => fail(404),
         };
+    }
+    if let Some(who) = path.strip_prefix("/person/") {
+        let (who, big) = who.strip_prefix("big/").map_or((who, false), |w| (w, true));
+        return photo(person_photo(h, who, big).await);
+    }
+    if let Some(url) = path.strip_prefix("/group/").and_then(|u| B64.decode(u).ok()).and_then(|v| String::from_utf8(v).ok()) {
+        return photo(group_picture(h, &url).await);
     }
     if let Some(file) = path.strip_prefix("/pasted/") {
         let Some(bytes) = crate::paste::kept(file) else { return fail(404) };
