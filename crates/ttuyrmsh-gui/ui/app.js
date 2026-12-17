@@ -3148,6 +3148,20 @@ const placeholder = () => {
 new MutationObserver(placeholder).observe(compose, { attributes: true, attributeFilter: ["data-placeholder"] });
 placeholder();
 
+// One line has the tools at its side; more go over them, at full width.
+// Always measured beside the tools: text that fits one line only at full
+// width would otherwise flip between the two.
+const composeBox = compose.closest(".box");
+function fitBox() {
+  if (composeBox.classList.contains("expanded")) return composeBox.classList.add("tall");
+  const lines = () => compose.scrollHeight > 50; // one line: 44 px
+  if (composeBox.classList.contains("tall") && lines()) return;
+  composeBox.classList.remove("tall");
+  composeBox.classList.toggle("tall", lines());
+}
+new MutationObserver(fitBox).observe(compose, { childList: true, characterData: true, subtree: true });
+new ResizeObserver(fitBox).observe(composeBox);
+
 function setEditor(html) {
   compose.innerHTML = html || "";
   placeholder();
@@ -3293,6 +3307,7 @@ $("fmt-toggle").addEventListener("click", () => {
   $("fmt").hidden = !$("fmt").hidden;
   $("fmt-toggle").classList.toggle("on", !$("fmt").hidden);
   $("fmt").parentElement.classList.toggle("expanded", !$("fmt").hidden);
+  fitBox();
   compose.focus();
 });
 
