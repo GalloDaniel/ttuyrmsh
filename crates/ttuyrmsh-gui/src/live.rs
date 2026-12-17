@@ -66,6 +66,10 @@ pub(crate) struct Backend {
     /// people whose presence was asked for, pushed while the connection
     /// lives: (its public path, those subscribed)
     presence: std::sync::Mutex<(Option<String>, std::collections::HashSet<String>)>,
+    /// Teams' media service for this account (the organization's emoji)
+    pub(crate) ams: Option<String>,
+    /// the organization's emoji, once asked: (key, name, picture)
+    custom: tokio::sync::OnceCell<Vec<(String, String, String)>>,
 }
 
 impl Backend {
@@ -101,7 +105,10 @@ pub fn backend() -> Option<Arc<Backend>> {
         eprintln!("ttuyrmsh-gui: no session (run `ttuyrmsh login`): showing the cache only");
         return None;
     };
+    let ams = session.ams.clone();
     Some(Arc::new(Backend {
+        ams,
+        custom: Default::default(),
         http: chatsvc::http_client(),
         session: Mutex::new(session),
         wake: Notify::new(),
@@ -338,6 +345,27 @@ pub fn paste_image(data: String) -> Result<Attachment, String> {
 #[tauri::command]
 pub fn emoji() -> Vec<(&'static str, &'static str)> {
     ttuyrmsh_core::reactions::picker()
+}
+
+/// The organization's own emoji, for the reaction picker: (key, name,
+/// picture as a media:// address). Asked once a run.
+#[tauri::command]
+pub async fn custom_emoji(h: AppHandle) -> Result<Vec<(String, String, String)>, String> {
+    let app = h.state::<App>();
+    let b = live(&app)?;
+    b.custom
+        .get_or_try_init(|| async {
+            let mut s = b.session.lock().await;
+            s.ensure_fresh(&b.http).await.map_err(err)?;
+            let list = teams::custom_emoji(&b.http, &mut s).await.map_err(err)?;
+            Ok::<_, String>(
+                list.into_iter()
+                    .filter_map(|(k, n)| ttuyrmsh_core::reactions::custom_picture(&k, b.ams.as_deref()).map(|u| (k, n, crate::media_url(&u))))
+                    .collect(),
+            )
+        })
+        .await
+        .cloned()
 }
 
 /// The composer is being typed in (the page sends this every few seconds

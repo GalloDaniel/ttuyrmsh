@@ -314,6 +314,7 @@ DICT.es = {
   "Read by {0} of {1}": "Leído por {0} de {1}",
   "Reading the history…": "Leyendo el historial…",
   "Recent": "Recientes",
+  "Your organization": "De la organización",
   "Reconnecting…": "Reconectando…",
   "Recurring": "Periódica",
   "Remind me": "Recordarme",

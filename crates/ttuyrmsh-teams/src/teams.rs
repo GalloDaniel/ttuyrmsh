@@ -374,6 +374,51 @@ fn subscription_body(surl: &str, mris: &[String]) -> Value {
     })
 }
 
+/// The organization's own emoji, by reaction key (`name;object id`), with
+/// their names: what Teams offers beside the standard ones. None when the
+/// organization has none (or turned them off: 403).
+pub async fn custom_emoji(http: &Client, session: &mut Session) -> Result<Vec<(String, String)>> {
+    let token = session.token_for(http, CSA_RESOURCE).await?;
+    let url = format!("https://teams.microsoft.com/api/csa/{}/api/v1/customemoji/metadata", session.api_region());
+    let resp = http
+        .get(&url)
+        .bearer_auth(&token)
+        .header("Accept", "application/json")
+        .header("x-ms-client-type", "web")
+        .header("x-ms-request-id", crate::trouter::new_endpoint_id())
+        .send()
+        .await?;
+    if resp.status() == reqwest::StatusCode::FORBIDDEN {
+        return Ok(Vec::new());
+    }
+    let status = resp.status();
+    let text = resp.text().await?;
+    if !status.is_success() {
+        bail!("custom emoji: HTTP {status}");
+    }
+    Ok(parse_custom_emoji(&serde_json::from_str(&text).context("custom emoji: bad JSON")?))
+}
+
+fn parse_custom_emoji(v: &Value) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = v["categories"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| c["emoticons"].as_array())
+        .flatten()
+        .filter(|e| e["isDeleted"] != true)
+        .filter_map(|e| {
+            let key = e["id"].as_str()?;
+            crate::reactions::custom_picture(key, None)?;
+            let name = e["shortcuts"][0].as_str().or_else(|| key.split(';').next()).unwrap_or(key);
+            Some((key.to_string(), name.to_string()))
+        })
+        .collect();
+    out.sort();
+    out.dedup_by(|a, b| a.0 == b.0);
+    out
+}
+
 async fn get(http: &Client, url: &str, token: &str) -> Result<Value> {
     let resp = http
         .get(url)
@@ -392,6 +437,18 @@ async fn get(http: &Client, url: &str, token: &str) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_organizations_emoji() {
+        let v = json!({ "categories": [{ "emoticons": [
+            { "id": "team-party;0-wus-d1-abc123", "shortcuts": ["team-party"] },
+            { "id": "team-party;0-wus-d1-abc123" },
+            { "id": "retired;0-wus-d1-def", "isDeleted": true },
+            { "id": "like" },
+            { "id": "bad;../path" },
+        ] }] });
+        assert_eq!(parse_custom_emoji(&v), vec![("team-party;0-wus-d1-abc123".to_string(), "team-party".to_string())]);
+    }
 
     #[test]
     fn presence_by_push() {

@@ -2370,7 +2370,9 @@ function drawMessage(m, first) {
   if (m.reactions.length) {
     const r = el("div", "reacts");
     for (const x of m.reactions) {
-      const chip = el("button", "react" + (x.mine ? " mine" : ""), x.n > 1 ? `${x.emoji} ${x.n}` : x.emoji);
+      const chip = el("button", "react" + (x.mine ? " mine" : ""), x.picture ? (x.n > 1 ? ` ${x.n}` : "") : x.n > 1 ? `${x.emoji} ${x.n}` : x.emoji);
+      // the organization's own emoji: its picture
+      if (x.picture) chip.prepend(customPic(x.picture, x.emoji));
       chip.title = (x.who && x.who.length ? x.who.join(", ") + "\n" : "") + (x.mine ? t("Click to remove yours") : t("Click to react"));
       chip.addEventListener("click", () => toggleReaction(m, x.key));
       r.appendChild(chip);
@@ -2380,7 +2382,7 @@ function drawMessage(m, first) {
       const add = el("button", "react add");
       add.title = t("More reactions");
       add.appendChild(icon("smiley"));
-      add.addEventListener("click", (e) => emojiPicker(e.currentTarget, (key) => toggleReaction(m, key)));
+      add.addEventListener("click", (e) => emojiPicker(e.currentTarget, (key) => toggleReaction(m, key), true));
       r.appendChild(add);
     }
     reacts = r;
@@ -2444,7 +2446,7 @@ function actions(m) {
   const all = el("button", "qr");
   all.title = t("More reactions");
   all.appendChild(icon("smiley"));
-  all.addEventListener("click", (e) => emojiPicker(e.currentTarget, (key) => toggleReaction(m, key)));
+  all.addEventListener("click", (e) => emojiPicker(e.currentTarget, (key) => toggleReaction(m, key), true));
   bar.appendChild(all);
   bar.appendChild(el("span", "sep"));
   // as Teams': yours offer Edit here, others' a quoted reply
@@ -3433,8 +3435,24 @@ let emojiList = null;
 
 // Teams' picker, emoji only: a search box, the ones you used lately, then
 // all, six to a row
-async function emojiPicker(anchor, pick) {
+// an organization emoji's picture, as big as a glyph
+function customPic(src, name) {
+  const img = el("img", "emo-pic");
+  img.src = src;
+  img.alt = name;
+  img.loading = "lazy";
+  return img;
+}
+
+// the organization's own emoji: [key, name, picture], asked once
+let customList = null;
+
+// `reacting`: for a reaction (the organization's emoji too; they can't
+// go in a message's text)
+async function emojiPicker(anchor, pick, reacting) {
   if (!emojiList) emojiList = await invoke("emoji").catch(() => QUICK);
+  if (reacting && LIVE && !customList) customList = await invoke("custom_emoji").catch(() => []);
+  const custom = reacting ? customList || [] : [];
   closeMenu();
   const pop = el("div", "menu emoji-pop");
   pop.id = "menu";
@@ -3446,13 +3464,15 @@ async function emojiPicker(anchor, pick) {
   qbox.append(q, icon("magnifying-glass"));
   const body = el("div", "emoji-body");
   const recent = () => { try { return JSON.parse(localStorage.recentEmoji || "[]"); } catch { return []; } };
-  const cell = ([name, emoji]) => {
-    const b = el("button", "emo", emoji);
-    b.title = name;
+  const cell = ([name, emoji, pic]) => {
+    const b = el("button", "emo", pic ? "" : emoji);
+    if (pic) b.appendChild(customPic(pic, emoji));
+    b.title = pic ? emoji : name;
     b.addEventListener("mousedown", (e) => e.preventDefault());
     b.addEventListener("click", () => {
       closeMenu();
-      localStorage.recentEmoji = JSON.stringify([[name, emoji], ...recent().filter(([n]) => n !== name)].slice(0, 18));
+      // the organization's are not kept: Recent is also the composer's
+      if (!pic) localStorage.recentEmoji = JSON.stringify([[name, emoji], ...recent().filter(([n]) => n !== name)].slice(0, 18));
       pick(name, emoji);
     });
     return b;
@@ -3464,10 +3484,11 @@ async function emojiPicker(anchor, pick) {
   };
   const draw = () => {
     const f = q.value.trim().toLowerCase();
-    if (f) body.replaceChildren(...section(t("Results"), emojiList.filter(([name]) => name.includes(f)).slice(0, 240)));
+    const org = custom; // [key, name, picture]
+    if (f) body.replaceChildren(...section(t("Results"), [...emojiList.filter(([name]) => name.includes(f)), ...org.filter(([, n]) => n.toLowerCase().includes(f))].slice(0, 240)));
     else {
       const r = recent();
-      body.replaceChildren(...(r.length ? section(t("Recent"), r) : []), ...section(t("Emoji"), emojiList.slice(0, 240)));
+      body.replaceChildren(...(r.length ? section(t("Recent"), r) : []), ...section(t("Emoji"), emojiList.slice(0, 240)), ...(org.length ? section(t("Your organization"), org) : []));
     }
   };
   q.addEventListener("input", draw);

@@ -133,6 +133,8 @@ pub(crate) struct ReactionRow {
     mine: bool,
     /// who reacted, by name
     who: Vec<String>,
+    /// the organization's own emoji: its picture (media://)
+    picture: Option<String>,
 }
 
 #[derive(Serialize, Clone)]
@@ -292,6 +294,7 @@ pub(crate) fn row(app: &App, m: &Message) -> Option<MessageRow> {
                     .map(|u| if *u == app.me { "You".to_string() } else { names.get(u).unwrap_or("Someone").to_string() })
                     .collect(),
                 emoji: reactions::emoji_for(&r.key),
+                picture: reactions::custom_picture(&r.key, app.live.get().and_then(|b| b.ams.as_deref())).map(|u| media_url(&u)),
                 n: r.users.len(),
                 mine: r.users.iter().any(|u| *u == app.me),
                 key: r.key,
@@ -595,6 +598,7 @@ fn main() {
             live::pick_files,
             live::paste_image,
             live::emoji,
+            live::custom_emoji,
         ])
         .plugin(tauri_plugin_dialog::init())
         .register_asynchronous_uri_scheme_protocol("media", |ctx, req, responder| {

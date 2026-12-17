@@ -308,6 +308,19 @@ fn emotions() -> &'static std::collections::HashMap<String, Vec<&'static str>> {
     })
 }
 
+/// The picture of an organization's own emoji (`name;object id`), on
+/// Teams' media service (`ams`: the session's, else a gateway any tenant
+/// reaches); `None` for other keys and object ids that are not plain.
+pub fn custom_picture(key: &str, ams: Option<&str>) -> Option<String> {
+    let (name, id) = key.split_once(';')?;
+    let plain = !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    if name.is_empty() || !plain {
+        return None;
+    }
+    let base = ams.filter(|a| a.starts_with("https://") && a.ends_with(".asyncgw.teams.microsoft.com")).unwrap_or("https://de-prod.asyncgw.teams.microsoft.com");
+    Some(format!("{}/v1/objects/{id}/views/imgt2_anim", base.trim_end_matches('/')))
+}
+
 /// Every emoji Teams has a key for, with the key it sends: for turning
 /// emoji typed in a message into Teams' own.
 pub(crate) fn sent_keys() -> impl Iterator<Item = (&'static str, &'static str)> {
@@ -420,6 +433,19 @@ mod tests {
         assert_eq!(key_for("🦀", "crab"), "1f980_crab");
         assert_eq!(key_for("‼️", "double exclamation mark"), "203c_doubleexclamationmark");
         assert_eq!(emoji_for(&key_for("🦀", "crab")), "🦀");
+    }
+
+    #[test]
+    fn the_organizations_pictures() {
+        assert_eq!(
+            custom_picture("party;0-wus-d1-ab12", None).as_deref(),
+            Some("https://de-prod.asyncgw.teams.microsoft.com/v1/objects/0-wus-d1-ab12/views/imgt2_anim")
+        );
+        assert!(custom_picture("party;0-wus-d1-ab12", Some("https://eu-prod.asyncgw.teams.microsoft.com")).unwrap().starts_with("https://eu-prod."));
+        // never anywhere but Teams' media service
+        assert!(custom_picture("party;0-wus-d1-ab12", Some("https://evil.example")).unwrap().starts_with("https://de-prod."));
+        assert_eq!(custom_picture("like", None), None);
+        assert_eq!(custom_picture("x;../evil", None), None);
     }
 
     #[test]

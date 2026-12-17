@@ -450,6 +450,8 @@ button.react { cursor: pointer; }
 .emoji-grid { display: grid; grid-template-columns: repeat(6, 46px); }
 .emo { width: 46px; height: 46px; border-radius: 4px; font-size: 26px; line-height: 46px; text-align: center; }
 .emo:hover { background: var(--hover); }
+.emo .emo-pic { width: 28px; height: 28px; vertical-align: middle; object-fit: contain; }
+.react .emo-pic { width: 18px; height: 18px; vertical-align: -4px; object-fit: contain; }
 .prev .draft { color: var(--red); font-weight: 600; }
 
 /* ---- chat list: sections, chips, menu ---- */
