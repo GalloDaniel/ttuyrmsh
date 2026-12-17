@@ -25,6 +25,30 @@ jobs:
         run: |
           ./target/fast/ttuyrmsh.exe --help
           ./target/fast/ttuyrmsh.exe --version
+      - name: The window opens
+        # offline, on an empty cache; with a picture of it to look at
+        env:
+          TTUYRMSH_GUI_OFFLINE: 1
+          TTUYRMSH_GUI_OPEN: "48:notes"
+        run: |
+          $p = Start-Process ./target/fast/ttuyrmsh-gui.exe -PassThru -RedirectStandardError gui.log
+          Start-Sleep 15
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $i = New-Object Drawing.Bitmap $b.Width, $b.Height
+          [Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location, [Drawing.Point]::Empty, $b.Size)
+          $i.Save("$pwd/gui.png")
+          Get-Content gui.log
+          if ($p.HasExited) { throw "the GUI closed by itself: $($p.ExitCode)" }
+          if (Select-String -Quiet "page error" gui.log) { throw "a script error" }
+          Stop-Process $p.Id
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gui-picture
+          path: |
+            gui.png
+            gui.log
       - uses: actions/upload-artifact@v4
         with:
           name: ttuyrmsh-windows
