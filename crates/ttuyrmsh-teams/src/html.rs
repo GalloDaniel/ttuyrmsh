@@ -1003,6 +1003,10 @@ fn emoji_table() -> &'static std::collections::HashMap<char, Vec<(String, &'stat
                 add(id, e);
             }
         }
+        // then Teams' whole catalog, by the key it sends for each emoji
+        for (id, glyph) in crate::reactions::sent_keys() {
+            add(id, glyph.to_string());
+        }
         for list in m.values_mut() {
             list.sort_by_key(|(k, _, _)| std::cmp::Reverse(k.chars().count()));
         }

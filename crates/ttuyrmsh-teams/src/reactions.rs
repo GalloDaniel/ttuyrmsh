@@ -274,6 +274,49 @@ pub const KNOWN_KEYS: &[&str] = &[
     "3297_congratulations",
 ];
 
+/// Teams' emoticon catalog: `key, emoji, version, size, diverse (has skin
+/// tones), name`, one per line; and each emoji's reaction keys, the one
+/// Teams sends first. From rusty-teams (MIT, `assets/LICENSE-rusty-teams`).
+const EMOTICONS: &str = include_str!("../assets/emoticons.tsv");
+const EMOTIONS: &str = include_str!("../assets/emotions.tsv");
+
+/// key -> (emoji, has skin tones), parsed on first use.
+fn catalog() -> &'static std::collections::HashMap<&'static str, (&'static str, bool)> {
+    static T: std::sync::OnceLock<std::collections::HashMap<&'static str, (&'static str, bool)>> = std::sync::OnceLock::new();
+    T.get_or_init(|| {
+        EMOTICONS
+            .lines()
+            .filter_map(|l| {
+                let f: Vec<&str> = l.split('\t').collect();
+                Some((*f.first()?, (*f.get(1)?, f.get(4) == Some(&"1"))))
+            })
+            .collect()
+    })
+}
+
+/// Emoji (without U+FE0F) -> its reaction keys, the sent one first.
+fn emotions() -> &'static std::collections::HashMap<String, Vec<&'static str>> {
+    static T: std::sync::OnceLock<std::collections::HashMap<String, Vec<&'static str>>> = std::sync::OnceLock::new();
+    T.get_or_init(|| {
+        EMOTIONS
+            .lines()
+            .filter_map(|l| {
+                let (glyph, keys) = l.split_once('\t')?;
+                Some((glyph.replace('\u{fe0f}', ""), keys.split(' ').filter(|k| !k.is_empty()).collect()))
+            })
+            .collect()
+    })
+}
+
+/// Every emoji Teams has a key for, with the key it sends: for turning
+/// emoji typed in a message into Teams' own.
+pub(crate) fn sent_keys() -> impl Iterator<Item = (&'static str, &'static str)> {
+    EMOTIONS.lines().filter_map(|l| {
+        let (glyph, keys) = l.split_once('\t')?;
+        Some((keys.split(' ').next().filter(|k| !k.is_empty())?, glyph))
+    })
+}
+
 /// Best effort emoji for a reaction key; unknown keys come back as `:key:`.
 /// Every named emoji once, by its first (sent) name: what a picker offers.
 pub fn picker() -> Vec<(&'static str, &'static str)> {
@@ -295,7 +338,7 @@ pub fn emoji_for(key: &str) -> String {
         Some((b, t)) => (b, t.parse::<u32>().ok()),
         None => (key, None),
     };
-    let Some(&(_, e)) = NAMED.iter().find(|(n, _)| *n == base) else {
+    let Some(e) = NAMED.iter().find(|(n, _)| *n == base).map(|(_, e)| *e).or_else(|| catalog().get(base).map(|(e, _)| *e)) else {
         return format!(":{key}:");
     };
     let mut s = e.to_string();
@@ -328,6 +371,15 @@ pub fn code_points(key: &str) -> Option<String> {
 pub fn key_for(emoji: &str, name: &str) -> String {
     if let Some((k, _)) = NAMED.iter().find(|(k, e)| SEND_AS.contains(k) && same_emoji(e, emoji)) {
         return k.to_string();
+    }
+    // Teams' catalog: with a skin tone, `{key with tones}-tone{n}`
+    let tone = emoji.chars().find(|c| ('\u{1f3fb}'..='\u{1f3ff}').contains(c)).map(|c| c as u32 - 0x1f3fa);
+    let base: String = emoji.chars().filter(|c| *c != '\u{fe0f}' && !('\u{1f3fb}'..='\u{1f3ff}').contains(c)).collect();
+    if let Some(keys) = emotions().get(&base) {
+        let toned = tone.and_then(|t| keys.iter().find(|k| catalog().get(*k).is_some_and(|(_, d)| *d)).map(|k| format!("{k}-tone{t}")));
+        if let Some(k) = toned.or_else(|| keys.first().map(|k| k.to_string())) {
+            return k;
+        }
     }
     if let Some(k) = KNOWN_KEYS.iter().find(|k| code_points(k).is_some_and(|e| same_emoji(&e, emoji))) {
         return k.to_string();
@@ -368,5 +420,19 @@ mod tests {
         assert_eq!(key_for("🦀", "crab"), "1f980_crab");
         assert_eq!(key_for("‼️", "double exclamation mark"), "203c_doubleexclamationmark");
         assert_eq!(emoji_for(&key_for("🦀", "crab")), "🦀");
+    }
+
+    #[test]
+    fn the_whole_catalog() {
+        // named keys no table of ours had
+        assert_eq!(emoji_for("laughdog"), "😄");
+        assert_eq!(emoji_for("salute"), "🫡");
+        assert_eq!(key_for("🫡", "saluting face"), "salute");
+        // a skin tone goes on the key that has tones
+        assert_eq!(key_for("👍🏽", "thumbs up"), "yes-tone3");
+        assert_eq!(emoji_for("yes-tone3"), "👍🏽");
+        // the classic quick set still wins
+        assert_eq!(key_for("😢", "crying face"), "sad");
+        assert!(catalog().len() > 1500 && emotions().len() > 1500);
     }
 }

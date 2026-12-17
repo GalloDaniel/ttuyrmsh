@@ -220,5 +220,8 @@ No code from them is copied here.
 
 ## License
 
-[MIT](LICENSE). Microsoft and Teams are trademarks of Microsoft
+[MIT](LICENSE). Teams' emoticon catalog
+(`crates/ttuyrmsh-teams/assets/*.tsv`) comes from
+[rusty-teams](https://github.com/danieldaeschle/rusty-teams), MIT, with its
+[license](crates/ttuyrmsh-teams/assets/LICENSE-rusty-teams). Microsoft and Teams are trademarks of Microsoft
 Corporation; this project only talks to them.
