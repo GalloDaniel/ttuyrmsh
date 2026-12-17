@@ -79,6 +79,7 @@ function forgetSteps() {
 compose.addEventListener("reset", forgetSteps);
 forgetSteps();
 document.addEventListener("selectionchange", () => {
+  holdCaret();
   const at = caretPath();
   if (!at) return;
   // where an undo comes back to

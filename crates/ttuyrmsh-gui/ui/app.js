@@ -1526,7 +1526,7 @@ $("claude-btn").addEventListener("click", async (e) => {
         // as an edit, so Ctrl+Z brings the old text back
         compose.focus();
         document.execCommand("selectAll");
-        document.execCommand("insertHTML", false, html + pics);
+        insertHtml(html + pics);
         if (compose.querySelector("pre")) tidyCode();
         placeholder();
         toast(t("✦ Rewritten · Ctrl+Z undoes it"));
@@ -3840,7 +3840,7 @@ function mentionQuery() {
   const node = sel.anchorNode;
   if (!node || node.nodeType !== 3 || !compose.contains(node)) return null;
   const before = node.textContent.slice(0, sel.anchorOffset);
-  const m = before.match(/(?:^|\s)@([^\s@]{0,30})$/);
+  const m = before.match(/(?:^|[\s\u200b])@([^\s@]{0,30})$/);
   return m ? { node, start: sel.anchorOffset - m[1].length - 1, q: m[1].toLowerCase(), end: sel.anchorOffset } : null;
 }
 
@@ -4004,6 +4004,39 @@ compose.addEventListener("click", (e) => {
   sel.addRange(range);
 });
 
+// HTML with mentions in it. The engines put what can't be edited out of the
+// line it goes at the end of, on one of its own: the chips can be, meanwhile
+// (WebKit goes by the style sheet after, Chromium by the attribute)
+function insertHtml(html) {
+  compose.classList.add("putting");
+  try {
+    document.execCommand("insertHTML", false, html.replace(/(<span class="mention"[^>]*?) contenteditable="false"/g, "$1"));
+  } finally {
+    compose.classList.remove("putting");
+  }
+  const open = [...compose.querySelectorAll(".mention")].filter((c) => c.isContentEditable);
+  if (!open.length) return;
+  const same = history_.now && history_.now.html === compose.innerHTML;
+  for (const c of open) c.contentEditable = "false";
+  if (same) history_.now = editorState(); // not a step to undo
+}
+
+// Right after a chip with no text following, WebKit draws the caret at the
+// far right of the box: a "\u200b" there holds it
+function holdCaret() {
+  const sel = window.getSelection();
+  if (!sel.rangeCount || !sel.isCollapsed) return;
+  const { startContainer: node, startOffset: at } = sel.getRangeAt(0);
+  if (node.nodeType !== 1 || !compose.contains(node)) return;
+  const chip = node.childNodes[at - 1], next = node.childNodes[at];
+  if (!chip || !chip.matches?.(".mention") || (next && next.nodeType === 3 && next.data)) return;
+  const hold = document.createTextNode("\u200b");
+  const same = history_.now && history_.now.html === compose.innerHTML;
+  chip.after(hold);
+  sel.collapse(hold, 1);
+  if (same) history_.now = editorState(); // not a step to undo
+}
+
 function pickMention(i) {
   const { node, start, end, list } = mention;
   const [mri, , name] = list[i];
@@ -4017,7 +4050,7 @@ function pickMention(i) {
   // by a command, so that undo knows it (and what comes after it)
   const box = el("div");
   box.append(mentionChips(mri, name), "\u00a0");
-  document.execCommand("insertHTML", false, box.innerHTML);
+  insertHtml(box.innerHTML);
   placeholder();
 }
 
