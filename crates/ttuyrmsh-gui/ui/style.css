@@ -521,6 +521,9 @@ button.react { cursor: pointer; }
 .editor pre { margin: 2px 0; padding: 6px 8px; white-space: pre-wrap; background: var(--code-bg); border-radius: 4px; font-family: monospace; font-size: 13px; }
 .editor a { color: var(--brand); }
 .editor .mention, .body .mention { color: var(--brand); font-weight: 600; }
+/* a word of a name is whole or gone; here too, as WebKit drops the
+   attribute from what a command inserts */
+.editor .mention { -webkit-user-modify: read-only; }
 /* Teams' bar: 32 px icon buttons in groups, no rule under it; the box
    grows to a few lines while it shows */
 .fmt { display: flex; flex-wrap: wrap; align-items: center; gap: 0; }

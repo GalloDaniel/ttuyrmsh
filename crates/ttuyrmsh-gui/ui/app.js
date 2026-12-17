@@ -3416,9 +3416,17 @@ function composed() {
   const copy = compose.cloneNode(true);
   const people = [];
   for (const chip of copy.querySelectorAll(".mention")) {
-    const name = chip.dataset.name || chip.textContent.replace(/^@/, "");
+    if (!copy.contains(chip)) continue; // joined to the one before
+    let name = chip.textContent.replace(/^@/, "");
+    for (let next; (next = besideMention(chip, "nextSibling")); ) {
+      name += " " + next.chip.textContent;
+      next.between.forEach((n) => n.remove());
+      next.chip.remove();
+    }
     if (chip.dataset.mri) people.push({ name, mri: chip.dataset.mri });
-    chip.replaceWith(document.createTextNode("@" + name));
+    // letters stuck to the name would make it another word, no mention
+    const stuck = chip.nextSibling && /^[\u200b]*[\p{L}\p{N}]/u.test(chip.nextSibling.textContent) && !chip.nextSibling.matches?.(".mention");
+    chip.replaceWith(document.createTextNode("@" + name + (stuck ? " " : "")));
   }
   tidyMessage(copy);
   for (const c of copy.querySelectorAll("code")) if (!c.textContent.replace(/\u200b/g, "")) c.remove();
@@ -3453,7 +3461,7 @@ compose.addEventListener("input", () => {
 
 compose.addEventListener("keydown", (e) => {
   if (mention && mentionKey(e)) return;
-  if (e.key === "Backspace" && !e.ctrlKey && !e.altKey && trimMention(e)) return;
+  if ((e.key === "Backspace" || e.key === "Delete") && !e.altKey && !e.shiftKey && trimMention(e)) return;
   const fmt = !$("fmt").hidden;
   if (e.key === "Enter" && !e.isComposing && (e.ctrlKey || (!e.shiftKey && !fmt))) {
     // with the formatting bar open Enter is a new line and Ctrl+Enter sends, as in Teams
@@ -3623,13 +3631,32 @@ function mentionKey(e) {
   return true;
 }
 
-// a mention as the box keeps it: a chip that stands for someone
-function mentionChip(mri, name) {
-  const chip = el("span", "mention", name);
-  chip.contentEditable = "false";
-  chip.dataset.mri = mri;
-  chip.dataset.name = name;
-  return chip;
+// A mention as the box keeps it: a chip for each word of the name, so that
+// any of them can go and the others still mention ("Ana Souza Lima" can be
+// "Ana Lima" or "Souza"), as in Teams; never a part of a word. The chips of
+// one mention share `data-of`, and are sent as one while side by side.
+let mentionsMade = 0;
+function mentionChips(mri, name) {
+  const all = document.createDocumentFragment();
+  const of = `${Date.now()}-${++mentionsMade}`;
+  name.trim().split(/\s+/).forEach((word, i) => {
+    if (i) all.append(" ");
+    const chip = el("span", "mention", word);
+    chip.contentEditable = "false";
+    chip.dataset.mri = mri;
+    chip.dataset.of = of;
+    all.append(chip);
+  });
+  return all;
+}
+
+// the same mention's chip on that side, only spaces between: { chip, between }
+function besideMention(chip, side) {
+  const between = [];
+  let n = chip[side];
+  for (; n && n.nodeType === 3 && !n.textContent.replace(/\u200b/g, "").trim(); n = n[side]) between.push(n);
+  const same = n && n.nodeType === 1 && n.matches(".mention") && chip.dataset.of && n.dataset.of === chip.dataset.of;
+  return same ? { chip: n, between } : null;
 }
 
 // an edited message's mentions, chips again: Teams writes a name's parts as
@@ -3661,31 +3688,56 @@ function chipMentions(mentions) {
     // the spaces after the last part stay
     while (gone.length && gone[gone.length - 1].nodeType === 3) gone.pop();
     gone.forEach((n) => n.remove());
-    span.replaceWith(mentionChip(mri, parts.filter(Boolean).join(" ")));
+    span.replaceWith(mentionChips(mri, parts.filter(Boolean).join(" ")));
   }
   placeholder();
 }
 
-// Backspace right after a mention takes its last word, as Teams: "Ana
-// Souza" becomes "Ana", still a mention; the last word takes the chip
+// Backspace and Delete beside a word of a mention take that word and the
+// space that tied it to the others. By a command, so that it can be undone.
 function trimMention(e) {
   const sel = window.getSelection();
   if (!sel.rangeCount || !sel.isCollapsed) return false;
+  const side = e.key === "Backspace" ? "previousSibling" : "nextSibling";
+  const back = e.key === "Backspace";
   const { startContainer: node, startOffset: at } = sel.getRangeAt(0);
-  let prev = null;
-  if (node.nodeType === 3 && at === 0) prev = node.previousSibling;
-  else if (node.nodeType === 1) prev = node.childNodes[at - 1] || null;
-  if (!prev || prev.nodeType !== 1 || !prev.classList.contains("mention")) return false;
+  let n;
+  if (node.nodeType === 3) {
+    const rest = (back ? node.data.slice(0, at) : node.data.slice(at)).replace(/\u200b/g, "");
+    if (rest.trim()) return false;
+    n = node[side];
+    // a space is only skipped inside a name; elsewhere it goes first
+    const after = back ? node.nextSibling : node.previousSibling;
+    if (rest && !(n && n.nodeType === 1 && n.matches(".mention") && besideMention(n, back ? "nextSibling" : "previousSibling")?.chip === after)) return false;
+  } else n = node.childNodes[back ? at - 1 : at];
+  while (n && n.nodeType === 3 && !n.data.replace(/\u200b/g, "")) n = n[side];
+  if (!n || n.nodeType !== 1 || !n.matches(".mention")) return false;
   e.preventDefault();
-  const words = (prev.dataset.name || prev.textContent).trim().split(/\s+/);
-  words.pop();
-  if (words.length) {
-    prev.dataset.name = words.join(" ");
-    prev.textContent = prev.dataset.name;
-  } else prev.remove();
+  const range = document.createRange();
+  const before = besideMention(n, "previousSibling"), next = besideMention(n, "nextSibling");
+  if (before) range.setStartAfter(before.chip);
+  else range.setStartBefore(n);
+  if (!before && next) range.setEndBefore(next.chip);
+  else range.setEndAfter(n);
+  sel.removeAllRanges();
+  sel.addRange(range);
+  document.execCommand("delete");
   placeholder();
   return true;
 }
+// a click on a name puts the caret at the near edge of the word
+compose.addEventListener("click", (e) => {
+  const chip = e.target.closest?.(".mention");
+  const sel = window.getSelection();
+  if (!chip || !sel.isCollapsed) return;
+  const r = chip.getBoundingClientRect();
+  const range = document.createRange();
+  if (e.clientX < r.left + r.width / 2) range.setStartBefore(chip);
+  else range.setStartAfter(chip);
+  compose.focus();
+  sel.removeAllRanges();
+  sel.addRange(range);
+});
 
 function pickMention(i) {
   const { node, start, end, list } = mention;
@@ -3694,16 +3746,13 @@ function pickMention(i) {
   const range = document.createRange();
   range.setStart(node, start);
   range.setEnd(node, end);
-  range.deleteContents();
-  const chip = mentionChip(mri, name);
-  const space = document.createTextNode("\u00a0");
-  range.insertNode(space);
-  range.insertNode(chip);
   const sel = window.getSelection();
   sel.removeAllRanges();
-  const after = document.createRange();
-  after.setStartAfter(space);
-  sel.addRange(after);
+  sel.addRange(range);
+  // by a command, so that undo knows it (and what comes after it)
+  const box = el("div");
+  box.append(mentionChips(mri, name), "\u00a0");
+  document.execCommand("insertHTML", false, box.innerHTML);
   placeholder();
 }
 
