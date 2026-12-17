@@ -159,6 +159,8 @@ DICT.es = {
   "Couldn't move it: {0}": "No se pudo mover: {0}",
   "Couldn't open it: {0}": "No se pudo abrir: {0}",
   "Couldn't paste it: {0}": "No se pudo pegar: {0}",
+  "Drop the files here": "Suelta los archivos aquí",
+  "Only images can be added to a message being edited": "Solo se pueden añadir imágenes a un mensaje en edición",
   "Couldn't react: {0}": "No se pudo reaccionar: {0}",
   "Couldn't read the calendar: {e}": "No se pudo leer el calendario: {e}",
   "Couldn't read the history: {0}": "No se pudo leer el historial: {0}",

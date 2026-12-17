@@ -265,6 +265,9 @@ SCENES = {
   return true;
 })()
 """,
+    "drop": """
+(async () => { closeMention(); window.__emit("tauri://drag-enter", { paths: ["/x/tela.png"], position: { x: 1, y: 1 } }); return true; })()
+""",
     "format": """
 (async () => {
   closeMention();

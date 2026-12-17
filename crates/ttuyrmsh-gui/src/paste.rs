@@ -1,4 +1,4 @@
-//! What is pasted into the composer besides text: images, which go into the
+//! What is pasted into the composer, or dropped on it, besides text: images, which go into the
 //! message where the caret is, and other files, attached.
 //!
 //! WebKitGTK does not give the page either (checked on 2.52: a screenshot's
@@ -44,8 +44,8 @@ pub fn kept(file: &str) -> Option<Vec<u8>> {
     plain.then(|| std::fs::read(media::image_dir().ok()?.join(file)).ok()).flatten()
 }
 
-/// A copied file: an image as a pasted one, anything else by its path.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+/// A copied or dropped file: an image as a pasted one, anything else by its
+/// path.
 fn file(path: &Path) -> Result<Attachment, String> {
     use std::io::Read;
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
@@ -62,6 +62,17 @@ fn file(path: &Path) -> Result<Attachment, String> {
 #[tauri::command]
 pub fn paste_image(data: String) -> Result<Attachment, String> {
     keep(&base64::engine::general_purpose::STANDARD.decode(data).map_err(|e| e.to_string())?, None)
+}
+
+/// Files dropped on the window (Tauri tells the page their paths). A folder
+/// is refused; what is no file at all (a link, the page's own pictures) is
+/// left out.
+#[tauri::command(async)]
+pub fn drop_files(paths: Vec<std::path::PathBuf>) -> Result<Vec<Attachment>, String> {
+    if let Some(dir) = paths.iter().find(|p| p.is_dir()) {
+        return Err(format!("{}: a folder", dir.file_name().unwrap_or(dir.as_os_str()).to_string_lossy()));
+    }
+    paths.iter().filter(|p| p.is_file()).map(|p| file(p)).collect()
 }
 
 /// What the page could not see.
@@ -161,5 +172,19 @@ mod tests {
             std::fs::remove_file(x.path).unwrap();
         }
         assert!(keep(b"hello", None).is_err());
+    }
+
+    #[test]
+    fn dropped_files_but_not_folders() {
+        let dir = std::env::temp_dir().join(format!("ttuyrmsh-drop-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (txt, png) = (dir.join("ana.txt"), dir.join("bia.png"));
+        std::fs::write(&txt, "oi").unwrap();
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\nbia").unwrap();
+        let got = drop_files(vec![txt, "media://localhost/x".into(), png]).unwrap();
+        assert_eq!(got.iter().map(|a| (a.name.as_str(), a.image, a.src.is_some())).collect::<Vec<_>>(), [("ana.txt", false, false), ("bia.png", true, true)]);
+        std::fs::remove_file(&got[1].path).unwrap();
+        assert!(drop_files(vec![dir.clone()]).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

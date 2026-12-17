@@ -720,8 +720,8 @@ there when the other needs it. Checked items are done in the GUI.
       sent there; other copied files are attached. WebKitGTK shows the page
       none of it, so Rust reads the clipboard (`paste.rs`). Editing a message
       keeps its images (they became the word "image") and takes new ones.
-      Not yet: files dropped on the window; in the TUI a pasted image still
-      goes at the end (Alt+V)
+      Files dropped on the window go the same way. Not yet: in the TUI a
+      pasted image still goes at the end (Alt+V)
 - [x] Composer: formatting, mentions, attachments (files, pasted images),
       scheduled send, drafts kept per chat, emoji
 - [x] The rest of Teams' formatting bar: highlight, font color and size,

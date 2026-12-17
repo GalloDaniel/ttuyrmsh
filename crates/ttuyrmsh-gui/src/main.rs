@@ -693,6 +693,7 @@ fn main() {
             live::pick_files,
             paste::paste_image,
             paste::paste_files,
+            paste::drop_files,
             live::emoji_groups,
             live::emoji_group,
             live::emoji_find,

@@ -3620,9 +3620,34 @@ function pasteText(text) {
   document.execCommand("insertText", false, text);
 }
 
+// files dropped anywhere on the window go to the open chat. The page gets
+// no drop of its own: Tauri takes it and says the paths.
+const canDrop = () => LIVE && current && !$("conv").hidden && !document.querySelector(".modal");
+listen("tauri://drag-enter", ({ payload }) => {
+  if (!canDrop() || !(payload.paths || []).length) return;
+  $("drop-text").textContent = t("Drop the files here");
+  $("drop").hidden = false;
+});
+listen("tauri://drag-leave", () => ($("drop").hidden = true));
+listen("tauri://drag-drop", async ({ payload }) => {
+  $("drop").hidden = true;
+  if (!canDrop() || !(payload.paths || []).length) return;
+  const chat = current;
+  try {
+    const got = await invoke("drop_files", { paths: payload.paths });
+    if (current === chat && got.length) putPasted(got);
+  } catch (err) {
+    toast(t("Couldn't attach: {0}", { 0: err }));
+  }
+});
+
 function putPasted(got) {
   const pics = got.filter((a) => a.image);
-  const files = got.filter((a) => !a.image);
+  let files = got.filter((a) => !a.image);
+  if (files.length && ((context && context.kind === "edit") || schedEdit)) {
+    files = []; // an edit changes the text only: they would be lost
+    toast(t("Only images can be added to a message being edited"));
+  }
   if (files.length) {
     attachments.push(...files);
     drawAttachments();
