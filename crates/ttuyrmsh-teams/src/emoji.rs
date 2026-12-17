@@ -4,6 +4,7 @@
 //! for messages, reactions and the picker alike. All of them are 3.4 MB.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use reqwest::{Client, StatusCode};
@@ -44,17 +45,29 @@ pub async fn picture(http: Option<&Client>, id: &str) -> Result<Option<Vec<u8>>>
     }
     let Some(http) = http else { return Ok(None) };
     let _turn = AT_ONCE.acquire().await?;
-    let resp = http.get(&url).send().await.context("emoji picture")?;
-    let bytes = match resp.status() {
-        StatusCode::NOT_FOUND => Vec::new(),
-        s if s.is_success() => resp.bytes().await?.to_vec(),
-        s => bail!("emoji picture: HTTP {s}"),
+    let bytes = match fetch(http, &url, PATIENCE).await {
+        Ok(bytes) => bytes,
+        // a connection that went dead would hold the next one too: a new one
+        Err(_) => fetch(&Client::new(), &url, PATIENCE).await?,
     };
     if !bytes.is_empty() && !bytes.starts_with(b"\x89PNG") {
         bail!("emoji picture: not a PNG");
     }
     keep(&file, &bytes)?;
     Ok((!bytes.is_empty()).then_some(bytes))
+}
+
+/// A picture is ~2 KB: later than this, the connection is stuck.
+const PATIENCE: Duration = Duration::from_secs(5);
+
+/// The file's bytes; empty when there is none.
+async fn fetch(http: &Client, url: &str, patience: Duration) -> Result<Vec<u8>> {
+    let resp = http.get(url).timeout(patience).send().await.context("emoji picture")?;
+    match resp.status() {
+        StatusCode::NOT_FOUND => Ok(Vec::new()),
+        s if s.is_success() => Ok(resp.bytes().await?.to_vec()),
+        s => bail!("emoji picture: HTTP {s}"),
+    }
 }
 
 /// Written whole or not at all: another window may be reading it.
@@ -259,6 +272,16 @@ mod tests {
         assert!(find(" ").is_empty());
         assert!(c.groups[1].1[0].tones);
         assert!(Catalog::parse(b"{}").is_err());
+    }
+
+    #[tokio::test]
+    async fn a_stuck_server_is_given_up() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/x.png", l.local_addr().unwrap());
+        // connects (the backlog takes it), never answers
+        let t = std::time::Instant::now();
+        assert!(fetch(&Client::new(), &url, Duration::from_millis(200)).await.is_err());
+        assert!(t.elapsed() < Duration::from_secs(3));
     }
 
     #[test]

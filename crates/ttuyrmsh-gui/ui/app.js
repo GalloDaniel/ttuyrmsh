@@ -3032,7 +3032,7 @@ $("msgs").addEventListener("click", (e) => {
   invoke("open_image", { full: img.dataset.full }).catch((err) => toast(t("Couldn't open it: {0}", { 0: err })));
 });
 $("msgs").addEventListener("error", (e) => {
-  if (e.target.tagName !== "IMG") return;
+  if (e.target.tagName !== "IMG" || e.target.matches(".emoji")) return; // emoji.js has those
   if (BENCH) invoke("ready", { what: "image failed", at: Date.now() });
   e.target.replaceWith(el("span", "imgph", t("Image unavailable")));
 }, true);

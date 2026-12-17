@@ -15,10 +15,26 @@ function emojiImg(id, glyph, src) {
   img.src = src || emojiUrl(id);
   return img;
 }
-// no picture (offline, or Teams has none): the system's glyph
+// no picture (offline, or Teams has none): the system's glyph, and the
+// picture in its place if it comes on a later try
 document.addEventListener("error", (e) => {
-  if (e.target.matches && e.target.matches("img.emoji")) e.target.replaceWith(e.target.alt);
+  const img = e.target;
+  if (!img.matches || !img.matches("img.emoji")) return;
+  if (img.closest("#compose")) return img.replaceWith(img.alt); // it is sent as Teams' anyway
+  const glyph = el("span", "", img.alt);
+  img.replaceWith(glyph);
+  emojiAgain(img, glyph, 0);
 }, true);
+function emojiAgain(img, glyph, n) {
+  const wait = [2, 10, 60][n];
+  if (wait) setTimeout(() => {
+    if (!glyph.isConnected) return;
+    img.loading = "eager"; // it is out of the page
+    img.onload = () => glyph.replaceWith(img);
+    img.onerror = () => emojiAgain(img, glyph, n + 1);
+    img.src = `${img.src.split("?")[0]}?${n}`;
+  }, wait * 1000);
+}
 
 // [id, glyph, name, code, tones]: in the skin tone chosen (1 to 5)
 const emojiTone = () => Number(localStorage.emojiTone || 0);
