@@ -95,6 +95,7 @@ DICT.pt = {
   "Insert horizontal rule": "Inserir régua horizontal",
   "Insert table": "Inserir tabela",
   "Insert column or row": "Inserir coluna ou linha",
+  "Mentions": "Menções",
   "Nothing here": "Nada por aqui",
   "Row above": "Linha acima",
   "Row below": "Linha abaixo",

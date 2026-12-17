@@ -765,15 +765,16 @@ there when the other needs it. Checked items are done in the GUI.
       sync's chat list brings the stream's `version`, so nothing more is
       polled: the feed is read at start and when that moves. The bell
       counts what came since you last looked, here or in Teams (its
-      `consumptionhorizon`'s second field)
+      `consumptionhorizon`'s second field). Its mentions are also a quick
+      view over the chats, in Saved's column, with the unread count
 - [x] The chat list and the calendar go up to the window's top (the search,
       the bell and your picture are over the conversation) and fold to
       strips, each with its button in its header. The chats' strip has
-      Saved, Reminders and a button per section with its unread count: its
+      Mentions, Saved, Reminders and a button per section with its unread count: its
       chats come out beside it under the mouse. Dragging a column well past
       its least folds it, and its strip's line brings it back (`panes.js`).
-      The calendar's has the next
-      12 events by their times, with a card under the mouse
+      The calendar's has the next 12 events by their times, with a card
+      under the mouse
 - [x] AI (`ai.rs`, now in the core): a summary of the chat (its menu:
       80 messages, 24 hours, 7 days) kept as a private line, shown at the
       chat's end with the TUI's own (talkback, drafts: use, copy, remove);

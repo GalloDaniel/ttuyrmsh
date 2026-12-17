@@ -99,7 +99,7 @@ function report(what) {
 
 // ---- chat list ---------------------------------------------------------------
 
-// the column folds to a strip: Saved, Reminders and a button per section,
+// the column folds to a strip: Mentions, Saved, Reminders and a button per section,
 // whose chats come out beside it under the mouse
 function foldList(shut) {
   localStorage.setItem("listShut", shut ? "1" : "0");
@@ -131,8 +131,16 @@ function drawStrip() {
   if (!document.body.classList.contains("list-shut")) return $("strip").replaceChildren();
   const saved = stripButton(t("Saved"), icon("bookmark-simple"));
   saved.classList.add("strip-saved");
-  saved.addEventListener("click", () => $("row-saved").click());
+  saved.classList.toggle("on", side === "saved");
+  saved.addEventListener("click", () => toggleSide("saved"));
   const all = [saved];
+  if (mentions.length || side === "mentions") {
+    const b = stripButton(t("Mentions"), icon("at"), mentionsNew);
+    b.classList.add("strip-mentions");
+    b.classList.toggle("on", side === "mentions");
+    b.addEventListener("click", () => toggleSide("mentions"));
+    all.unshift(b);
+  }
   if (remindersOpen) {
     const b = stripButton(t("Reminders"), icon("clock"), remindersOpen);
     b.addEventListener("click", () => showPanel("reminders"));
@@ -938,7 +946,7 @@ function closePanel() {
   else $("empty").hidden = false;
 }
 
-const TITLES = { saved: t("Saved"), reminders: t("Reminders") };
+const TITLES = { mentions: t("Mentions"), saved: t("Saved"), reminders: t("Reminders") };
 
 function panelHead(kind, ...extra) {
   const head = el("div", "res-head");
@@ -993,7 +1001,7 @@ async function loadSaved() {
   try {
     list = await invoke("saved_list");
   } catch (e) {
-    return drawSide([], t("Couldn't read them: {0}", { 0: e }));
+    return drawSide("saved", [], t("Couldn't read them: {0}", { 0: e }));
   }
   for (const [id, at] of unsaving) if (Date.now() - at > 60e3 || !list.some((s) => s.id === id)) unsaving.delete(id);
   list = list.filter((s) => !unsaving.has(s.id));
@@ -1002,7 +1010,7 @@ async function loadSaved() {
   const today = new Date().toISOString().slice(0, 10);
   // with a due date first, soonest first; then newest saved
   list.sort((a, b) => (a.due && b.due ? a.due.localeCompare(b.due) : a.due ? -1 : b.due ? 1 : b.saved_ms - a.saved_ms));
-  drawSide(list.map((s) => {
+  drawSide("saved", list.map((s) => {
     const c = chats.find((x) => x.id === s.conv);
     const kind = c ? c.kind : "group";
     const li = el("li", "sv" + (sideOn === s.id ? " on" : ""));
@@ -1032,8 +1040,7 @@ async function loadSaved() {
     li.addEventListener("click", () => {
       sideOn = s.id;
       for (const x of $("side").querySelectorAll(".sv")) x.classList.toggle("on", x === li);
-      sideOpening = true;
-      openAt(s.conv, s.title, s.id).finally(() => (sideOpening = false));
+      fromSide(() => openAt(s.conv, s.title, s.id));
     });
     return li;
   }), t("Nothing saved. Save a message from its menu."));
@@ -1045,7 +1052,7 @@ async function unsave(s, li) {
   li.remove();
   savedIds.delete(s.id);
   if (current && current.id === s.conv) msgs.filter((m) => String(m.id) === s.id).forEach(redrawMsg);
-  if (!savedIds.size) drawSide([], t("Nothing saved. Save a message from its menu."));
+  if (!savedIds.size) drawSide("saved", [], t("Nothing saved. Save a message from its menu."));
   quickRows();
   try {
     await invoke("save", { conv: s.conv, id: s.id, save: false });
@@ -1057,40 +1064,90 @@ async function unsave(s, li) {
   }
 }
 
-// ---- the Saved column, as Teams': between the list and the chat; a chat
-// opened from it keeps it, one picked anywhere else closes it
-let side = false, sideOn = null, sideOpening = false;
+// ---- the Saved and Mentions column, as Teams': between the list and the chat;
+// a chat opened from it keeps it, one picked anywhere else closes it
+let side = null; // "saved" | "mentions"
+let sideOn = null, sideOpening = false;
 
-function showSide() {
+function showSide(kind) {
   closeResults();
   closePanel();
-  side = true;
+  side = kind;
+  sideOn = null;
   document.body.classList.add("with-side");
   $("side").hidden = false;
-  $("row-saved").classList.add("on");
-  drawSide(null);
+  $("side").setAttribute("aria-label", TITLES[kind]);
+  markSide();
+  if (kind === "mentions") {
+    if (!feed.items || feed.error) loadFeed(); // activity.js
+    return drawMentions();
+  }
+  drawSide("saved", null);
   loadSaved();
+}
+
+const toggleSide = (kind) => (side === kind ? closeSide() : showSide(kind));
+
+function markSide() {
+  for (const kind of ["saved", "mentions"]) $("row-" + kind).classList.toggle("on", side === kind);
+  quickRows();
+}
+
+function fromSide(open) {
+  sideOpening = true;
+  return open().finally(() => (sideOpening = false));
 }
 
 function closeSide() {
   if (!side) return;
-  side = false;
+  side = null;
   sideOn = null;
   document.body.classList.remove("with-side");
   $("side").hidden = true;
-  $("row-saved").classList.remove("on");
-  quickRows();
+  markSide();
 }
 
-function drawSide(items, empty) {
-  if (!side) return;
+function drawSide(kind, items, empty) {
+  if (side !== kind) return;
   const head = el("div", "list-head");
-  head.appendChild(el("h1", null, t("Saved")));
+  head.appendChild(el("h1", null, TITLES[kind]));
   const list = el("ul");
   if (!items) list.appendChild(el("li", "nothing", t("Loading…")));
   else if (!items.length) list.appendChild(el("li", "nothing", empty));
   else list.append(...items);
   $("side").replaceChildren(head, list);
+}
+
+// -- mentions of you, from Activity (activity.js tells of every change)
+let mentions = [], mentionsNew = 0;
+
+function setMentions(list) {
+  mentions = list;
+  mentionsNew = list.filter(feedUnread).length;
+  $("n-mentions").textContent = mentionsNew || "";
+  quickRows();
+  drawMentions();
+}
+
+function drawMentions() {
+  if (side !== "mentions") return;
+  const top = $("side").querySelector("ul")?.scrollTop || 0;
+  const items = mentions.map((a) => {
+    const c = chats.find((x) => x.id === a.conv);
+    const kind = c ? c.kind : /@unq\.gbl\.spaces$/.test(a.conv || "") ? "one" : "group";
+    const title = (c && c.title) || a.title || a.name;
+    const li = el("li", "sv" + (feedUnread(a) ? " unread" : "") + (sideOn === a.id ? " on" : ""));
+    const when = el("span", "when", listTime(a.at_ms));
+    when.title = dateLabel(a.at_ms);
+    li.append(avatar(title, kind), el("span", "name", title), when, el("span", "prev", kind === "one" ? a.preview : a.name + ": " + a.preview));
+    li.addEventListener("click", () => {
+      sideOn = a.id;
+      fromSide(() => openActivity(a)).catch((e) => toast(String(e)));
+    });
+    return li;
+  });
+  drawSide("mentions", feed.items || feed.error ? items : null, feed.error ? t("Couldn't read them: {0}", { 0: feed.error }) : t("Nothing here"));
+  $("side").querySelector("ul").scrollTop = top;
 }
 
 // Quick views show only what has something (or is open), as Teams'
@@ -1109,11 +1166,12 @@ function setReminders(list) {
 }
 function quickRows() {
   const shut = localStorage.getItem("quickShut") === "1";
-  const has = { saved: savedIds.size > 0 || side, reminders: remindersOpen > 0 || panel === "reminders" };
+  const has = { mentions: mentions.length > 0 || side === "mentions", saved: savedIds.size > 0 || side === "saved", reminders: remindersOpen > 0 || panel === "reminders" };
   $("quick-head").classList.toggle("shut", shut);
+  $("row-mentions").hidden = shut || !has.mentions;
   $("row-saved").hidden = shut || !has.saved;
   $("row-reminders").hidden = shut || !has.reminders;
-  $("pinned-rows").hidden = !has.saved && !has.reminders;
+  $("pinned-rows").hidden = !has.mentions && !has.saved && !has.reminders;
   drawStrip();
 }
 
@@ -1190,8 +1248,9 @@ function laterItems() {
   return [[t("In 20 minutes"), now + 20 * 60e3], [t("In 1 hour"), now + 60 * 60e3], [t("In 3 hours"), now + 3 * 60 * 60e3], [t("Tomorrow at 9:00"), day(1, 9)], [t("Next week"), day(7, 9)]];
 }
 
-$("row-saved").addEventListener("click", () => (side ? closeSide() : showSide()));
-// "Quick views", as Teams: Saved and Reminders, folded or not
+$("row-mentions").addEventListener("click", () => toggleSide("mentions"));
+$("row-saved").addEventListener("click", () => toggleSide("saved"));
+// "Quick views", as Teams: Mentions, Saved and Reminders, folded or not
 $("quick-head").addEventListener("click", () => {
   localStorage.setItem("quickShut", localStorage.getItem("quickShut") === "1" ? "0" : "1");
   quickRows();
@@ -2737,7 +2796,7 @@ function messageMenu(m, anchor) {
       saved ? unsaving.set(id, Date.now()) : unsaving.delete(id);
       redrawMsg(m);
       quickRows();
-      if (side) loadSaved();
+      if (side === "saved") loadSaved();
     }) },
     { icon: "alarm", label: t("Remind me"), sub: () => remindItems(m) },
     { icon: "sparkle", label: t("Ask Claude about this"), act: () => openFrame(m) },

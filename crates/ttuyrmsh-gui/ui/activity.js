@@ -49,6 +49,7 @@ function drawBell() {
   const n = (feed.items || []).filter((a) => a.at_ms > feed.seen && feedUnread(a)).length;
   $("bell-n").hidden = !n;
   $("bell-n").textContent = n > 99 ? "99+" : n;
+  setMentions((feed.items || []).filter((a) => a.kind === "mention")); // the quick view (app.js)
 }
 
 // "Ana +2" and what they did

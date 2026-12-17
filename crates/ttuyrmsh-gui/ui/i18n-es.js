@@ -95,6 +95,7 @@ DICT.es = {
   "Insert horizontal rule": "Insertar línea horizontal",
   "Insert table": "Insertar tabla",
   "Insert column or row": "Insertar columna o fila",
+  "Mentions": "Menciones",
   "Nothing here": "Nada por aquí",
   "Row above": "Fila arriba",
   "Row below": "Fila abajo",

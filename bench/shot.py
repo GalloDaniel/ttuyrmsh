@@ -296,7 +296,10 @@ SCENES = {
 })()
 """,
     "saved": """
-(async () => { closeMention(); showSide(); await new Promise((r) => setTimeout(r, 150)); document.querySelector(".sv").click(); await new Promise((r) => setTimeout(r, 300)); return true; })()
+(async () => { closeMention(); showSide("saved"); await new Promise((r) => setTimeout(r, 150)); document.querySelector(".sv").click(); await new Promise((r) => setTimeout(r, 300)); return true; })()
+""",
+    "mentions": """
+(async () => { closeMention(); showSide("mentions"); await new Promise((r) => setTimeout(r, 150)); return true; })()
 """,
     "activity": """
 (async () => { closeMention(); $("bell").click(); await new Promise((r) => setTimeout(r, 150)); return true; })()
