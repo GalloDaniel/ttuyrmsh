@@ -13,14 +13,20 @@ readme = "README.md"
 name = "ttuyrmsh"
 path = "src/main.rs"
 
+[features]
+# `ttuyrmsh call`
+calls = ["dep:ttuyrmsh-call"]
+
 [dependencies]
 ttuyrmsh-core = { path = "../ttuyrmsh-core" }
 ttuyrmsh-tui = { path = "../ttuyrmsh-tui" }
 ttuyrmsh-mcp = { path = "../ttuyrmsh-mcp" }
+# calls: WebRTC, which needs clang to build on Linux (vendor/README.md)
+ttuyrmsh-call = { path = "../ttuyrmsh-call", optional = true }
 anyhow.workspace = true
 chrono.workspace = true
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["signal"] }
 url.workspace = true

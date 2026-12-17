@@ -84,6 +84,19 @@ enum Cmd {
         #[arg(short = 'n', long, default_value_t = 30)]
         limit: u32,
     },
+    /// Teams' test call: a bot greets you, records a few seconds and plays them back
+    #[cfg(feature = "calls")]
+    Call {
+        /// Call the test bot (the only call there is for now)
+        #[arg(long)]
+        test: bool,
+        /// Send a soft tone instead of the microphone, and play nothing
+        #[arg(long)]
+        tone: bool,
+        /// Seconds to stay once the call connects
+        #[arg(long, default_value_t = 25)]
+        seconds: u64,
+    },
     /// Follow new messages live (Ctrl+C to stop)
     Watch {
         /// Seconds between checks while push is unavailable (with push, news shows at once)
@@ -215,6 +228,8 @@ async fn main() -> Result<()> {
         }
         Cmd::Chats { all, limit } => chats(&http, all, limit).await,
         Cmd::Read { chat, limit } => read(&http, &chat, limit).await,
+        #[cfg(feature = "calls")]
+        Cmd::Call { test, tone, seconds } => call(&http, test, tone, seconds).await,
         Cmd::Watch {
             interval,
             since_minutes,
@@ -736,6 +751,47 @@ async fn delete(http: &Client, chat: &str, message: &str) -> Result<()> {
     client_for(http, &s).delete(&id, message).await?;
     println!("deleted");
     Ok(())
+}
+
+#[cfg(feature = "calls")]
+async fn call(http: &Client, test: bool, tone: bool, seconds: u64) -> Result<()> {
+    use ttuyrmsh_call::{Source, Update};
+    if !test {
+        anyhow::bail!("only the test call for now: ttuyrmsh call --test");
+    }
+    let mut s = load(http).await?;
+    s.ensure_fresh(http).await?;
+    let ic3_token = s.token_for(http, ttuyrmsh_core::trouter::IC3_RESOURCE).await?;
+    // our chat with the test bot, if there is one (Teams makes it on the first test call)
+    let chat = ChatClient::new(http.clone(), &s);
+    let mut echo_thread = None;
+    for id in ttuyrmsh_call::echo_thread_ids(&s.me) {
+        if chat.thread_info(&id).await.is_ok() {
+            echo_thread = Some(id);
+            break;
+        }
+    }
+    let me = ttuyrmsh_call::Me { mri: s.me.clone(), display_name: s.display_name.clone(), skype_token: s.skype_token.clone(), ic3_token, echo_thread };
+    let (stop_tx, stop) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        let _ = tokio::signal::ctrl_c().await;
+        let _ = stop_tx.send(true);
+    });
+    let source = if tone { Source::Tone } else { Source::Device };
+    eprintln!("test call (Ctrl+C hangs up)");
+    ttuyrmsh_call::test_call(http.clone(), me, source, Duration::from_secs(seconds), stop, |u| match u {
+        Update::Step(s) => eprintln!("· {s}"),
+        Update::Counts(c) => eprintln!(
+            "  sent {} · received {} packets ({} KB) · level {:.2} · energy {:.3}",
+            c.packets_sent,
+            c.packets_received,
+            c.bytes_received / 1024,
+            c.level_in,
+            c.energy_in
+        ),
+        Update::Ended(why) => eprintln!("call ended: {why}"),
+    })
+    .await
 }
 
 async fn watch(http: &Client, interval: u64, since_minutes: u64, notify: bool) -> Result<()> {

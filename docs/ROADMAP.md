@@ -78,6 +78,14 @@ screen lives in memory.
   to answer); chat events still arrive beside it (tried). The ring
   itself needs a real call: when someone calls you, see if ttuyrmsh
   says so.
+- **The test call's bot (the user, once).** `ttuyrmsh call --test`
+  (built with `--features calls`, clang needed, see `vendor/README.md`)
+  calls Teams, the mixer answers and the audio connects and flows
+  (tried, 2026-12-17). Adding the echo bot needs our 1:1 chat with it
+  (`19:<you>_<bot>@unq.gbl.spaces`), which Teams makes on the first test
+  call; ttuyrmsh does not create chats. Make one test call in Teams
+  (Settings → Devices → Make a test call), then `ttuyrmsh call --test`
+  should hear the bot.
 - **Away when idle (the user, with no other Teams open).** The TUI and
   GUI register as a presence device and report active/inactive over the
   push socket (5 minutes without input). With Teams open elsewhere the

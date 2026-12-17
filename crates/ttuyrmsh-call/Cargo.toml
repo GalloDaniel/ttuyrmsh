@@ -1,0 +1,16 @@
+[package]
+name = "ttuyrmsh-call"
+description = "Audio calls on Teams: signaling, Teams' SDP dialect and WebRTC"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+ttuyrmsh-teams = { path = "../ttuyrmsh-teams" }
+libwebrtc = "=0.3.51"

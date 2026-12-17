@@ -1,11 +1,12 @@
 [workspace]
 resolver = "2"
-members = ["crates/ttuyrmsh-teams", "crates/ttuyrmsh-core", "crates/ttuyrmsh-tui", "crates/ttuyrmsh-mcp", "crates/ttuyrmsh-cli", "crates/ttuyrmsh-gui"]
+members = ["crates/ttuyrmsh-teams", "crates/ttuyrmsh-core", "crates/ttuyrmsh-call", "crates/ttuyrmsh-tui", "crates/ttuyrmsh-mcp", "crates/ttuyrmsh-cli", "crates/ttuyrmsh-gui"]
 # the desktop app needs WebKitGTK's headers: built only when asked for
 # (`cargo build -p ttuyrmsh-gui`)
 default-members = ["crates/ttuyrmsh-teams", "crates/ttuyrmsh-core", "crates/ttuyrmsh-tui", "crates/ttuyrmsh-mcp", "crates/ttuyrmsh-cli"]
-# its own project: the inline image previews experiment
-exclude = ["bench/image_preview"]
+# its own project: the inline image previews experiment; and the patched
+# WebRTC crates calls use (see vendor/README.md)
+exclude = ["bench/image_preview", "vendor"]
 
 [workspace.package]
 version = "0.1.0"
@@ -32,6 +33,12 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 url = "2"
+
+# WebRTC for calls, with rusty-teams' fixes (vendor/README.md)
+[patch.crates-io]
+webrtc-sys = { path = "vendor/webrtc-sys" }
+webrtc-sys-build = { path = "vendor/webrtc-sys-build" }
+libwebrtc = { path = "vendor/libwebrtc" }
 
 # Small binary, a little faster. No `panic = "abort"`: a panic in a spawned
 # network task would then take the whole TUI down instead of that task.
