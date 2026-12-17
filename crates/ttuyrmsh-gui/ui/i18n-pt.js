@@ -104,6 +104,7 @@ DICT.pt = {
   "Delete column": "Excluir coluna",
   "Delete row": "Excluir linha",
   "Delete table": "Excluir tabela",
+  "Show the calendar": "Mostrar o calendário",
   "Show the chats": "Mostrar os chats",
   "Undo": "Desfazer",
   "Redo": "Refazer",

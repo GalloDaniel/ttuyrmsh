@@ -104,6 +104,7 @@ DICT.es = {
   "Delete column": "Eliminar columna",
   "Delete row": "Eliminar fila",
   "Delete table": "Eliminar tabla",
+  "Show the calendar": "Mostrar el calendario",
   "Show the chats": "Mostrar los chats",
   "Undo": "Deshacer",
   "Redo": "Rehacer",

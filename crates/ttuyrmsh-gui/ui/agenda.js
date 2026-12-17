@@ -44,8 +44,8 @@ const busy = (ev) => !ev.cancelled && ev.response !== "declined";
 function setAgenda(open) {
   agenda.open = open;
   localStorage.setItem("agenda", open ? "1" : "0");
-  document.body.classList.toggle("with-agenda", open);
-  $("agenda-btn").classList.toggle("on", open);
+  document.body.classList.toggle("agenda-shut", !open);
+  drawAgenda();
   if (open) return loadAgenda();
 }
 
@@ -77,8 +77,21 @@ async function loadAgenda(force) {
   drawAgenda();
 }
 
+// folds the calendar to a strip and back: the same button, same place
+function foldAgenda() {
+  const b = el("button", "icon-btn agenda-fold");
+  b.title = agenda.open ? t("Hide the calendar") : t("Show the calendar");
+  b.appendChild(icon("sidebar-simple"));
+  b.addEventListener("click", () => setAgenda(!agenda.open));
+  return b;
+}
+
 function drawAgenda() {
-  if (!agenda.open) return;
+  if (!agenda.open) {
+    const head = el("div", "ag-head");
+    head.appendChild(foldAgenda());
+    return $("agenda").replaceChildren(head);
+  }
   if (agenda.detail) return drawDetail(agenda.detail);
   const box = $("agenda");
   const head = el("div", "ag-head");
@@ -96,7 +109,7 @@ function drawAgenda() {
     btn("‹", t("Previous week"), () => goDay(addDays(agenda.day, -7))),
     btn("›", t("Next week"), () => goDay(addDays(agenda.day, 7))),
     btn("plus", t("New meeting"), newMeeting),
-    btn("×", t("Hide the calendar"), () => setAgenda(false)),
+    foldAgenda(),
   );
   head.append(month, nav);
   // the week strip
@@ -301,7 +314,7 @@ function drawDetail(ev) {
     agenda.detail = null;
     drawAgenda();
   });
-  head.append(back, el("h2", "ag-dtitle", ev.subject));
+  head.append(back, el("h2", "ag-dtitle", ev.subject), foldAgenda());
   const body = el("div", "ag-detail");
   body.appendChild(el("h3", null, ev.subject));
   const d = new Date(ev.start_ms);
@@ -434,10 +447,9 @@ function newMeeting() {
   }, true);
 }
 
-$("agenda-btn").addEventListener("click", () => setAgenda(!agenda.open));
-document.body.classList.toggle("with-agenda", agenda.open);
-$("agenda-btn").classList.toggle("on", agenda.open);
+document.body.classList.toggle("agenda-shut", !agenda.open);
 if (agenda.open) loadAgenda();
+else drawAgenda();
 // the card of the meeting on now moves with the clock; Outlook is read again
 setInterval(() => agenda.open && !agenda.detail && drawAgenda(), 60e3);
 setInterval(() => agenda.open && loadAgenda(true), 10 * 60e3);

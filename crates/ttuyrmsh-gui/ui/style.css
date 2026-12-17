@@ -120,27 +120,32 @@
 html, body { margin: 0; height: 100%; overflow: hidden; }
 body {
   display: grid;
-  grid-template-columns: var(--col-list) minmax(min(var(--min-conv), 100% - var(--min-list)), 1fr);
+  /* the columns at the sides go up to the window's top: the top bar is
+     the conversation's */
+  grid-template-columns: var(--col-list) minmax(min(var(--min-conv), 100% - var(--min-list) - var(--min-agenda)), 1fr) var(--col-agenda);
   grid-template-rows: 48px 1fr;
-  grid-template-areas: "top top" "list conv";
+  grid-template-areas: "list top agenda" "list conv agenda";
   background: var(--rail);
 }
 button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
 .ico { width: 20px; height: 20px; flex: none; }
 
-.topbar { grid-area: top; display: flex; justify-content: center; align-items: center; position: relative; }
+/* the search in the middle of it, as wide as there is room */
+.topbar { grid-area: top; display: grid; grid-template-columns: 1fr minmax(0, 664px) 1fr; align-items: center; gap: 12px; padding: 0 16px; min-width: 0; }
+.top-left { display: flex; }
+.top-right { display: flex; justify-content: flex-end; align-items: center; gap: 8px; }
 .offline {
-  position: absolute; right: 16px; font-size: 12px; color: var(--fg2);
+  white-space: nowrap; font-size: 12px; color: var(--fg2);
   padding: 2px 10px; border-radius: 10px; background: var(--yellow-bg);
 }
 /* measured on Teams web: 664 px, centred, #fafafa, the magnifier in
    from the left */
 .search {
-  display: flex; align-items: center; gap: 14px; width: min(664px, 50vw, 100% - 284px); height: 32px;
+  display: flex; align-items: center; gap: 14px; min-width: 0; height: 32px;
   padding: 0 10px 0 25px; background: var(--quote-bg); border-radius: 4px; color: var(--fg-icon);
 }
 .search:focus-within { background: var(--card); box-shadow: inset 0 -2px 0 var(--brand); }
-.search input { flex: 1; border: 0; outline: 0; font: inherit; color: var(--fg); background: none; }
+.search input { flex: 1; min-width: 0; border: 0; outline: 0; font: inherit; color: var(--fg); background: none; }
 .search .ico { width: 16px; height: 16px; }
 
 .rail { grid-area: rail; display: flex; flex-direction: column; align-items: center; padding-top: 4px; }
@@ -161,7 +166,7 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
   grid-area: list; display: flex; flex-direction: column; min-height: 0;
   background: var(--pane); border-right: 1px solid var(--line);
 }
-.list-head { display: flex; align-items: center; height: 61px; flex: none; padding: 8px 8px 8px 32px; border-bottom: 1px solid var(--line); }
+.list-head { display: flex; align-items: center; height: 48px; flex: none; padding: 8px 8px 8px 32px; }
 .list > .list-head { padding-left: 7px; gap: 2px; }
 .list-head h1 { flex: 1; margin: 0; font-size: 18px; line-height: 22px; font-weight: 700; }
 .list-head .icon-btn { color: var(--fg-icon); }
@@ -756,10 +761,9 @@ blockquote.quote[data-mid]:hover { border-left-color: var(--brand); }
 .who.link, .mention.link { cursor: pointer; }
 .mention.link:hover { text-decoration: underline; }
 .who.link:hover { color: var(--brand); text-decoration: underline; }
-.me { position: absolute; right: 16px; display: flex; align-items: center; }
+.me { position: relative; display: flex; align-items: center; }
 .me .avatar { width: 30px; height: 30px; font-size: 11px; }
 .me .dot { position: absolute; right: -1px; bottom: -1px; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--bg); }
-.offline { right: 60px; }
 /* measured on Teams web: 840 px, a 96 px photo, the name 24 px bold */
 .card.profile { width: min(840px, 92vw); padding: 24px 24px 28px; position: relative; }
 .pc-x { position: absolute; top: 16px; right: 16px; }
@@ -808,8 +812,10 @@ blockquote.quote[data-mid]:hover { border-left-color: var(--brand); }
 .priv .hit-tools { margin-top: 6px; }
 
 /* ---- Saved, as Teams': a column between the list and the chat ---- */
-body.with-side { grid-template-columns: var(--col-list) var(--col-side) minmax(min(var(--min-conv), 100% - var(--min-list) - var(--min-side)), 1fr); grid-template-areas: "top top top" "list side conv"; }
-body.with-side.with-agenda { grid-template-columns: var(--col-list) var(--col-side) minmax(min(var(--min-conv), 100% - var(--min-list) - var(--min-side) - var(--min-agenda)), 1fr) var(--col-agenda); grid-template-areas: "top top top top" "list side conv agenda"; }
+body.with-side {
+  grid-template-columns: var(--col-list) var(--col-side) minmax(min(var(--min-conv), 100% - var(--min-list) - var(--min-side) - var(--min-agenda)), 1fr) var(--col-agenda);
+  grid-template-areas: "list side top agenda" "list side conv agenda";
+}
 .side { grid-area: side; display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--pane); border-right: 1px solid var(--line); }
 .side .list-head { padding-left: 32px; }
 .side ul { list-style: none; margin: 0; padding: 8px 16px; overflow-y: auto; flex: 1; }
@@ -828,13 +834,8 @@ body.with-side.with-agenda { grid-template-columns: var(--col-list) var(--col-si
 .sv:hover .more { display: inline-flex; }
 .sv:hover .when { visibility: hidden; }
 
-/* ---- layout with the calendar on the right ---- */
-body.with-agenda {
-  grid-template-columns: var(--col-list) minmax(min(var(--min-conv), 100% - var(--min-list) - var(--min-agenda)), 1fr) var(--col-agenda);
-  grid-template-areas: "top top top" "list conv agenda";
-}
-.agenda { display: none; }
-body.with-agenda .agenda {
+/* ---- the calendar, on the right ---- */
+.agenda {
   grid-area: agenda; display: flex; flex-direction: column; min-height: 0; position: relative;
   background: var(--pane); border-left: 1px solid var(--line);
 }
@@ -844,27 +845,24 @@ body.with-agenda .agenda {
 .split::before { content: ""; display: block; width: 2px; height: 100%; margin-left: 1px; background: var(--brand); opacity: 0; transition: opacity .1s; }
 .split:hover::before { opacity: 1; transition-delay: .15s; }
 body.split-drag .split:active::before { opacity: 1; }
-.split[data-pane="side"], .split[data-pane="agenda"] { display: none; }
+.split[data-pane="side"] { display: none; }
 body.with-side .split[data-pane="side"] { display: block; grid-area: side; }
-body.with-agenda .split[data-pane="agenda"] { display: block; grid-area: agenda; justify-self: start; margin: 0 0 0 -2px; }
+.split[data-pane="agenda"] { grid-area: agenda; justify-self: start; margin: 0 0 0 -2px; }
 body.split-drag, body.split-drag * { cursor: col-resize !important; -webkit-user-select: none; user-select: none; }
 .rail .spacer { flex: 1; }
 .rail { padding-bottom: 10px; }
-.agenda-btn { position: absolute; right: 98px; }
-.agenda-btn.on { color: var(--brand); }
-.offline { right: 142px; }
 
 /* ---- Activity, under the bell by your picture ---- */
-.bell-btn { position: absolute; right: 60px; }
+.bell-btn { position: relative; }
 .bell-btn.on { color: var(--brand); }
 .btn-n {
   position: absolute; left: 17px; top: -1px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 999px;
   background: #c4314b; color: #fff; font-size: 10px; font-weight: 600; line-height: 16px; text-align: center;
 }
-/* over the columns, from the top bar down: a grid item, so that its
+/* over the conversation, from the top bar down: a grid item, so that its
    greatest height follows the window whatever the zoom */
 .activity {
-  grid-row: 2; grid-column: 1 / -1; justify-self: end; align-self: start; z-index: 16;
+  grid-area: conv; justify-self: end; align-self: start; z-index: 16;
   display: flex; flex-direction: column; width: 380px; max-width: calc(100% - 32px); max-height: min(640px, 100% - 16px);
   margin-right: 16px; overflow: hidden; background: var(--card); border-radius: 8px;
   box-shadow: 0 0 2px rgba(0,0,0,calc(.12 * var(--shadow))), 0 8px 16px rgba(0,0,0,calc(.14 * var(--shadow)));
@@ -899,18 +897,24 @@ body.split-drag, body.split-drag * { cursor: col-resize !important; -webkit-user
 .act-badge .ico { width: 14px; height: 14px; }
 .act-badge img { width: 16px; height: 16px; }
 
-/* ---- the chats folded: a strip with the button that brings them back ---- */
+/* ---- the side columns folded: strips with the button that brings them back ---- */
 body.list-shut { --min-list: 48px; --col-list: 48px; }
+body.agenda-shut { --min-agenda: 48px; --col-agenda: 48px; }
+body.agenda-shut .split[data-pane="agenda"] { display: none; }
+body.agenda-shut .ag-head { justify-content: flex-end; padding-left: 7px; }
+.agenda-fold .ico { transform: scaleX(-1); }
+/* its line meets the one under the conversation's header */
+.list > .chips { min-height: 61px; align-items: center; align-content: center; }
 body.list-shut .list > :not(.list-head), body.list-shut .list-head > :not(#list-fold), body.list-shut .split[data-pane="list"] { display: none; }
-body.list-shut .list-head { padding: 8px 7px; border-bottom: 0; }
+body.list-shut .list-head { padding: 8px 7px; }
 #list-fold { position: relative; flex: none; }
 /* only when the rows that say so are away */
 body:not(.list-shut) #list-n { display: none; }
-.ag-head { display: flex; align-items: center; gap: 6px; padding: 12px 12px 6px 16px; }
+.ag-head { display: flex; align-items: center; gap: 6px; height: 48px; flex: none; padding: 8px 7px 8px 16px; }
 .ag-head h2 { margin: 0; font-size: 18px; font-weight: 700; flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .ag-nav { display: flex; gap: 2px; }
-.ag-week { display: grid; grid-template-columns: repeat(7, 1fr); padding: 0 8px 8px; border-bottom: 1px solid var(--line); }
-.ag-day { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 4px 0; border-radius: 6px; position: relative; }
+.ag-week { display: grid; grid-template-columns: repeat(7, 1fr); height: 61px; padding: 0 8px 1px; flex: none; border-bottom: 1px solid var(--line); }
+.ag-day { display: flex; flex-direction: column; align-items: center; gap: 1px; border-radius: 6px; position: relative; }
 .ag-day .wd { font-size: 12px; color: var(--fg3); text-transform: uppercase; }
 .ag-day .n { width: 32px; height: 32px; display: grid; place-items: center; border-radius: 50%; font-size: 14px; }
 .ag-day:hover .n { background: var(--hover); }
@@ -981,7 +985,7 @@ body:not(.list-shut) #list-n { display: none; }
 /* measured on Teams web: a page under the top bar; a 420 px grey pane
    with 32 px rows (the chosen one white), the section's title in a
    61 px band, groups as cards with an 8 px corner */
-.settings-page { position: fixed; top: 48px; left: 0; right: 0; bottom: 0; z-index: 15; display: grid; grid-template-columns: 420px 1fr; background: var(--bg); }
+.settings-page { position: fixed; inset: 0; z-index: 17; display: grid; grid-template-columns: 420px 1fr; background: var(--bg); }
 .set-nav { background: var(--pane); border-right: 1px solid var(--line); padding: 0 16px 12px; display: flex; flex-direction: column; gap: 1px; min-height: 0; overflow-y: auto; }
 .set-nav-head { height: 61px; display: flex; align-items: center; padding-left: 16px; margin: 0 -16px 12px; border-bottom: 1px solid var(--line); }
 .set-nav-head h2, .set-head h2 { margin: 0; font-size: 18px; font-weight: 700; flex: 1; }

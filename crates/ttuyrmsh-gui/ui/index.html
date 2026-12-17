@@ -18,16 +18,16 @@
 </head>
 <body>
 <header class="topbar">
+  <div class="top-left"><div class="offline" id="offline" hidden title="Teams' push channel is down: checking for new messages every few seconds">Reconnecting…</div></div>
   <div class="search">
     <svg class="ico"><use href="icons.svg#magnifying-glass"/></svg>
     <input id="search" type="search" placeholder="Search (Ctrl+E)" autocomplete="off" spellcheck="false">
   </div>
-  <div class="offline" id="offline" hidden title="Teams' push channel is down: checking for new messages every few seconds">Reconnecting…</div>
-  <button class="icon-btn agenda-btn" id="agenda-btn" title="Calendar"><svg class="ico"><use href="icons.svg#calendar-blank"/></svg></button>
+  <div class="top-right">
   <button class="icon-btn bell-btn" id="bell" title="Activity" hidden><svg class="ico"><use href="icons.svg#bell"/></svg><b class="btn-n" id="bell-n" hidden></b></button>
   <button class="me" id="me" title="Your status" hidden><span class="avatar" id="me-avatar"></span><span class="dot" id="me-dot"></span></button>
+  </div>
 </header>
-
 
 <section class="list" aria-label="Chats">
   <div class="list-head">

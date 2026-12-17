@@ -14,8 +14,8 @@
   const widthOf = (node) => parseFloat(getComputedStyle(node).width) || 0;
   const paneOf = (name) => document.querySelector("body > ." + name);
   const shown = () => PANES.filter((n) => getComputedStyle(paneOf(n)).display !== "none");
-  // the chats folded to a strip: a width of its own, not one you chose
-  const folded = (n) => n === "list" && document.body.classList.contains("list-shut");
+  // folded to a strip: a width of its own, not one you chose
+  const folded = (n) => document.body.classList.contains(n + "-shut");
 
   let widths = {};
   try { widths = JSON.parse(localStorage.getItem("widths")) || {}; } catch { /* the defaults */ }

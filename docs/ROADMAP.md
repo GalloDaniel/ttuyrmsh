@@ -763,8 +763,10 @@ there when the other needs it. Checked items are done in the GUI.
       polled: the feed is read at start and when that moves. The bell
       counts what came since you last looked, here or in Teams (its
       `consumptionhorizon`'s second field)
-- [x] The chat list folds to a strip (the button by its title), which
-      counts the unread chats
+- [x] The chat list and the calendar go up to the window's top (the search,
+      the bell and your picture are over the conversation) and fold to
+      strips, each with its button in its header; the chats' strip counts
+      the unread ones
 - [x] AI (`ai.rs`, now in the core): a summary of the chat (its menu:
       80 messages, 24 hours, 7 days) kept as a private line, shown at the
       chat's end with the TUI's own (talkback, drafts: use, copy, remove);
