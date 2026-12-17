@@ -12,6 +12,7 @@
 <script src="code.js" defer></script>
 <script src="format.js" defer></script>
 <script src="agenda.js" defer></script>
+<script src="activity.js" defer></script>
 <script src="settings.js" defer></script>
 </head>
 <body>
@@ -22,12 +23,14 @@
   </div>
   <div class="offline" id="offline" hidden title="Teams' push channel is down: checking for new messages every few seconds">Reconnecting…</div>
   <button class="icon-btn agenda-btn" id="agenda-btn" title="Calendar"><svg class="ico"><use href="icons.svg#calendar-blank"/></svg></button>
+  <button class="icon-btn bell-btn" id="bell" title="Activity" hidden><svg class="ico"><use href="icons.svg#bell"/></svg><b class="btn-n" id="bell-n" hidden></b></button>
   <button class="me" id="me" title="Your status" hidden><span class="avatar" id="me-avatar"></span><span class="dot" id="me-dot"></span></button>
 </header>
 
 
 <section class="list" aria-label="Chats">
   <div class="list-head">
+    <button class="icon-btn" id="list-fold" title="Hide the chats"><svg class="ico"><use href="icons.svg#sidebar-simple"/></svg><b class="btn-n" id="list-n" hidden></b></button>
     <h1>Chat</h1>
     <button class="icon-btn" id="list-more" title="More options"><svg class="ico"><use href="icons.svg#dots-three"/></svg></button>
     <button class="icon-btn" id="filter-btn" title="Filter by name or #tag"><svg class="ico"><use href="icons.svg#magnifying-glass"/></svg></button>
@@ -87,6 +90,7 @@
 <main class="results" id="results" hidden></main>
 <main class="results" id="panel" hidden></main>
 <aside class="agenda" id="agenda" aria-label="Calendar"></aside>
+<section class="activity" id="activity" aria-label="Activity" hidden></section>
 <div class="split" data-pane="list" role="separator" aria-orientation="vertical" title="Drag to resize · double click: the usual width"></div>
 <div class="split" data-pane="side" role="separator" aria-orientation="vertical" title="Drag to resize · double click: the usual width"></div>
 <div class="split" data-pane="agenda" role="separator" aria-orientation="vertical" title="Drag to resize · double click: the usual width"></div>

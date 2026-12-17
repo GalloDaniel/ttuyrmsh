@@ -198,7 +198,7 @@ needs a fix; the code is organized so that's one place.
 
 **Calls? Channels?** Calls and meetings open in your browser with one key
 (they're the heaviest part of Teams, and a browser does them well).
-Channels and the activity feed aren't here yet. See
+Channels aren't here yet. See
 [what it does](docs/FEATURES.md).
 
 **Windows? macOS?** Built and used on Linux. Windows builds and opens its

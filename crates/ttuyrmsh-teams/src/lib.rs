@@ -28,6 +28,7 @@ pub mod calls;
 pub mod chatsvc;
 mod emoji_ids;
 pub mod code;
+pub mod feed;
 pub mod html;
 pub mod links;
 pub mod media;

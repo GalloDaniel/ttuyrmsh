@@ -68,6 +68,7 @@ server (`ttuyrmsh mcp`, Teams for Claude Code and other agents). The CLI
 | Call history                                    | ✅ | ✅ | ✅ | — |
 | Calls and meetings (audio, video, screen)       | ✅ | 🌐 | 🌐 | 🌐 |
 | Desktop notifications (messages, calls, meetings) | ✅ | ✅ | ✅ | — |
+| Activity (the bell: mentions, reactions, replies, invitations) | ✅ | — | ◐ read here, not marked read in Teams | — |
 
 ## Claude
 
@@ -85,7 +86,6 @@ server (`ttuyrmsh mcp`, Teams for Claude Code and other agents). The CLI
 |                                                 | Teams | TUI | GUI | MCP / CLI |
 |-------------------------------------------------|:-----:|:---:|:---:|:---------:|
 | Teams and channels                              | ✅ | — | — | — |
-| Activity feed                                   | ✅ | — | — | — |
 | Several accounts at once                        | ◐ | — | — | — |
 | Apps, tabs, Planner, Whiteboard…                | ✅ | — | — | — |
 

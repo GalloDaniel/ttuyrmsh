@@ -749,7 +749,17 @@ there when the other needs it. Checked items are done in the GUI.
       messages from others (a muted chat only for an @ to you; not the
       chat in view while focused), calls started, meetings at their
       reminder; `TTUYRMSH_GUI_NO_NOTIFY` turns them off (bench/gui.py does)
-- Activity is left out, as in the TUI (see Out for now)
+- [x] Activity (2026-12-17): the bell by your picture, with a panel under it
+      (`feed.rs`, `ui/activity.js`). The `48:notifications` stream holds an
+      entry per mention, reaction, reply or calendar change
+      (`properties.activity`, as `48:reminders`); one is written again as
+      more react (same id, a new `activityTimestamp` and `count`). The
+      sync's chat list brings the stream's `version`, so nothing more is
+      polled: the feed is read at start and when that moves. The bell
+      counts what came since you last looked, here or in Teams (its
+      `consumptionhorizon`'s second field)
+- [x] The chat list folds to a strip (the button by its title), which
+      counts the unread chats
 - [x] AI (`ai.rs`, now in the core): a summary of the chat (its menu:
       80 messages, 24 hours, 7 days) kept as a private line, shown at the
       chat's end with the TUI's own (talkback, drafts: use, copy, remove);
@@ -987,8 +997,11 @@ Left as they are, and why:
 
 ## Out for now
 
-- Activity (Teams' bell: mentions, replies and reactions to you in one
-  feed): far future, by decision of 2026-12-14.
+- Activity in the TUI (the GUI has it since 2026-12-17). And telling Teams
+  what was read in it: probably `isread` on the entry
+  (`…/48:notifications/messages/{id}/properties?name=isread`) and the
+  stream's `consumptionhorizon`, neither tried yet; until then what is
+  read in our panel is kept on this computer.
 - Channels and teams (if ever, read-only first).
 - Calls inside the app (audio/video media, Teams call signaling): the
   biggest possible project and the heaviest in RAM. Calls are noticed

@@ -46,7 +46,16 @@ function setAgenda(open) {
   localStorage.setItem("agenda", open ? "1" : "0");
   document.body.classList.toggle("with-agenda", open);
   $("agenda-btn").classList.toggle("on", open);
-  if (open) loadAgenda();
+  if (open) return loadAgenda();
+}
+
+// the calendar on an event's day, and its details when it is found there
+async function showEvent(a) {
+  agenda.detail = null;
+  if (a.start_ms) agenda.day = startOfDay(a.start_ms);
+  await setAgenda(true);
+  const ev = agenda.events.find((e) => e.id === a.event) || agenda.events.find((e) => e.start_ms === a.start_ms && e.subject.trim() === a.preview);
+  if (ev) openDetail(ev);
 }
 
 async function loadAgenda(force) {

@@ -47,7 +47,8 @@ info:
     - People: MRIs, `8:orgid:{AAD object id}`; bots `28:…`.
     - Chats: `19:{a}_{b}@unq.gbl.spaces` (1:1, the two object ids sorted),
       `19:…@thread.v2` (groups, meetings, channels), `48:notes`,
-      `48:saved`, `48:reminders`, `48:calllogs` (streams of your own).
+      `48:saved`, `48:reminders`, `48:calllogs`, `48:notifications`
+      (streams of your own; the last is Teams' Activity, see `feed.rs`).
     - A message's id is its arrival time in ms; `version` is the time of
       its last change.
   license:

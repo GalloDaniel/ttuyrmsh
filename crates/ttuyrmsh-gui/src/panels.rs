@@ -1,6 +1,6 @@
 //! The panels beside the chats, as the TUI has them: Saved (with our own
 //! due dates), Reminders, scheduled messages, the call log and the
-//! calendar.
+//! calendar; and the bell's Activity.
 
 use std::collections::HashMap;
 
@@ -8,7 +8,7 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 use ttuyrmsh_core::calendar::{self, Response};
-use ttuyrmsh_core::{due, share};
+use ttuyrmsh_core::{due, feed, reactions, share};
 
 use crate::live::{client_of, err, live, resolve};
 use crate::{App, MessageRow};
@@ -17,6 +17,80 @@ use crate::{App, MessageRow};
 fn titles(app: &App) -> HashMap<String, String> {
     let Ok(names) = app.names.read() else { return HashMap::new() };
     app.cache.conversations(5000).unwrap_or_default().into_iter().map(|c| (c.id.clone(), c.title(&app.me, &names))).collect()
+}
+
+// ---- activity --------------------------------------------------------------
+
+#[derive(Serialize)]
+pub struct ActivityRow {
+    id: String,
+    at_ms: i64,
+    /// "mention", "reaction", "reply", "meeting" or "other"
+    kind: &'static str,
+    sub: String,
+    conv: Option<String>,
+    msg: Option<String>,
+    /// the chat's title, as the list has it
+    title: Option<String>,
+    name: String,
+    /// how many did it
+    count: u32,
+    preview: String,
+    read: bool,
+    /// a reaction: its emoji, or the organization's own picture (media://)
+    emoji: Option<String>,
+    picture: Option<String>,
+    start_ms: Option<i64>,
+    event: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct ActivityList {
+    items: Vec<ActivityRow>,
+    /// when Teams' own Activity was last looked at (ms)
+    seen_ms: u64,
+}
+
+/// What Teams' bell lists, the latest first. Reading only: what you open
+/// here stays unread in Teams' own Activity.
+#[tauri::command]
+pub async fn activity_list(h: AppHandle) -> Result<ActivityList, String> {
+    let (b, c) = client_of(&h).await?;
+    let app = h.state::<App>();
+    let list = c.activity_feed().await.map_err(err)?;
+    let titles = titles(&app);
+    let names = app.names.read().map_err(|_| "names")?;
+    let items = list
+        .into_iter()
+        .map(|i| {
+            let reaction = i.kind == feed::Kind::Reaction;
+            ActivityRow {
+                kind: match i.kind {
+                    feed::Kind::Mention => "mention",
+                    feed::Kind::Reaction => "reaction",
+                    feed::Kind::Reply => "reply",
+                    feed::Kind::Meeting => "meeting",
+                    feed::Kind::Other => "other",
+                },
+                title: i.conversation.as_ref().and_then(|c| titles.get(c).cloned()).or(i.topic),
+                name: i.mri.as_deref().and_then(|m| names.get(m)).map(str::to_string).unwrap_or(i.name),
+                emoji: reaction.then(|| reactions::emoji_for(&i.sub)),
+                picture: reactions::custom_picture(&i.sub, b.ams.as_deref()).filter(|_| reaction).map(|u| crate::media_url(&u)),
+                id: i.id,
+                at_ms: i.at_ms,
+                sub: i.sub,
+                conv: i.conversation,
+                msg: i.message_id,
+                count: i.count,
+                preview: i.preview,
+                read: i.read,
+                start_ms: i.start_ms,
+                event: i.event,
+            }
+        })
+        .collect();
+    let seen_ms = app.cache.conversation(feed::FEED_ID).ok().flatten().map_or(0, |c| c.read_at_ms());
+    Ok(ActivityList { items, seen_ms })
 }
 
 // ---- saved -----------------------------------------------------------------

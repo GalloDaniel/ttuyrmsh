@@ -370,7 +370,7 @@ impl Conversation {
     }
 
     /// When the read marker was last moved (ms), its second field.
-    fn read_at_ms(&self) -> u64 {
+    pub fn read_at_ms(&self) -> u64 {
         let h = self.properties.get("consumptionhorizon").and_then(Value::as_str).unwrap_or("");
         h.split(';').nth(1).and_then(|t| t.parse().ok()).unwrap_or(0)
     }

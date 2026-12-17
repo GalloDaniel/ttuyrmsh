@@ -136,7 +136,7 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 /* measured on Teams web: 664 px, centred, #fafafa, the magnifier in
    from the left */
 .search {
-  display: flex; align-items: center; gap: 14px; width: min(664px, 50vw); height: 32px;
+  display: flex; align-items: center; gap: 14px; width: min(664px, 50vw, 100% - 284px); height: 32px;
   padding: 0 10px 0 25px; background: var(--quote-bg); border-radius: 4px; color: var(--fg-icon);
 }
 .search:focus-within { background: var(--card); box-shadow: inset 0 -2px 0 var(--brand); }
@@ -162,6 +162,7 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
   background: var(--pane); border-right: 1px solid var(--line);
 }
 .list-head { display: flex; align-items: center; height: 61px; flex: none; padding: 8px 8px 8px 32px; border-bottom: 1px solid var(--line); }
+.list > .list-head { padding-left: 7px; gap: 2px; }
 .list-head h1 { flex: 1; margin: 0; font-size: 18px; line-height: 22px; font-weight: 700; }
 .list-head .icon-btn { color: var(--fg-icon); }
 .list-head .ico { width: 20px; height: 20px; }
@@ -832,9 +833,62 @@ body.with-agenda .split[data-pane="agenda"] { display: block; grid-area: agenda;
 body.split-drag, body.split-drag * { cursor: col-resize !important; -webkit-user-select: none; user-select: none; }
 .rail .spacer { flex: 1; }
 .rail { padding-bottom: 10px; }
-.agenda-btn { position: absolute; right: 60px; }
+.agenda-btn { position: absolute; right: 98px; }
 .agenda-btn.on { color: var(--brand); }
-.offline { right: 104px; }
+.offline { right: 142px; }
+
+/* ---- Activity, under the bell by your picture ---- */
+.bell-btn { position: absolute; right: 60px; }
+.bell-btn.on { color: var(--brand); }
+.btn-n {
+  position: absolute; left: 17px; top: -1px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 999px;
+  background: #c4314b; color: #fff; font-size: 10px; font-weight: 600; line-height: 16px; text-align: center;
+}
+/* over the columns, from the top bar down: a grid item, so that its
+   greatest height follows the window whatever the zoom */
+.activity {
+  grid-row: 2; grid-column: 1 / -1; justify-self: end; align-self: start; z-index: 16;
+  display: flex; flex-direction: column; width: 380px; max-width: calc(100% - 32px); max-height: min(640px, 100% - 16px);
+  margin-right: 16px; overflow: hidden; background: var(--card); border-radius: 8px;
+  box-shadow: 0 0 2px rgba(0,0,0,calc(.12 * var(--shadow))), 0 8px 16px rgba(0,0,0,calc(.14 * var(--shadow)));
+}
+.act-head { display: flex; align-items: center; flex: none; padding: 12px 12px 4px 16px; }
+.act-head h2 { flex: 1; margin: 0; font-size: 18px; font-weight: 700; }
+.activity .chips { padding: 4px 16px 10px; }
+.activity ul { list-style: none; margin: 0; padding: 4px; overflow-y: auto; min-height: 0; }
+.act { content-visibility: auto; contain-intrinsic-size: auto 78px; }
+.act button {
+  display: grid; grid-template-columns: 32px 1fr auto; column-gap: 14px; row-gap: 2px; width: 100%; padding: 9px 12px;
+  border-radius: 4px; text-align: left; line-height: 18px;
+}
+.act button:hover { background: var(--hover); }
+.act .avatar { grid-row: 1 / 4; }
+.act-what { overflow-wrap: anywhere; min-width: 0; }
+.act-what b { font-weight: 600; }
+.act .when { font-size: 12px; color: var(--fg2); }
+.act-prev, .act-where { grid-column: 2 / 4; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; color: var(--fg2); }
+.act-where { font-size: 12px; color: var(--fg3); }
+.act-prev:empty, .act-where:empty { display: none; }
+.act.unread { position: relative; }
+.act.unread::before { content: ""; position: absolute; left: 3px; top: 22px; width: 6px; height: 6px; border-radius: 50%; background: var(--brand); }
+.act.unread .act-what, .act.unread .act-what b { font-weight: 700; }
+.act.unread .when { color: var(--fg); font-weight: 600; }
+/* what happened, on the corner of who did it */
+.act-badge {
+  position: absolute; right: -7px; bottom: -7px; width: 20px; height: 20px; display: grid; place-items: center; border-radius: 50%;
+  background: var(--card); color: var(--brand); font-size: 13px; line-height: 1;
+}
+.act .act-badge.mention { color: var(--fc-2); }
+.act-badge .ico { width: 14px; height: 14px; }
+.act-badge img { width: 16px; height: 16px; }
+
+/* ---- the chats folded: a strip with the button that brings them back ---- */
+body.list-shut { --min-list: 48px; --col-list: 48px; }
+body.list-shut .list > :not(.list-head), body.list-shut .list-head > :not(#list-fold), body.list-shut .split[data-pane="list"] { display: none; }
+body.list-shut .list-head { padding: 8px 7px; border-bottom: 0; }
+#list-fold { position: relative; flex: none; }
+/* only when the rows that say so are away */
+body:not(.list-shut) #list-n { display: none; }
 .ag-head { display: flex; align-items: center; gap: 6px; padding: 12px 12px 6px 16px; }
 .ag-head h2 { margin: 0; font-size: 18px; font-weight: 700; flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .ag-nav { display: flex; gap: 2px; }

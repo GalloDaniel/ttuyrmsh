@@ -126,6 +126,19 @@ MOCK = """
           { conv: "19:design@thread.v2", title: "Design review", id: String(d[7].id), saved_ms: Date.now() - 3600e3, due: null, row: d[7] },
         ];
       }
+      case "activity_list": {
+        const d = data.messages["19:design@thread.v2"], now = (window.__t0 ??= Date.now());
+        const a = (o) => ({ id: String(o.at_ms), sub: "", conv: "19:design@thread.v2", msg: String(d[4].id), title: "Design review", name: "Ana Souza", count: 1, preview: "Vou testar no meu notebook à tarde.", read: true, emoji: null, picture: null, start_ms: null, event: null, ...o });
+        return { seen_ms: now - 7200e3, items: [
+          a({ at_ms: now - 600e3, kind: "mention", sub: "person", name: "Bia Rocha", preview: "Ana Souza, 250 MB com tudo ligado", read: false }),
+          a({ at_ms: now - 1500e3, kind: "reaction", sub: "heart", emoji: "❤️", conv: "19:ana_me@unq.gbl.spaces", title: "Ana Souza", preview: "Combinado, te mando até amanhã", read: false }),
+          a({ at_ms: now - 3000e3, kind: "reaction", sub: "like", emoji: "👍", name: "Caio Lima", count: 3, read: false }),
+          a({ at_ms: now - 3 * 3600e3, kind: "mention", sub: "everyone", name: "Caio Lima", preview: "Todos", title: "Weekly sync", conv: "19:meeting_x@thread.v2" }),
+          a({ at_ms: now - 26 * 3600e3, kind: "meeting", sub: "privateMeetingCreated", name: "Ana Souza", conv: null, msg: null, title: null, preview: "Pré-refino", event: "e5", start_ms: now + 864e5 }),
+          a({ at_ms: now - 30 * 3600e3, kind: "meeting", sub: "privateMeetingCanceled", name: "Davi Prado", conv: null, msg: null, title: null, preview: "Cancelled: Consulta", event: "x" }),
+          ...Array.from({ length: 12 }, (_, i) => a({ at_ms: now - (48 + i * 7) * 3600e3, kind: "reaction", sub: "laugh", emoji: "😆", name: ["Eva Lins", "Bia Rocha", "Caio Lima"][i % 3] })),
+        ] };
+      }
       case "reminders_list": return [
         { item_id: "1", conv: "19:design@thread.v2", title: "Design review", id: "1", sender: "Bia Rocha", preview: "Ficou ótimo, só ajustaria o espaçamento entre as bolhas.", due_ms: Date.now() - 3600e3, done_ms: 0 },
         { item_id: "2", conv: "19:ana_me@unq.gbl.spaces", title: "Ana Souza", id: "2", sender: "Ana Souza", preview: "Me lembra de revisar o contrato", due_ms: Date.now() + 864e5, done_ms: 0 },
@@ -261,6 +274,9 @@ SCENES = {
 """,
     "saved": """
 (async () => { closeMention(); showSide(); await new Promise((r) => setTimeout(r, 150)); document.querySelector(".sv").click(); await new Promise((r) => setTimeout(r, 300)); return true; })()
+""",
+    "activity": """
+(async () => { closeMention(); $("bell").click(); await new Promise((r) => setTimeout(r, 150)); return true; })()
 """,
     "reminders": """
 (async () => { closeMention(); showPanel("reminders"); await new Promise((r) => setTimeout(r, 150)); return true; })()

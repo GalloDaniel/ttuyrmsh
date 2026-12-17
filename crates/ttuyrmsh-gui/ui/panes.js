@@ -14,6 +14,8 @@
   const widthOf = (node) => parseFloat(getComputedStyle(node).width) || 0;
   const paneOf = (name) => document.querySelector("body > ." + name);
   const shown = () => PANES.filter((n) => getComputedStyle(paneOf(n)).display !== "none");
+  // the chats folded to a strip: a width of its own, not one you chose
+  const folded = (n) => n === "list" && document.body.classList.contains("list-shut");
 
   let widths = {};
   try { widths = JSON.parse(localStorage.getItem("widths")) || {}; } catch { /* the defaults */ }
@@ -39,7 +41,7 @@
           if (Math.abs(ev.clientX - x0) < 3) return;
           // the others stay as they are on screen, so the line follows the mouse
           moved = true;
-          for (const n in now) apply(n, now[n]);
+          for (const n in now) if (!folded(n)) apply(n, now[n]);
         }
         now[name] = Math.round(Math.min(max, Math.max(min, start + (way * (ev.clientX - x0)) / zoom)));
         apply(name, now[name]);
@@ -49,7 +51,7 @@
         line.removeEventListener("lostpointercapture", up);
         document.body.classList.remove("split-drag");
         if (!moved) return;
-        Object.assign(widths, now);
+        for (const n in now) if (!folded(n)) widths[n] = now[n];
         save();
       };
       document.body.classList.add("split-drag");

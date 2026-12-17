@@ -535,12 +535,18 @@ async fn sync(h: AppHandle, b: Arc<Backend>) {
     let now = chrono::Utc::now().timestamp_millis() as u64;
     let saved = app.cache.meta(SYNC_CURSOR).ok().flatten().and_then(|v| v.parse::<u64>().ok());
     let mut sync = ChatSync::new(saved.map_or(now, |c| c.clamp(now - CATCH_UP_MS, now)));
+    // the bell's stream, as last seen: it comes with the chats
+    let mut feed = None;
     loop {
         let failed = match async { sync.tick(&b.client(&app).await?).await }.await {
             Ok(events) => {
                 let _ = app.cache.set_meta(SYNC_CURSOR, &sync.cursor_ms().to_string());
                 if !events.is_empty() {
                     deliver(&h, &app, &b, events).await;
+                }
+                let now = app.cache.conversation(ttuyrmsh_core::feed::FEED_ID).ok().flatten().and_then(|c| c.version);
+                if std::mem::replace(&mut feed, now) != now {
+                    let _ = h.emit("activity", ());
                 }
                 false
             }

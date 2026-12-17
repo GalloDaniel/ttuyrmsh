@@ -585,6 +585,13 @@ impl Cache {
         Ok(())
     }
 
+    /// One stored conversation.
+    pub fn conversation(&self, id: &str) -> Result<Option<Conversation>> {
+        let raw: Option<Vec<u8>> =
+            self.conn().query_row("SELECT raw FROM conversations WHERE id = ?1", params![id], |r| r.get(0)).optional()?;
+        raw.map(|r| Ok(serde_json::from_slice(&unpack(&r)?)?)).transpose()
+    }
+
     /// The `limit` most recently active stored conversations, newest first.
     pub fn conversations(&self, limit: u32) -> Result<Vec<Conversation>> {
         let conn = self.conn();

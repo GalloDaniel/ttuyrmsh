@@ -99,6 +99,21 @@ function report(what) {
 
 // ---- chat list ---------------------------------------------------------------
 
+// the column folds to a strip with its button, and how many chats are unread
+function foldList(shut) {
+  localStorage.setItem("listShut", shut ? "1" : "0");
+  document.body.classList.toggle("list-shut", shut);
+  $("list-fold").title = shut ? t("Show the chats") : t("Hide the chats");
+}
+foldList(localStorage.getItem("listShut") === "1");
+$("list-fold").addEventListener("click", () => foldList(!document.body.classList.contains("list-shut")));
+
+function countUnread() {
+  const n = chats.filter((c) => c.unread && !c.muted && !c.hidden).length;
+  $("list-n").hidden = !n;
+  $("list-n").textContent = n > 99 ? "99+" : n;
+}
+
 // Teams' sections (Favorites, your own, then Chats) when nothing filters;
 // a flat list while a chip or the filter box is on. Hidden chats only show
 // when looked for, as in Teams.
@@ -151,6 +166,7 @@ function sectionOf(id) {
 }
 
 function drawChats() {
+  countUnread();
   // your own chat, "Your Name (You)" from Rust: "(You)" in your language
   for (const c of chats) {
     if (c.kind !== "notes") continue;
@@ -2028,6 +2044,7 @@ document.addEventListener("keydown", (e) => {
     openChat(rows[next].dataset.id);
   } else if (e.ctrlKey && e.altKey && e.key.toLowerCase() === "g") {
     e.preventDefault();
+    foldList(false);
     $("filters").hidden = false;
     $("filter").focus();
     $("filter").select();
