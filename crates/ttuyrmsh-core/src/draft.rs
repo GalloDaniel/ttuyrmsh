@@ -926,7 +926,7 @@ impl HtmlIn<'_> {
 }
 
 /// `margin-left:80px` -> indent 2.
-fn margin(tag: &str) -> u8 {
+pub fn margin(tag: &str) -> u8 {
     let style = html::attr(tag, "style").unwrap_or("");
     css(style, "margin-left")
         .and_then(|v| v.trim_end_matches("px").trim().parse::<f32>().ok())

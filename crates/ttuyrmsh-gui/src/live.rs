@@ -212,20 +212,30 @@ pub fn draft(html: String) -> Draft {
 pub(crate) fn outgoing(html: &str) -> String {
     let tags: std::collections::HashSet<&str> = [
         "p", "div", "br", "b", "strong", "i", "em", "u", "s", "strike", "del", "ul", "ol", "li", "blockquote", "pre",
-        "code", "a",
+        "code", "a", "span", "h1", "h2", "h3", "hr", "table", "thead", "tbody", "tr", "td", "th",
     ]
     .into_iter()
     .collect();
     let clean = ammonia::Builder::default()
         .tags(tags)
-        .tag_attributes(std::collections::HashMap::from([("a", std::collections::HashSet::from(["href"]))]))
-        .allowed_classes(std::collections::HashMap::from([("pre", crate::code_classes().into_iter().collect())]))
+        .tag_attributes(std::collections::HashMap::from([
+            ("a", std::collections::HashSet::from(["href"])),
+            ("td", std::collections::HashSet::from(["colspan", "rowspan"])),
+            ("th", std::collections::HashSet::from(["colspan", "rowspan"])),
+        ]))
+        .allowed_classes(
+            [("pre", crate::code_classes().into_iter().collect()), ("span", crate::marks::classes("span").into_iter().collect())]
+                .into_iter()
+                .chain(crate::marks::block_classes())
+                .collect(),
+        )
         .url_schemes(["http", "https", "mailto"].into_iter().collect())
         .link_rel(None)
         .clean(html)
         .to_string();
     // WebKit's editor writes lines as <div>s and a blank one as <div><br></div>
-    let clean = clean.replace("<div><br></div>", "<p>&nbsp;</p>").replace("<div>", "<p>").replace("</div>", "</p>");
+    let clean = clean.replace("<div><br></div>", "<p>&nbsp;</p>").replace("<div", "<p").replace("</div>", "</p>");
+    let clean = crate::marks::to_styles(&clean);
     let clean = if clean.trim_start().starts_with('<') { clean } else { format!("<p>{clean}</p>") };
     ttuyrmsh_core::code::finish(&clean)
 }

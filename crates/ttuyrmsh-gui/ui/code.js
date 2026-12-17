@@ -131,19 +131,8 @@ function inlineCode() {
     range.insertNode(c);
     return putCaret(c.firstChild, 1);
   }
-  // each piece of text marked (not the people mentioned), line by line
-  const walk = document.createTreeWalker(compose, NodeFilter.SHOW_TEXT);
-  const picked = [];
-  for (let n = walk.nextNode(); n; n = walk.nextNode()) {
-    if (!range.intersectsNode(n) || n.parentElement.closest("code, pre, .mention")) continue;
-    const from = n === range.startContainer ? range.startOffset : 0;
-    const to = n === range.endContainer ? range.endOffset : n.length;
-    if (to > from) picked.push([n, from, to]);
-  }
   let last = null;
-  for (const [n, from, to] of picked) {
-    if (to < n.length) n.splitText(to);
-    const part = from ? n.splitText(from) : n;
+  for (const part of cutSelection("code, pre, .mention")) {
     if (!part.nodeValue.trim()) continue;
     last = el("code");
     part.replaceWith(last);
@@ -196,6 +185,7 @@ document.addEventListener("keydown", (e) => {
   } else if (e.key === "Backspace" && sel.isCollapsed && !codeText(pre).text) {
     take();
     codeBlock();
+    changed();
   }
 }, true);
 
@@ -263,6 +253,7 @@ async function langPicker() {
         s.removeAllRanges();
         s.addRange(langRange);
       }
+      changed();
     });
     const langs = await invoke("code_langs");
     for (const [id, name] of langs) langBox.appendChild(Object.assign(el("option", null, id === "plaintext" ? t("Plain text") : name), { value: id }));

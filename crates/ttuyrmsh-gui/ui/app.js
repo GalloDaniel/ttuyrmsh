@@ -2675,7 +2675,7 @@ function showMenu(items, anchor) {
       menu.appendChild(el("div", "sep"));
       continue;
     }
-    menu.appendChild(menuItem(it, menu));
+    menu.appendChild(it instanceof Node ? it : menuItem(it, menu));
   }
   document.body.appendChild(menu);
   // an element, or the point where the mouse was (a right click)
@@ -2690,6 +2690,7 @@ function showMenu(items, anchor) {
 // chevron when it opens a submenu beside it (it.sub: () => items), as Teams'
 function menuItem(it, menu) {
   const b = el("button", "mi" + (it.danger ? " danger" : ""));
+  b.disabled = !!it.off;
   if (it.icon) b.appendChild(typeof it.icon === "string" ? icon(it.icon) : it.icon);
   b.appendChild(el("span", "lbl", it.label));
   if (it.hint) b.appendChild(el("span", "hint", it.hint));
@@ -2697,11 +2698,11 @@ function menuItem(it, menu) {
   const open = () => {
     $("submenu")?.remove();
     for (const o of menu.querySelectorAll(".mi.open")) o.classList.remove("open");
-    if (!it.sub) return;
+    if (!it.sub || it.off) return;
     b.classList.add("open");
     const sub = el("div", "menu sub");
     sub.id = "submenu";
-    for (const s of it.sub()) sub.appendChild(s === "-" ? el("div", "sep") : menuItem(s, sub));
+    for (const s of it.sub()) sub.appendChild(s instanceof Node ? s : s === "-" ? el("div", "sep") : menuItem(s, sub));
     document.body.appendChild(sub);
     const r = b.getBoundingClientRect(), w = sub.offsetWidth, h = sub.offsetHeight;
     sub.style.left = (r.right + w + 4 > innerWidth ? r.left - w - 4 : r.right + 4) + "px";
@@ -3202,7 +3203,8 @@ const isEmpty = () => !compose.textContent.replace(/\u200b/g, "").trim() && !com
 // editor's ::before: WebKit drew that one a line low, under the tools
 const composePh = $("compose-ph");
 const placeholder = () => {
-  const empty = isEmpty() && !compose.querySelector("pre, code");
+  const empty = isEmpty() && !compose.querySelector("pre, code, h1, h2, h3, table, hr")
+    && ![...compose.querySelectorAll("span")].some((s) => s.textContent);
   if (empty && compose.firstChild && !compose.querySelector("img, .mention, li, blockquote, pre")) compose.replaceChildren();
   compose.classList.toggle("blank", empty);
   composePh.textContent = compose.dataset.placeholder || "";
@@ -3229,6 +3231,7 @@ function setEditor(html) {
   compose.innerHTML = html || "";
   if (compose.querySelector("pre")) tidyCode();
   placeholder();
+  compose.dispatchEvent(new Event("reset"));
 }
 
 // the composer's HTML for sending: chips become "@Name" (the core makes
@@ -3241,10 +3244,11 @@ function composed() {
     if (chip.dataset.mri) people.push({ name, mri: chip.dataset.mri });
     chip.replaceWith(document.createTextNode("@" + name));
   }
+  tidyMessage(copy);
   for (const c of copy.querySelectorAll("code")) if (!c.textContent.replace(/\u200b/g, "")) c.remove();
   // the empty line kept after a block is only to write on
   const last = copy.lastElementChild;
-  if (last && !last.nextSibling && !last.textContent.trim() && last.previousSibling && last.previousSibling.nodeName === "PRE") last.remove();
+  if (last && !last.nextSibling && !last.textContent.trim() && last.previousSibling && /^(PRE|TABLE|HR)$/.test(last.previousSibling.nodeName)) last.remove();
   return { html: copy.innerHTML.replace(/\u200b/g, ""), people };
 }
 
@@ -3328,49 +3332,7 @@ $("send").addEventListener("click", () => sendNow());
 
 // ---- formatting --------------------------------------------------------------
 
-// Teams' groups: marks, lists, blocks and links; discard at the far right
-const FORMAT = [
-  ["text-b", t("Bold (Ctrl+B)"), () => document.execCommand("bold")],
-  ["text-italic", t("Italic (Ctrl+I)"), () => document.execCommand("italic")],
-  ["text-underline", t("Underline (Ctrl+U)"), () => document.execCommand("underline")],
-  ["text-strikethrough", t("Strikethrough"), () => document.execCommand("strikeThrough")],
-  "|",
-  ["list-bullets", t("Bulleted list"), () => document.execCommand("insertUnorderedList")],
-  ["list-numbers", t("Numbered list"), () => document.execCommand("insertOrderedList")],
-  "|",
-  ["quotes", t("Quote"), () => document.execCommand("formatBlock", false, "blockquote")],
-  ["link-simple", t("Insert link"), () => linkDialog()],
-  ["code", t("Code"), () => inlineCode()],
-  ["code-block", t("Code block"), () => codeBlock()],
-  ["text-t-slash", t("Clear formatting"), () => { document.execCommand("removeFormat"); document.execCommand("formatBlock", false, "div"); }],
-  "<>",
-  ["trash", t("Discard"), () => { setEditor(""); compose.focus(); }],
-];
-// built the first time it shows: its icons cost memory (~3 MB in WebKit)
-// that most sessions never use
-function buildFmt() {
-for (const f of FORMAT) {
-  if (f === "|") {
-    $("fmt").appendChild(el("span", "fsep"));
-    continue;
-  }
-  if (f === "<>") {
-    $("fmt").appendChild(el("span", "spacer"));
-    continue;
-  }
-  const [name, title, run] = f;
-  const b = el("button", "fbtn");
-  b.appendChild(icon(name));
-  b.title = title;
-  b.addEventListener("mousedown", (e) => e.preventDefault()); // keep the selection
-  b.addEventListener("click", () => {
-    compose.focus();
-    run();
-    placeholder();
-  });
-  $("fmt").appendChild(b);
-}
-}
+// the bar itself: format.js
 $("fmt-toggle").addEventListener("click", () => {
   if (!$("fmt").childElementCount) buildFmt();
   $("fmt").hidden = !$("fmt").hidden;
@@ -3397,6 +3359,7 @@ function linkDialog() {
       }
       if (range && !range.collapsed) document.execCommand("createLink", false, href);
       else document.execCommand("insertHTML", false, `<a href="${escapeHtml(href)}">${escapeHtml(href)}</a>`);
+      changed();
     });
     setTimeout(() => url.focus(), 0);
   });

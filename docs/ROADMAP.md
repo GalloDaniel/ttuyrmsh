@@ -709,6 +709,9 @@ there when the other needs it. Checked items are done in the GUI.
       copy text and link, save, pin, remind, mark unread, edit history
 - [x] Composer: formatting, mentions, attachments (files, pasted images),
       scheduled send, drafts kept per chat, emoji
+- [x] The rest of Teams' formatting bar: highlight, font color and size,
+      headings, indent, rule, tables (grid, rows and columns, Tab), undo
+      and redo (`ui/format.js`; `gui/src/marks.rs` turns styles to classes)
 - [x] Code as Teams' two: inline, and a block with its language, colored
       as written (`teams/src/code.rs`; the colors go in the message)
 - [x] Chat list: sections (Teams folders, collapsible), the Unread /

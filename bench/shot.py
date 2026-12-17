@@ -226,6 +226,21 @@ SCENES = {
   return true;
 })()
 """,
+    "format": """
+(async () => {
+  closeMention();
+  setContext(null);
+  if ($("fmt").hidden) $("fmt-toggle").click();
+  setEditor('<h2>Semana</h2><p>tudo <span class="fc-5">certo</span> com a <span class="hl-3">meta</span>, <span class="fc-1 hl-6">menos</span> <span class="fs-large fc-7">uma</span> <span class="fs-small">(pequena)</span></p><p class="ind-1">com recuo</p><hr>');
+  const c = $("compose");
+  c.focus();
+  putCaret(c.lastChild);
+  run(() => insertTable(2, 3));
+  [...document.querySelectorAll(".fbtn")][window.__btn || 7].click();
+  await new Promise((r) => setTimeout(r, 200));
+  return true;
+})()
+""",
     "shared": """
 (async () => {
   closeMention();

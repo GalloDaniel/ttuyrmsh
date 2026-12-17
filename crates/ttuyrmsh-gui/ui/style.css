@@ -24,6 +24,14 @@
   --code-string: #237b4b;
   --code-function: #b6424c;
   --code-comment: #6e6e6e;
+  --fc-1: #b6424c;
+  --fc-2: #cd5937;
+  --fc-3: #8a6500;
+  --fc-4: #6b7a0f;
+  --fc-5: #237b4b;
+  --fc-6: #37797b;
+  --fc-7: #1e53a3;
+  --fc-8: #a5397a;
   --chip-bg: #eceff7;
   --ai: #8764b8;
   --ai-bg: #f6f2fb;
@@ -70,6 +78,14 @@
   --code-string: #7fd0a0;
   --code-function: #f0949b;
   --code-comment: #9a9a9a;
+  --fc-1: #f0949b;
+  --fc-2: #f5a58c;
+  --fc-3: #fdc030;
+  --fc-4: #cdd96a;
+  --fc-5: #7fd0a0;
+  --fc-6: #7cc4c6;
+  --fc-7: #8db8f5;
+  --fc-8: #e594c5;
   --chip-bg: #333333;
   --ai: #b696e0;
   --ai-bg: #2b2438;
@@ -444,6 +460,52 @@ button.react { cursor: pointer; }
 ::highlight(hljs-string) { color: var(--code-string); }
 ::highlight(hljs-function) { color: var(--code-function); }
 ::highlight(hljs-comment) { color: var(--code-comment); }
+/* font color, highlight and size (marks.rs), in the palette's order. Over
+   a highlight the text is dark in both themes */
+[class*="hl-"]:not(.hl-0) { color: #242424; --fc-1: #b6424c; --fc-2: #cd5937; --fc-3: #8a6500; --fc-4: #6b7a0f; --fc-5: #237b4b; --fc-6: #37797b; --fc-7: #1e53a3; --fc-8: #a5397a; }
+.hl-0 { background: none; }
+.hl-1 { background: #df9299; }
+.hl-2 { background: #f4a593; }
+.hl-3 { background: #fdd472; }
+.hl-4 { background: #e5f18f; }
+.hl-5 { background: #82cda8; }
+.hl-6 { background: #c7d4e8; }
+.hl-7 { background: #ebd3e1; }
+.fc-0 { color: var(--fg); }
+[class].fc-1 { color: var(--fc-1); }
+[class].fc-2 { color: var(--fc-2); }
+[class].fc-3 { color: var(--fc-3); }
+[class].fc-4 { color: var(--fc-4); }
+[class].fc-5 { color: var(--fc-5); }
+[class].fc-6 { color: var(--fc-6); }
+[class].fc-7 { color: var(--fc-7); }
+[class].fc-8 { color: var(--fc-8); }
+.fs-0 { font-size: 14px; }
+.fs-small { font-size: 12px; }
+.fs-large { font-size: 20px; line-height: 28px; }
+.ind-1 { margin-left: 40px !important; }
+.ind-2 { margin-left: 80px !important; }
+.ind-3 { margin-left: 120px !important; }
+.ind-4 { margin-left: 160px !important; }
+.ind-5 { margin-left: 200px !important; }
+.ind-6 { margin-left: 240px !important; }
+.body h1, .editor h1 { margin: 4px 0; font-size: 22px; line-height: 28px; }
+.body h2, .editor h2 { margin: 4px 0; font-size: 18px; line-height: 24px; }
+.body h3, .editor h3 { margin: 4px 0; font-size: 16px; line-height: 22px; }
+.body hr, .editor hr { margin: 8px 0; border: 0; border-top: 1px solid var(--fg3); }
+.editor table { border-collapse: collapse; margin: 4px 0; }
+.editor td, .editor th { border: 1px solid var(--line); padding: 4px 8px; min-width: 48px; text-align: left; vertical-align: top; }
+.editor ul, .editor ol { margin: 2px 0; padding-left: 28px; }
+.fbtn.on { color: var(--brand); background: var(--hover); }
+.mi:disabled { opacity: .45; pointer-events: none; }
+.swatches { display: grid; grid-template-columns: repeat(5, 32px); gap: 4px; padding: 4px; }
+.swatch { width: 32px; height: 32px; border-radius: 4px; border: 1px solid var(--line); font-size: 16px; font-weight: 700; display: flex; align-items: center; justify-content: center; }
+.swatch:hover { border-color: var(--brand); }
+.swatch.fc-0, .swatch.hl-0 { color: var(--fg); }
+.tsize { padding: 4px 6px; font-size: 12px; color: var(--fg2); }
+.tgrid { display: grid; grid-template-columns: repeat(8, 20px); gap: 3px; padding: 2px 6px 6px; }
+.tcell { width: 20px; height: 20px; border: 1px solid var(--line); border-radius: 2px; }
+.tcell.on { border-color: var(--brand); background: var(--hover); }
 .code-lang { position: absolute; z-index: 2; height: 24px; max-width: 130px; padding: 0 4px; border: 1px solid var(--line); border-radius: 4px; background: var(--card); color: var(--fg2); font: inherit; font-size: 12px; line-height: 22px; }
 /* the first line leaves room for the language */
 .editor pre::before { content: ""; float: right; width: 130px; height: 20px; }
