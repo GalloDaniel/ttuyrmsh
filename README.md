@@ -201,9 +201,11 @@ needs a fix; the code is organized so that's one place.
 Channels and the activity feed aren't here yet. See
 [what it does](docs/FEATURES.md).
 
-**Windows? macOS?** Built and used on Linux. The TUI should work anywhere
-Rust and a terminal do; the GUI is Tauri, so macOS and Windows are a build
-away, untested.
+**Windows? macOS?** Built and used on Linux. Windows builds and opens its
+window in CI, which keeps the programs to try (the latest
+[Windows run](https://github.com/rafaelsolli/ttuyrmsh/actions/workflows/windows.yml),
+Artifacts): new, hardly used yet, no installer. Run `ttuyrmsh.exe login`
+once, then `ttuyrmsh-gui.exe`. macOS is untested.
 
 ## Contributing
 

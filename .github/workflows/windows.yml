@@ -4,7 +4,7 @@ name: Windows
 # (the run's page, Artifacts). Calls are left out: WebRTC.
 on:
   push:
-    branches: [main, windows]
+    branches: [main]
   pull_request:
 
 env:
