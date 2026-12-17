@@ -92,6 +92,7 @@ DICT.pt = {
   "Clear all formatting": "Limpar toda a formatação",
   "Custom": "Personalizada",
   "Decrease indent": "Diminuir recuo",
+  "Drag to reorder": "Arraste para reordenar",
   "Hide the chats": "Recolher os chats",
   "Icon": "Ícone",
   "in {time}": "em {time}",

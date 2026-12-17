@@ -636,6 +636,15 @@ button.react { cursor: pointer; }
 .chat .tag { font-size: 11px; color: var(--brand); flex: none; }
 .chat .more { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); display: none; width: 24px; height: 24px; color: var(--fg-icon); background: none; }
 .chat:hover .more { display: inline-flex; }
+/* a section in your own order: the dots to drag a chat by */
+.grip { position: absolute; left: 0; top: 0; bottom: 0; width: 16px; display: none; align-items: center; justify-content: center; color: var(--fg3); cursor: grab; touch-action: none; }
+.grip .ico { width: 14px; height: 14px; }
+.chat:hover .grip { display: flex; }
+.grip:hover { color: var(--fg); }
+body.sorting, body.sorting * { cursor: grabbing !important; }
+body.sorting .chat:not(.lifted) { pointer-events: none; }
+.chat.lifted { background: var(--card); color: var(--fg); box-shadow: 0 0 0 1px var(--brand), 0 4px 12px #0003; z-index: 1; }
+.chat.lifted .grip { display: flex; color: var(--brand); }
 .chat:hover .when { visibility: hidden; }
 .nothing { padding: 20px; color: var(--fg3); font-size: 13px; text-align: center; }
 .hint { margin: 0 0 8px; font-size: 12px; color: var(--fg2); }

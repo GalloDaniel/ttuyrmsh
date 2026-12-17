@@ -313,6 +313,7 @@ function sectionLists() {
 
 let listed = !LIVE; // the first start's list came (or none will)
 function drawChats() {
+  if (sorting) return void (sorting.stale = true); // drawn when the drag ends
   // your own chat, "Your Name (You)" from Rust: "(You)" in your language
   for (const c of chats) {
     if (c.kind !== "notes") continue;
@@ -354,12 +355,119 @@ function drawChats() {
     }
     if (unread) head.appendChild(el("span", "count", String(unread)));
     frag.appendChild(head);
-    if (!collapsed.has(sec.id)) for (const c of list) frag.appendChild(chatRow(c));
+    if (collapsed.has(sec.id)) continue;
+    const grips = LIVE && sec.sort === "custom" && sec.kind !== "recent" && list.length > 1;
+    for (const c of list) {
+      const row = chatRow(c);
+      if (grips) {
+        const grip = el("span", "grip");
+        grip.title = t("Drag to reorder");
+        grip.appendChild(icon("dots-six-vertical"));
+        row.prepend(grip);
+      }
+      frag.appendChild(row);
+    }
   }
   ul.replaceChildren(frag);
 }
 
+// -- a section in your own order: its chats are dragged by their dots. With
+// pointer events: Tauri keeps the page's own drag and drop for files.
+let sorting = null; // {row, sec, next, y, timer, stale}
+
+function sortStart(e) {
+  const grip = e.button === 0 && e.target.closest(".grip");
+  if (!grip || sorting) return;
+  e.preventDefault();
+  const row = grip.closest(".chat");
+  const sec = sectionOf(row.dataset.id);
+  if (!sec) return;
+  sorting = { row, sec: sec.id, next: row.nextElementSibling, y: e.clientY };
+  row.classList.add("lifted");
+  document.body.classList.add("sorting");
+  // near the list's edges it scrolls
+  sorting.timer = setInterval(() => {
+    const ul = $("chats"), r = ul.getBoundingClientRect();
+    const by = sorting.y < r.top + 24 ? -8 : sorting.y > r.bottom - 24 ? 8 : 0;
+    if (!by) return;
+    ul.scrollTop += by;
+    sortPlace();
+  }, 16);
+}
+
+// the section's rows: those beside the lifted one, up to a header
+function sortRows() {
+  const rows = [];
+  for (let n = sorting.row.previousElementSibling; n && n.matches(".chat"); n = n.previousElementSibling) rows.unshift(n);
+  for (let n = sorting.row.nextElementSibling; n && n.matches(".chat"); n = n.nextElementSibling) rows.push(n);
+  return rows;
+}
+
+// the lifted row goes where the mouse is, within its section
+function sortPlace() {
+  const rows = sortRows();
+  if (!rows.length) return;
+  const under = rows.find((n) => {
+    const r = n.getBoundingClientRect();
+    return sorting.y < r.top + r.height / 2;
+  });
+  if (under) {
+    if (under !== sorting.row.nextElementSibling) under.before(sorting.row);
+  } else if (rows[rows.length - 1] !== sorting.row.previousElementSibling) rows[rows.length - 1].after(sorting.row);
+}
+
+function sortEnd(keep) {
+  const { row, sec: id, next, timer, stale } = sorting;
+  clearInterval(timer);
+  row.classList.remove("lifted");
+  document.body.classList.remove("sorting");
+  const after = row.nextElementSibling;
+  sorting = null;
+  if (!keep || after === next) {
+    if (stale || after !== next) drawChats();
+    return;
+  }
+  placeInSection(id, row.dataset.id, after && after.matches(".chat") ? after.dataset.id : null);
+}
+
+// at once here, then on the server; put back if it says no
+async function placeInSection(id, conv, before) {
+  const sec = sections.find((x) => x.id === id);
+  if (!sec) return drawChats();
+  const was = sec.items;
+  const items = was.filter((x) => x !== conv);
+  const at = before ? items.indexOf(before) : -1;
+  items.splice(at < 0 ? items.length : at, 0, conv);
+  sec.items = items;
+  drawChats();
+  try {
+    await invoke("section_reorder", { id, conv, before });
+  } catch (e) {
+    const now = sections.find((x) => x.id === id);
+    if (now && now.items === items) now.items = was;
+    drawChats();
+    toast(t("Couldn't move it: {0}", { 0: e }));
+  }
+}
+
+$("chats").addEventListener("pointerdown", sortStart);
+document.addEventListener("pointermove", (e) => {
+  if (!sorting) return;
+  if (!(e.buttons & 1)) return sortEnd(true); // let go outside the window
+  sorting.y = e.clientY;
+  sortPlace();
+});
+document.addEventListener("pointerup", () => sorting && sortEnd(true));
+document.addEventListener("pointercancel", () => sorting && sortEnd(false));
+document.addEventListener("keydown", (e) => {
+  if (!sorting || e.key !== "Escape") return;
+  e.preventDefault();
+  e.stopPropagation();
+  sortEnd(false);
+}, true);
+
 function chatClick(e) {
+  if (e.target.closest(".grip")) return; // it is for dragging
   const more = e.target.closest(".more");
   const li = e.target.closest(".chat");
   if (more && li) return chatMenu(chats.find((c) => c.id === li.dataset.id), more);

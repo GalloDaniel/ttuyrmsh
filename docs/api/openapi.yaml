@@ -605,10 +605,13 @@ paths:
         first). Moving a chat is `RemoveItem` from one and `AddItem` to the
         other in one call. A new section: `folderName` at the top level and
         one `{"action": "AddFolder"}`; the answer is the whole new list.
+        `ReorderItems` takes all the section's chats in their new order.
+        Three `AddItem` in one call are refused: 400 `InvalidArgument`,
+        "Only drag and drop scenario supports 2 actions in payload".
 
         Errors: `InvalidFolderName`, `DuplicateFolderNamesNotAllowed`,
         `MaxFolderThreshold`.
-      x-ttuyrmsh: teams::{change_folders, add_folder}
+      x-ttuyrmsh: teams::{change_folders, reorder_folder, add_folder}
       security: [{ aad: [] }]
       requestBody:
         content:
@@ -622,6 +625,13 @@ paths:
                   actions:
                     - { action: RemoveItem, folderId: "a", itemId: "19:x@thread.v2" }
                     - { action: AddItem, folderId: "b", itemId: "19:x@thread.v2" }
+              reorder:
+                value:
+                  folderHierarchyVersion: 42
+                  supportsAdditionalSystemGeneratedFolders: true
+                  supportsSliceItems: true
+                  actions:
+                    - { action: ReorderItems, folderId: "a", newItemsOrder: ["19:y@thread.v2", "19:x@thread.v2"] }
               new:
                 value:
                   folderHierarchyVersion: 42

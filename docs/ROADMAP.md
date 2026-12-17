@@ -741,8 +741,8 @@ there when the other needs it. Checked items are done in the GUI.
       or unread only, custom order or most recent, rename, remove. They
       are kept in Teams, so they follow to its own apps. Sections and
       groups take an icon of your own from a set of Phosphor's, only on
-      this computer, where Teams has an emoji or a picture. Left out:
-      reordering chats by dragging
+      this computer, where Teams has an emoji or a picture. In a
+      section in custom order, a chat is dragged by the dots at its left
 - [x] Conversation: "↓ N new" when scrolled up, the "new messages" line
       (opening there), a click on a quote goes to it (older pages load
       until it shows), "Seen" (every 30 s while focused), who reacted (the
@@ -873,7 +873,8 @@ there when the other needs it. Checked items are done in the GUI.
         "New section", reordering inside a section, and hiding the history
         before `historyHiddenTime` as Teams web does
   - [ ] a section's own menu (`m` on its header), as the GUI's: unread only,
-        order, rename, remove (`teams::update_folder`, `delete_folder`). The
+        order, rename, remove (`teams::update_folder`, `delete_folder`), and
+        moving a chat within it (`teams::reorder_folder`). The
         list already shows a section's order and "unread only"
   - [x] the pinned bar's menu: its ⋯ has Teams' "Show in chat", "Unpin for
         everyone" and "See all"; all pinned is a list (also `Alt+P`) where

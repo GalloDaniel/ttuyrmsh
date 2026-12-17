@@ -15,7 +15,8 @@ server (`ttuyrmsh mcp`, Teams for Claude Code and other agents). The CLI
 | Notes (chat with yourself)                      | ✅ | ✅ | ✅ | ✅ |
 | Live: new messages, edits, reactions, typing    | ✅ | ✅ | ✅ | ◐ `watch` |
 | Unread, read receipts ("Seen")                  | ✅ | ✅ | ✅ | — |
-| Sections (Favorites, your own), move, reorder   | ✅ | ✅ | ✅ | — |
+| Sections (Favorites, your own), move chats      | ✅ | ✅ | ✅ | — |
+| Reorder a section's chats (custom order)        | ✅ | ◐ shows it | ✅ drag by the dots | — |
 | New section                                     | ✅ | ✅ | ✅ | — |
 | Section menu: unread only, sort, rename, remove | ✅ | ◐ shows it | ✅ | — |
 | Unread / Chats / Meetings filters               | ✅ | ✅ | ✅ | ◐ `list_chats` query |

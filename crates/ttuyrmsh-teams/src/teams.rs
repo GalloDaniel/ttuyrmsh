@@ -88,6 +88,31 @@ impl FolderAction<'_> {
     }
 }
 
+/// `items` with `item` before `before` (none, or one that isn't there: last).
+fn moved(items: &[String], item: &str, before: Option<&str>) -> Vec<String> {
+    let mut order: Vec<String> = items.iter().filter(|i| *i != item).cloned().collect();
+    let at = before.and_then(|b| order.iter().position(|i| i == b)).unwrap_or(order.len());
+    order.insert(at, item.to_string());
+    order
+}
+
+/// Puts chat `item` before `before` (none: last) in section `folder`, in
+/// the order it has on the server now: another app may have changed it.
+pub async fn reorder_folder(http: &Client, session: &mut Session, folder: &str, item: &str, before: Option<&str>) -> Result<()> {
+    let token = session.token_for(http, CSA_RESOURCE).await?;
+    let url = folders_url(session, None);
+    let now = get(http, &url, &token).await?;
+    let items = parse_folders(&now).into_iter().find(|f| f.id == folder).map(|f| f.items).unwrap_or_default();
+    if !items.iter().any(|i| i == item) {
+        bail!("the chat is no longer in this section");
+    }
+    let order = moved(&items, item, before);
+    if order == items {
+        return Ok(());
+    }
+    send_actions(http, &url, &token, &now["folderHierarchyVersion"], &[FolderAction::Reorder { folder, items: &order }]).await
+}
+
 /// Changes the sections: moving a chat is an `Add` to the new one and a
 /// `Remove` from the old one, in one call. The service wants the folders'
 /// current `folderHierarchyVersion`, so they are read first.
@@ -95,13 +120,17 @@ pub async fn change_folders(http: &Client, session: &mut Session, actions: &[Fol
     let token = session.token_for(http, CSA_RESOURCE).await?;
     let url = folders_url(session, None);
     let version = get(http, &url, &token).await?["folderHierarchyVersion"].clone();
+    send_actions(http, &url, &token, &version, actions).await
+}
+
+async fn send_actions(http: &Client, url: &str, token: &str, version: &Value, actions: &[FolderAction<'_>]) -> Result<()> {
     let body = json!({
         "folderHierarchyVersion": version,
         "supportsAdditionalSystemGeneratedFolders": true,
         "supportsSliceItems": true,
         "actions": actions.iter().map(FolderAction::json).collect::<Vec<_>>(),
     });
-    let resp = http.post(&url).bearer_auth(&token).json(&body).send().await?;
+    let resp = http.post(url).bearer_auth(token).json(&body).send().await?;
     let status = resp.status();
     if !status.is_success() {
         bail!("sections: HTTP {status}: {}", resp.text().await.unwrap_or_default());
@@ -544,6 +573,17 @@ async fn get(http: &Client, url: &str, token: &str) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chat_takes_its_place_in_a_section() {
+        let items: Vec<String> = ["a", "b", "c"].map(String::from).to_vec();
+        assert_eq!(moved(&items, "c", Some("a")), ["c", "a", "b"]);
+        assert_eq!(moved(&items, "a", Some("c")), ["b", "a", "c"]);
+        assert_eq!(moved(&items, "a", None), ["b", "c", "a"]);
+        // the one it was dropped before has left the section meanwhile
+        assert_eq!(moved(&items, "a", Some("z")), ["b", "c", "a"]);
+        assert_eq!(moved(&items, "b", Some("c")), items);
+    }
 
     #[test]
     fn a_presence_device() {

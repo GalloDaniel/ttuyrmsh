@@ -687,6 +687,7 @@ fn main() {
             list::section_new,
             list::section_change,
             list::section_delete,
+            list::section_reorder,
             list::mute,
             list::hide,
             list::chat_unread,

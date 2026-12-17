@@ -87,6 +87,16 @@ pub async fn section_delete(h: AppHandle, id: String) -> Result<(), String> {
     teams::delete_folder(&b.http, &mut s, &id).await.map_err(err)
 }
 
+/// Chat `conv` before `before` (none: last) in section `id`, whose order is
+/// your own.
+#[tauri::command]
+pub async fn section_reorder(h: AppHandle, id: String, conv: String, before: Option<String>) -> Result<(), String> {
+    let app = h.state::<App>();
+    let b = live(&app)?;
+    let mut s = b.session.lock().await;
+    teams::reorder_folder(&b.http, &mut s, &id, &conv, before.as_deref()).await.map_err(err)
+}
+
 /// Out of section `from` and into `to` (none: back to Chats).
 #[tauri::command]
 pub async fn move_chat(h: AppHandle, conv: String, from: Option<String>, to: Option<String>) -> Result<(), String> {

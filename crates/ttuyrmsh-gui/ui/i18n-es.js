@@ -92,6 +92,7 @@ DICT.es = {
   "Clear all formatting": "Borrar todo el formato",
   "Custom": "Personalizado",
   "Decrease indent": "Reducir sangría",
+  "Drag to reorder": "Arrastra para reordenar",
   "Hide the chats": "Contraer los chats",
   "Icon": "Icono",
   "in {time}": "en {time}",
