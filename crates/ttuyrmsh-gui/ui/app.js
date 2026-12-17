@@ -151,7 +151,7 @@ function drawStrip() {
   all.push(el("span", "strip-line"));
   for (const { sec, list } of sectionLists()) {
     if (!list.length) continue;
-    const inside = icons[sec.id] ? icon(icons[sec.id]) : sec.kind === "favorites" ? icon("star") : sec.kind === "recent" ? icon("chat-circle-text") : document.createTextNode(secLetters(sec.name));
+    const inside = icons[sec.id] ? icon(icons[sec.id]) : sec.kind === "recent" ? icon("chat-circle-text") : document.createTextNode(secLetters(sec.name));
     const b = stripButton("", inside, list.filter((c) => c.unread).length);
     b.setAttribute("aria-label", secName(sec));
     b.dataset.fly = "sec:" + sec.id;
