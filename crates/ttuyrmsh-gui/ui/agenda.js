@@ -45,8 +45,13 @@ function setAgenda(open) {
   agenda.open = open;
   localStorage.setItem("agenda", open ? "1" : "0");
   document.body.classList.toggle("agenda-shut", !open);
-  drawAgenda();
-  if (open) return loadAgenda();
+  closeFly();
+  if (!open) {
+    // the strip is about what comes next
+    agenda.detail = null;
+    agenda.day = startOfDay(new Date());
+  }
+  return loadAgenda();
 }
 
 // the calendar on an event's day, and its details when it is found there
@@ -59,6 +64,7 @@ async function showEvent(a) {
 }
 
 async function loadAgenda(force) {
+  if (!agenda.open) agenda.day = startOfDay(new Date());
   const from = sunday(agenda.day).getTime();
   const to = addDays(new Date(from), 14).getTime();
   if (!force && agenda.from <= from && to <= agenda.to && agenda.events.length) return drawAgenda();
@@ -86,11 +92,80 @@ function foldAgenda() {
   return b;
 }
 
+// folded: today, then what is on and comes next, by their times; the one
+// under the mouse shows its card (FLY.ev), a click its details
+const evKey = (ev) => ev.id + "@" + ev.start_ms;
+
+function agendaStrip() {
+  const box = el("div", "strip");
+  const now = Date.now(), today = startOfDay(now);
+  const day = (d) => {
+    const b = el("button", "strip-day" + (+d === +today ? " today" : ""));
+    b.title = d.toLocaleDateString(LOCALE, { weekday: "long", day: "numeric", month: "long" });
+    b.append(el("span", null, d.toLocaleDateString(LOCALE, { weekday: "short" }).replace(".", "")), el("b", null, String(d.getDate())));
+    b.addEventListener("click", () => {
+      agenda.day = d;
+      setAgenda(true);
+    });
+    return b;
+  };
+  box.appendChild(day(today));
+  const next = agenda.events.filter((e) => busy(e) && !e.all_day && e.end_ms > now).sort((a, b) => a.start_ms - b.start_ms).slice(0, 12);
+  let last = +today;
+  for (const ev of next) {
+    const d = startOfDay(Math.max(ev.start_ms, +today)); // since yesterday: today's
+    if (+d !== last) box.appendChild(day(d));
+    last = +d;
+    const b = el("button", "strip-ev " + ev.response + (ev.start_ms <= now ? " live" : ""), hm(ev.start_ms));
+    b.setAttribute("aria-label", ev.subject);
+    b.dataset.fly = "ev:" + evKey(ev);
+    b.addEventListener("click", () => openFolded(ev));
+    box.appendChild(b);
+  }
+  return box;
+}
+
+function openFolded(ev) {
+  agenda.detail = ev;
+  agenda.day = startOfDay(ev.start_ms);
+  setAgenda(true);
+}
+
+FLY.ev = (key) => {
+  const ev = agenda.events.find((e) => evKey(e) === key);
+  if (!ev || agenda.open) return null;
+  const card = el("div", "fly-ev");
+  const d = startOfDay(ev.start_ms);
+  const when = +d === +startOfDay(new Date()) ? t("Today") : d.toLocaleDateString(LOCALE, { weekday: "short", day: "numeric", month: "short" });
+  card.append(el("b", null, ev.subject), el("div", "ag-sub", `${when}, ${hm(ev.start_ms)}–${hm(ev.end_ms)} · ${length(ev)}`));
+  const where = subtitle(ev);
+  if (where) card.appendChild(el("div", "ag-sub", where));
+  const [label, cls] = ANSWER()[ev.response] || ANSWER().none;
+  card.appendChild(el("div", "ag-resp " + cls, label));
+  if (ev.guests.length) {
+    const people = el("div", "ag-people");
+    for (const [name] of ev.guests.slice(0, 5)) {
+      const a = avatar(name || "?", "one");
+      a.title = name;
+      people.appendChild(a);
+    }
+    if (ev.guests.length > 5) people.appendChild(el("span", "more", "+" + (ev.guests.length - 5)));
+    card.appendChild(people);
+  }
+  const acts = el("div", "ag-line-acts");
+  meetingButtons(ev, acts, "small");
+  if (acts.childElementCount) card.appendChild(acts);
+  card.addEventListener("click", (e) => !e.target.closest(".ag-line-acts") && openFolded(ev));
+  return [card];
+};
+
 function drawAgenda() {
   if (!agenda.open) {
     const head = el("div", "ag-head");
     head.appendChild(foldAgenda());
-    return $("agenda").replaceChildren(head);
+    $("agenda").replaceChildren(head, agendaStrip());
+    if (flyKey) fillFly();
+    return;
   }
   if (agenda.detail) return drawDetail(agenda.detail);
   const box = $("agenda");
@@ -448,8 +523,10 @@ function newMeeting() {
 }
 
 document.body.classList.toggle("agenda-shut", !agenda.open);
-if (agenda.open) loadAgenda();
-else drawAgenda();
+// a bench run without the calendar does not read it either
+const AGENDA_OFF = new URLSearchParams(location.search).get("agenda") === "0";
+if (AGENDA_OFF) drawAgenda();
+else loadAgenda();
 // the card of the meeting on now moves with the clock; Outlook is read again
-setInterval(() => agenda.open && !agenda.detail && drawAgenda(), 60e3);
-setInterval(() => agenda.open && loadAgenda(true), 10 * 60e3);
+setInterval(() => !agenda.detail && drawAgenda(), 60e3);
+setInterval(() => !AGENDA_OFF && loadAgenda(true), 10 * 60e3);

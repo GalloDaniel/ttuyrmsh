@@ -31,12 +31,13 @@
 
 <section class="list" aria-label="Chats">
   <div class="list-head">
-    <button class="icon-btn" id="list-fold" title="Hide the chats"><svg class="ico"><use href="icons.svg#sidebar-simple"/></svg><b class="btn-n" id="list-n" hidden></b></button>
+    <button class="icon-btn" id="list-fold" title="Hide the chats"><svg class="ico"><use href="icons.svg#sidebar-simple"/></svg></button>
     <h1>Chat</h1>
     <button class="icon-btn" id="list-more" title="More options"><svg class="ico"><use href="icons.svg#dots-three"/></svg></button>
     <button class="icon-btn" id="filter-btn" title="Filter by name or #tag"><svg class="ico"><use href="icons.svg#magnifying-glass"/></svg></button>
     <button class="icon-btn new-btn" id="new-chat" title="New chat (Ctrl+N)"><svg class="ico"><use href="icons.svg#note-pencil"/></svg><svg class="ico caret-i" id="new-caret"><use href="icons.svg#caret-down"/></svg></button>
   </div>
+  <div class="strip" id="strip"></div>
   <div class="filters" id="filters" hidden><input id="filter" class="field" placeholder="Filter by person or chat name" autocomplete="off"></div>
   <div class="chips" id="chips"><button data-f="unread">Unread</button><button data-f="chats">Chats</button><button data-f="meetings">Meeting chats</button></div>
   <ul class="pinned-rows" id="pinned-rows">

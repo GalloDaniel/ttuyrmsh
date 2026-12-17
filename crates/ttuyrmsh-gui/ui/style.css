@@ -900,16 +900,53 @@ body.split-drag, body.split-drag * { cursor: col-resize !important; -webkit-user
 /* ---- the side columns folded: strips with the button that brings them back ---- */
 body.list-shut { --min-list: 48px; --col-list: 48px; }
 body.agenda-shut { --min-agenda: 48px; --col-agenda: 48px; }
-body.agenda-shut .split[data-pane="agenda"] { display: none; }
 body.agenda-shut .ag-head { justify-content: flex-end; padding-left: 7px; }
 .agenda-fold .ico { transform: scaleX(-1); }
 /* its line meets the one under the conversation's header */
 .list > .chips { min-height: 61px; align-items: center; align-content: center; }
-body.list-shut .list > :not(.list-head), body.list-shut .list-head > :not(#list-fold), body.list-shut .split[data-pane="list"] { display: none; }
+body.list-shut .list > :not(.list-head, .strip), body:not(.list-shut) .list > .strip, body.list-shut .list-head > :not(#list-fold) { display: none; }
 body.list-shut .list-head { padding: 8px 7px; }
 #list-fold { position: relative; flex: none; }
-/* only when the rows that say so are away */
-body:not(.list-shut) #list-n { display: none; }
+.strip {
+  position: relative; display: flex; flex-direction: column; align-items: center; gap: 6px; flex: 1; min-height: 0; padding: 4px 0 12px;
+  overflow-y: auto; scrollbar-width: none; -webkit-user-select: none; user-select: none;
+}
+.strip::-webkit-scrollbar { display: none; }
+.strip > * { flex: none; }
+.strip-btn {
+  position: relative; width: 34px; height: 34px; display: grid; place-items: center; border-radius: 8px;
+  background: var(--card); color: var(--fg2); font-size: 12px; font-weight: 600;
+}
+.strip-btn .ico { width: 18px; height: 18px; }
+.strip-btn .btn-n { left: auto; right: -5px; top: -4px; }
+.strip-btn:hover, .strip-ev:hover { background: var(--hover); color: var(--fg); }
+.strip-btn.on, body.with-side .strip-saved { background: var(--brand-bg); color: var(--brand); }
+.strip-line { width: 24px; height: 1px; margin: 4px 0; background: var(--line); }
+.strip-day { display: flex; flex-direction: column; align-items: center; width: 40px; margin-top: 8px; border-radius: 6px; font-size: 11px; color: var(--fg3); }
+.strip-day:first-child { margin-top: 0; }
+.strip-day b { font-size: 14px; font-weight: 600; color: var(--fg); }
+.strip-day.today b { width: 28px; height: 28px; margin-top: 2px; display: grid; place-items: center; border-radius: 50%; background: var(--brand); color: var(--on-brand); }
+.strip-ev {
+  width: 40px; padding: 6px 0; border-radius: 4px; border-left: 3px solid var(--brand); background: var(--card);
+  font-size: 11px; line-height: 14px; color: var(--fg2); text-align: center;
+}
+.strip-ev.none, .strip-ev.tentative { border-left-style: dashed; }
+.strip-ev.live { background: var(--brand); color: var(--on-brand); font-weight: 600; }
+/* beside the strip, over the conversation */
+.fly {
+  grid-row: 1 / -1; grid-column: 2 / -1; justify-self: start; align-self: start; z-index: 16; width: 320px; max-height: min(480px, 100% - 16px);
+  display: flex; flex-direction: column; overflow: hidden; background: var(--card); border-radius: 8px;
+  box-shadow: 0 0 2px rgba(0,0,0,calc(.12 * var(--shadow))), 0 8px 16px rgba(0,0,0,calc(.14 * var(--shadow)));
+}
+.fly.right { grid-column: 1 / -2; justify-self: end; width: 300px; }
+.fly h3 { margin: 0; padding: 12px 16px 6px; font-size: 14px; }
+.fly-chats { list-style: none; margin: 0; padding: 0 6px 8px; overflow-y: auto; min-height: 0; -webkit-user-select: none; user-select: none; }
+.fly .chat { padding-left: 10px; }
+.fly .chat:hover, .fly .chat.on { background: var(--hover); }
+.fly-ev { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 14px 16px; cursor: pointer; overflow-wrap: anywhere; }
+.fly-ev > b { font-size: 15px; }
+.fly-ev .ag-people .avatar { box-shadow: 0 0 0 2px var(--card); }
+.fly-ev .ag-line-acts { margin-top: 4px; }
 .ag-head { display: flex; align-items: center; gap: 6px; height: 48px; flex: none; padding: 8px 7px 8px 16px; }
 .ag-head h2 { margin: 0; font-size: 18px; font-weight: 700; flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .ag-nav { display: flex; gap: 2px; }

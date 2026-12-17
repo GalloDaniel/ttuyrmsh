@@ -99,20 +99,136 @@ function report(what) {
 
 // ---- chat list ---------------------------------------------------------------
 
-// the column folds to a strip with its button, and how many chats are unread
+// the column folds to a strip: Saved, Reminders and a button per section,
+// whose chats come out beside it under the mouse
 function foldList(shut) {
   localStorage.setItem("listShut", shut ? "1" : "0");
   document.body.classList.toggle("list-shut", shut);
   $("list-fold").title = shut ? t("Show the chats") : t("Hide the chats");
+  closeFly();
+  drawStrip();
 }
-foldList(localStorage.getItem("listShut") === "1");
 $("list-fold").addEventListener("click", () => foldList(!document.body.classList.contains("list-shut")));
 
-function countUnread() {
-  const n = chats.filter((c) => c.unread && !c.muted && !c.hidden).length;
-  $("list-n").hidden = !n;
-  $("list-n").textContent = n > 99 ? "99+" : n;
+const secName = (sec) => (sec.kind === "user" ? sec.name : t(sec.name));
+
+// two letters: a word's first two, or the first of the first two words
+function secLetters(name) {
+  const words = name.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  const two = words.length > 1 ? [...words[0]][0] + [...words[1]][0] : [...(words[0] || name)].slice(0, 2).join("");
+  return two.toUpperCase();
 }
+
+function stripButton(title, inside, n) {
+  const b = el("button", "strip-btn");
+  b.title = title;
+  b.append(inside);
+  if (n) b.appendChild(el("b", "btn-n", n > 99 ? "99+" : String(n)));
+  return b;
+}
+
+function drawStrip() {
+  if (!document.body.classList.contains("list-shut")) return $("strip").replaceChildren();
+  const saved = stripButton(t("Saved"), icon("bookmark-simple"));
+  saved.classList.add("strip-saved");
+  saved.addEventListener("click", () => $("row-saved").click());
+  const all = [saved];
+  if (remindersOpen) {
+    const b = stripButton(t("Reminders"), icon("clock"), remindersOpen);
+    b.addEventListener("click", () => showPanel("reminders"));
+    all.push(b);
+  }
+  all.push(el("span", "strip-line"));
+  for (const { sec, list } of sectionLists()) {
+    if (!list.length) continue;
+    const inside = sec.kind === "favorites" ? icon("star") : sec.kind === "recent" ? icon("chat-circle-text") : document.createTextNode(secLetters(sec.name));
+    const b = stripButton("", inside, list.filter((c) => c.unread).length);
+    b.setAttribute("aria-label", secName(sec));
+    b.dataset.fly = "sec:" + sec.id;
+    b.classList.toggle("on", !!current && list.includes(current));
+    b.addEventListener("click", () => openFly(b));
+    all.push(b);
+  }
+  $("strip").replaceChildren(...all);
+}
+
+// ---- what comes out of a strip, under the mouse: a section's chats, an event
+// [data-fly="kind:id"] opens it; FLY[kind](id) fills it, null: nothing (any more)
+const FLY = {
+  sec: (id) => {
+    const got = sectionLists().find((x) => x.sec.id === id);
+    if (!got || !got.list.length) return null;
+    const ul = el("ul", "fly-chats");
+    ul.append(...got.list.map(chatRow));
+    ul.addEventListener("click", (e) => {
+      const li = e.target.closest(".chat");
+      if (li && !e.target.closest(".more")) closeFly();
+      chatClick(e);
+    });
+    ul.addEventListener("contextmenu", chatContext);
+    return [el("h3", null, secName(got.sec)), ul];
+  },
+};
+let flyKey = null, flyTimer;
+
+function openFly(anchor) {
+  clearTimeout(flyTimer);
+  const key = anchor.dataset.fly;
+  if (key === flyKey) return;
+  closeFly();
+  const right = !!anchor.closest("#agenda");
+  const box = el("section", "fly" + (right ? " right" : ""));
+  box.id = "fly";
+  document.body.appendChild(box);
+  flyKey = key;
+  if (!fillFly()) return;
+  // level with its button, up a little when it would not fit; offsets, not
+  // rectangles: they do not change with the zoom
+  const pane = anchor.offsetParent;
+  let y = anchor.offsetTop - anchor.parentElement.scrollTop;
+  for (let p = pane; p && p !== document.body; p = p.offsetParent) y += p.offsetTop;
+  box.style.marginTop = Math.max(8, Math.min(y, document.body.clientHeight - box.offsetHeight - 8)) + "px";
+}
+
+function fillFly() {
+  const box = $("fly");
+  if (!box) return false;
+  const at = flyKey.indexOf(":");
+  const got = FLY[flyKey.slice(0, at)](flyKey.slice(at + 1));
+  if (!got) return closeFly();
+  const top = box.querySelector("ul")?.scrollTop || 0;
+  box.replaceChildren(...got);
+  if (top) box.querySelector("ul").scrollTop = top;
+  return true;
+}
+
+function closeFly() {
+  clearTimeout(flyTimer);
+  flyKey = null;
+  $("fly")?.remove();
+  return false;
+}
+
+// by what is under the mouse, not by leaving the button: a sync may draw
+// the strip again meanwhile
+document.addEventListener("mouseover", (e) => {
+  const anchor = e.target.closest("[data-fly]");
+  if (!flyKey && !anchor) return clearTimeout(flyTimer);
+  clearTimeout(flyTimer);
+  if (e.target.closest("#fly, #menu, #submenu") || (anchor && anchor.dataset.fly === flyKey)) return;
+  if (anchor) flyTimer = setTimeout(() => anchor.isConnected && openFly(anchor), flyKey ? 60 : 120);
+  else flyTimer = setTimeout(closeFly, 250);
+});
+document.documentElement.addEventListener("mouseleave", () => {
+  clearTimeout(flyTimer);
+  if (flyKey) flyTimer = setTimeout(closeFly, 250);
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && flyKey) {
+    e.stopPropagation();
+    closeFly();
+  }
+}, true);
 
 // Teams' sections (Favorites, your own, then Chats) when nothing filters;
 // a flat list while a chip or the filter box is on. Hidden chats only show
@@ -165,27 +281,11 @@ function sectionOf(id) {
   return sections.find((s) => s.kind !== "recent" && s.items.includes(id));
 }
 
-function drawChats() {
-  countUnread();
-  // your own chat, "Your Name (You)" from Rust: "(You)" in your language
-  for (const c of chats) {
-    if (c.kind !== "notes") continue;
-    const you = (s) => (s && s.endsWith(" (You)") ? `${s.slice(0, -6) === "Notes" ? t("Notes") : s.slice(0, -6)} (${t("You")})` : s);
-    c.title = you(c.title);
-    c.real = you(c.real);
-  }
-    const f = fold($("filter").value.trim());
-  const ul = $("chats");
-  const frag = document.createDocumentFragment();
-  if (f || chip || !sections.length) {
-    for (const c of chats) if (keeps(c, f)) frag.appendChild(chatRow(c));
-    if (!frag.childNodes.length) frag.appendChild(el("li", "nothing", f || chip ? t("No chats match") : t("No chats yet")));
-    ul.replaceChildren(frag);
-    return;
-  }
+// the sections, each with the chats it shows: one chat in one section
+function sectionLists() {
   const byId = new Map(chats.map((c) => [c.id, c]));
   const placed = new Set();
-  for (const sec of sections) {
+  return (sections.length ? sections : [{ id: "recent", name: "Chats", kind: "recent", items: [] }]).map((sec) => {
     let list;
     if (sec.kind === "recent") {
       list = chats.filter((c) => !placed.has(c.id) && !c.hidden);
@@ -195,11 +295,35 @@ function drawChats() {
       else if (sec.sort === "alpha") list.sort((x, y) => x.title.localeCompare(y.title));
     }
     list.forEach((c) => placed.add(c.id));
+    return { sec, list };
+  });
+}
+
+function drawChats() {
+  // your own chat, "Your Name (You)" from Rust: "(You)" in your language
+  for (const c of chats) {
+    if (c.kind !== "notes") continue;
+    const you = (s) => (s && s.endsWith(" (You)") ? `${s.slice(0, -6) === "Notes" ? t("Notes") : s.slice(0, -6)} (${t("You")})` : s);
+    c.title = you(c.title);
+    c.real = you(c.real);
+  }
+  drawStrip();
+  if (flyKey) fillFly();
+  const f = fold($("filter").value.trim());
+  const ul = $("chats");
+  const frag = document.createDocumentFragment();
+  if (f || chip || !sections.length) {
+    for (const c of chats) if (keeps(c, f)) frag.appendChild(chatRow(c));
+    if (!frag.childNodes.length) frag.appendChild(el("li", "nothing", f || chip ? t("No chats match") : t("No chats yet")));
+    ul.replaceChildren(frag);
+    return;
+  }
+  for (const { sec, list } of sectionLists()) {
     // folded with unread chats: bold, with how many, as Teams
     const unread = collapsed.has(sec.id) ? list.filter((c) => c.unread).length : 0;
     const head = el("li", "sec" + (collapsed.has(sec.id) ? " shut" : "") + (unread ? " unread" : ""));
     head.dataset.sec = sec.id;
-    head.append(icon("caret-down"), el("span", null, sec.kind === "user" ? sec.name : t(sec.name)));
+    head.append(icon("caret-down"), el("span", null, secName(sec)));
     if (unread) head.appendChild(el("span", "count", String(unread)));
     frag.appendChild(head);
     if (!collapsed.has(sec.id)) for (const c of list) frag.appendChild(chatRow(c));
@@ -207,11 +331,14 @@ function drawChats() {
   ul.replaceChildren(frag);
 }
 
-$("chats").addEventListener("click", (e) => {
+function chatClick(e) {
   const more = e.target.closest(".more");
   const li = e.target.closest(".chat");
   if (more && li) return chatMenu(chats.find((c) => c.id === li.dataset.id), more);
   if (li) return openChat(li.dataset.id);
+}
+$("chats").addEventListener("click", (e) => {
+  chatClick(e);
   const sec = e.target.closest(".sec");
   if (sec) {
     const id = sec.dataset.sec;
@@ -220,12 +347,13 @@ $("chats").addEventListener("click", (e) => {
     drawChats();
   }
 });
-$("chats").addEventListener("contextmenu", (e) => {
+function chatContext(e) {
   const li = e.target.closest(".chat");
   if (!li) return;
   e.preventDefault();
   chatMenu(chats.find((c) => c.id === li.dataset.id), { x: e.clientX, y: e.clientY });
-});
+}
+$("chats").addEventListener("contextmenu", chatContext);
 
 $("filter").addEventListener("input", drawChats);
 $("filter").addEventListener("keydown", (e) => {
@@ -406,6 +534,7 @@ async function openChat(id) {
   atOldest = false;
   atNewest = true;
   for (const li of $("chats").children) li.classList.toggle("on", li.dataset.id === id);
+  drawStrip();
   $("empty").hidden = true;
   $("conv").hidden = false;
   $("conv-title").textContent = c.title;
@@ -985,6 +1114,7 @@ function quickRows() {
   $("row-saved").hidden = shut || !has.saved;
   $("row-reminders").hidden = shut || !has.reminders;
   $("pinned-rows").hidden = !has.saved && !has.reminders;
+  drawStrip();
 }
 
 function dueDialog(s) {
@@ -3907,6 +4037,8 @@ $("join").addEventListener("click", () => {
 });
 
 // ---- start -----------------------------------------------------------------
+
+foldList(localStorage.getItem("listShut") === "1");
 
 (async () => {
   invoke("ready", { what: "script start", at: Date.now() });

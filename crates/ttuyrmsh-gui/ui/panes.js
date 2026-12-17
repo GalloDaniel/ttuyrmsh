@@ -2,6 +2,8 @@
 // puts it back. Each has a least width, and so has the conversation
 // (style.css, --min-*): with little room the grid narrows the columns
 // before the conversation, and what you chose comes back with the room.
+// Dragged well past its least, the chats or the calendar fold to their
+// strip; the strip's line, dragged out, brings them back.
 // Kept in localStorage.
 
 "use strict";
@@ -16,6 +18,9 @@
   const shown = () => PANES.filter((n) => getComputedStyle(paneOf(n)).display !== "none");
   // folded to a strip: a width of its own, not one you chose
   const folded = (n) => document.body.classList.contains(n + "-shut");
+
+  const fold = { list: (shut) => foldList(shut), agenda: (shut) => setAgenda(!shut) }; // app.js, agenda.js
+  const PAST = 50; // how far past
 
   let widths = {};
   try { widths = JSON.parse(localStorage.getItem("widths")) || {}; } catch { /* the defaults */ }
@@ -35,6 +40,8 @@
       const start = now[name];
       const conv = widthOf(document.body) - Object.values(now).reduce((a, b) => a + b, 0);
       const min = least(name), max = Math.max(min, start + conv - least("conv"));
+      // one width folds and opens in a drag, so that it does not flicker
+      const edge = folded(name) ? start + PAST : min - PAST;
       let moved = false;
       const move = (ev) => {
         if (!moved) {
@@ -43,7 +50,9 @@
           moved = true;
           for (const n in now) if (!folded(n)) apply(n, now[n]);
         }
-        now[name] = Math.round(Math.min(max, Math.max(min, start + (way * (ev.clientX - x0)) / zoom)));
+        const to = start + (way * (ev.clientX - x0)) / zoom;
+        if (fold[name] && to < edge !== folded(name)) fold[name](to < edge);
+        now[name] = Math.round(Math.min(max, Math.max(min, to)));
         apply(name, now[name]);
       };
       const up = () => {
@@ -52,6 +61,7 @@
         document.body.classList.remove("split-drag");
         if (!moved) return;
         for (const n in now) if (!folded(n)) widths[n] = now[n];
+        if (folded(name)) apply(name, widths[name]); // it comes back as it was
         save();
       };
       document.body.classList.add("split-drag");
@@ -60,6 +70,7 @@
       line.setPointerCapture(e.pointerId);
     });
     line.addEventListener("dblclick", () => {
+      if (folded(name)) return fold[name](false);
       delete widths[name];
       apply(name, 0);
       save();
