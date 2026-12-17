@@ -99,8 +99,8 @@ pub(crate) struct MessageRow {
     links: Vec<ttuyrmsh_core::links::LinkPreview>,
     link_ask: Option<String>,
     /// a bot's card answered here (a poll): its view for you is asked for
-    /// when it shows (`card_view`)
-    card_ask: bool,
+    /// when it shows (`card_view`); what its cards are, to tell an edit
+    card_ask: Option<String>,
     /// a thread or call event: the line to show instead of a bubble
     event: Option<String>,
     /// its link (a recording)
@@ -315,7 +315,7 @@ pub(crate) fn row(app: &App, m: &Message) -> Option<MessageRow> {
         files: if deleted { Vec::new() } else { m.files().into_iter().map(|f| FileRow { name: f.name, kind: f.kind, url: f.url }).collect() },
         links: if deleted { Vec::new() } else { link_cards(ttuyrmsh_core::links::previews(m)) },
         link_ask: if deleted { None } else { ttuyrmsh_core::links::without_preview(m).filter(|_| ttuyrmsh_core::links::previews(m).is_empty()) },
-        card_ask: !deleted && m.has_card_actions(),
+        card_ask: (!deleted && m.has_card_actions()).then(|| ttuyrmsh_core::activity::card_rev(&serde_json::Value::Array(m.bot_cards()))),
         event,
         event_url,
         event_icon: activity.as_ref().map(event_icon),

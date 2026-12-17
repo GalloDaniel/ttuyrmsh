@@ -373,6 +373,10 @@ body.previews .chat .prev { display: block; }
 .botcard .choices { display: flex; flex-direction: column; gap: 2px; margin: 6px 0; }
 .botcard .choice { display: flex; align-items: center; gap: 8px; padding: 4px 2px; cursor: pointer; }
 .botcard .choice input { accent-color: var(--brand); margin: 0; }
+.botcard .cfield { margin: 6px 0; }
+.botcard .clabel { font-size: 12px; color: var(--fg2); margin-bottom: 2px; }
+.botcard .clabel.required::after { content: " *"; color: var(--red); }
+.botcard .cerror { font-size: 12px; color: var(--red); margin-top: 2px; }
 .botcard .field { display: block; width: 100%; margin: 6px 0; padding: 6px 8px; font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 4px; }
 .botcard .cardbtns { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 2px; }
 .botcard .cardbtn { padding: 4px 12px; border: 1px solid var(--line); border-radius: 4px; background: var(--card); text-decoration: none; color: inherit; }

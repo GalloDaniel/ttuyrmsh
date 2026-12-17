@@ -1193,11 +1193,12 @@ impl ChatClient {
         let path = format!("/v1/agents/{}/invoke", encode(bot));
         let resp = self.req(reqwest::Method::POST, &path).json(&body).send().await?;
         let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
+        // a body cut short says nothing of whether it was taken: an error
+        let text = resp.text().await.map_err(|e| anyhow!("card action: the answer didn't arrive whole ({e}); look in Teams before trying again"))?;
         if !status.is_success() {
             bail!("card action: HTTP {status}: {text}");
         }
-        card_reply(&serde_json::from_str(&text).unwrap_or(Value::Null))
+        card_reply(&text)
     }
 
     /// Tells the chat you are typing (`still`) or stopped without sending.
@@ -1300,8 +1301,13 @@ pub enum CardReply {
 }
 
 /// The invoke's answer, `{statusCode, type, value}`: a card, a message or
-/// an error (`value.message`).
-fn card_reply(v: &Value) -> Result<CardReply> {
+/// an error (`value.message`). Taken with nothing to show only when the
+/// body is empty; one that can't be read is an error.
+fn card_reply(text: &str) -> Result<CardReply> {
+    if text.trim().is_empty() {
+        return Ok(CardReply::Done);
+    }
+    let v: Value = serde_json::from_str(text).map_err(|e| anyhow!("card action: an answer that can't be read ({e}); look in Teams before trying again"))?;
     let code = v["statusCode"].as_u64().unwrap_or(200);
     let value = &v["value"];
     if code >= 400 {
@@ -1365,12 +1371,17 @@ mod tests {
 
     #[test]
     fn what_a_bot_answers_a_card() {
+        let reply = |v: Value| card_reply(&v.to_string());
         let card = json!({ "type": "AdaptiveCard", "body": [] });
-        assert_eq!(card_reply(&json!({ "statusCode": 200, "type": "application/vnd.microsoft.card.adaptive", "value": card })).unwrap(), CardReply::Card(card));
-        assert_eq!(card_reply(&json!({ "statusCode": 200, "type": "application/vnd.microsoft.activity.message", "value": " Obrigado! " })).unwrap(), CardReply::Message("Obrigado!".into()));
-        assert_eq!(card_reply(&json!({ "statusCode": 200 })).unwrap(), CardReply::Done);
-        assert_eq!(card_reply(&Value::Null).unwrap(), CardReply::Done);
-        let e = card_reply(&json!({ "statusCode": 400, "type": "application/vnd.microsoft.error", "value": { "code": "BadRequest", "message": "Poll is closed" } }));
+        assert_eq!(reply(json!({ "statusCode": 200, "type": "application/vnd.microsoft.card.adaptive", "value": card })).unwrap(), CardReply::Card(card));
+        assert_eq!(reply(json!({ "statusCode": 200, "type": "application/vnd.microsoft.activity.message", "value": " Obrigado! " })).unwrap(), CardReply::Message("Obrigado!".into()));
+        assert_eq!(reply(json!({ "statusCode": 200 })).unwrap(), CardReply::Done);
+        // only a body really empty is "taken, nothing to say"
+        assert_eq!(card_reply("").unwrap(), CardReply::Done);
+        assert_eq!(card_reply(" \n").unwrap(), CardReply::Done);
+        assert!(card_reply(r#"{"statusCode": 200, "value": {"type": "Adapt"#).is_err());
+        assert!(card_reply("<html>gateway</html>").is_err());
+        let e = reply(json!({ "statusCode": 400, "type": "application/vnd.microsoft.error", "value": { "code": "BadRequest", "message": "Poll is closed" } }));
         assert_eq!(e.unwrap_err().to_string(), "the app refused it (400): Poll is closed");
     }
 
