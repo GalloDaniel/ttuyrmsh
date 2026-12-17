@@ -765,7 +765,7 @@ async fn watch(http: &Client, interval: u64, since_minutes: u64, notify: bool) -
         }
     };
     // its own endpoint, so a TUI running at the same time keeps its push
-    tokio::spawn(trouter::keep_up(http.clone(), trouter::endpoint_id("endpoint_id_watch"), tokens, ptx));
+    tokio::spawn(trouter::keep_up(http.clone(), trouter::endpoint_id("endpoint_id_watch"), tokens, ptx, None));
     let mut pushed: Option<bool> = None;
     let on_push = |p: Push, pushed: &mut Option<bool>| -> bool {
         match p {

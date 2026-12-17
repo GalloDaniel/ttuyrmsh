@@ -3053,6 +3053,17 @@ listen("push", ({ payload: up }) => {
 // typing goes on; silence for a while means it stopped)
 const typing = new Map();
 
+// at the keyboard: told at most every half minute (presence: away after
+// 5 minutes without any)
+let lastActive = 0;
+for (const ev of ["keydown", "mousedown", "wheel", "focus"]) {
+  addEventListener(ev, () => {
+    if (!LIVE || Date.now() - lastActive < 30e3) return;
+    lastActive = Date.now();
+    invoke("active").catch(() => {});
+  }, { capture: true, passive: true });
+}
+
 // someone calling us: a banner while it rings; answering is in Teams web
 listen("ring", ({ payload: { name, video, conv } }) => {
   toast(video ? t("📞 {0} is calling you (video): answer in Teams", { 0: name }) : t("📞 {0} is calling you: answer in Teams", { 0: name }));

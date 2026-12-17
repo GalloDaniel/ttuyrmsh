@@ -49,7 +49,14 @@ pub struct Connection {
     /// skype token, endpoint id, and when it was last made
     ring: (String, String, String, Option<Instant>),
     http: Client,
+    /// whether the user is at the keyboard, told to presence over the
+    /// socket (`user.activity`) when it changes; `None`: not told
+    pub activity: Option<tokio::sync::watch::Receiver<bool>>,
+    told: Option<bool>,
 }
+
+/// No key or click for this long: away, as Teams.
+pub const IDLE_AFTER: Duration = Duration::from_secs(5 * 60);
 
 /// How often the calls registration (ttl one hour) is made again.
 const RING_RENEW: Duration = Duration::from_secs(40 * 60);
@@ -219,7 +226,7 @@ impl Connection {
         let tcp = tcp(&host, 443).await.context("push: reaching the socket")?;
         let (ws, _) = tokio_tungstenite::client_async_tls(url, tcp).await.context("push: opening the socket")?;
         let surl = alloc["surl"].as_str().ok_or_else(|| anyhow!("push: no endpoint path"))?.to_string();
-        let mut c = Self { ws, surl, seq: 0, last_frame: Instant::now(), last_sent: Instant::now(), ring: Default::default(), http: http.clone() };
+        let mut c = Self { ws, surl, seq: 0, last_frame: Instant::now(), last_sent: Instant::now(), ring: Default::default(), http: http.clone(), activity: None, told: None };
 
         // 1:: then authenticate, until trouter.connected
         let auth = json!({
@@ -287,6 +294,12 @@ impl Connection {
                 // an old token: a new connection brings a fresh one
                 register(&self.http.clone(), &registrar, &token, &ring_registration(&epid, &self.surl)).await.context("push: renewing the calls registration")?;
             }
+            let active = self.activity.as_ref().map(|a| *a.borrow());
+            if active.is_some() && active != self.told {
+                let state = if active == Some(true) { "active" } else { "inactive" };
+                self.event(&json!({ "name": "user.activity", "args": [{ "state": state, "cv": new_endpoint_id() }] })).await?;
+                self.told = active;
+            }
             if self.last_sent.elapsed() > PING_EVERY {
                 self.event(&json!({ "name": "ping" })).await?;
             }
@@ -353,7 +366,7 @@ pub enum Push {
 /// Keeps a push connection up while `tx` has a receiver: reconnects with
 /// a backoff (5 s doubling to 5 min). `tokens` gives a fresh (skype token,
 /// ic3 token) for each attempt.
-pub async fn keep_up<F, Fut>(http: Client, epid: String, mut tokens: F, tx: tokio::sync::mpsc::UnboundedSender<Push>)
+pub async fn keep_up<F, Fut>(http: Client, epid: String, mut tokens: F, tx: tokio::sync::mpsc::UnboundedSender<Push>, activity: Option<tokio::sync::watch::Receiver<bool>>)
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<(String, String)>>,
@@ -367,6 +380,7 @@ where
         let why = match conn {
             Ok(mut c) => {
                 backoff = Duration::from_secs(5);
+                c.activity = activity.clone();
                 if tx.send(Push::Up(c.surl.clone())).is_err() {
                     return;
                 }

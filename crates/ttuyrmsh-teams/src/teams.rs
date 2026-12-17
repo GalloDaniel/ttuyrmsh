@@ -364,6 +364,49 @@ pub async fn subscribe_presence(http: &Client, session: &mut Session, epid: &str
     Ok(())
 }
 
+/// Makes this push endpoint one of your devices for presence, as Teams
+/// web does: while it is connected you show as available, and as away
+/// once [`crate::trouter::Connection`] reports you idle (`user.activity`
+/// over the socket: "Transport" reporting). Made again on each connection.
+pub async fn presence_endpoint(http: &Client, session: &mut Session, epid: &str) -> Result<()> {
+    let token = session.token_for(http, PRESENCE_RESOURCE).await?;
+    let resp = http
+        .put("https://presence.teams.microsoft.com/v1/me/endpoints/")
+        .bearer_auth(&token)
+        .header("x-ms-endpoint-id", epid)
+        .header("x-ms-client-user-agent", "Teams-V2-Web")
+        .header("x-ms-correlation-id", crate::trouter::new_endpoint_id())
+        .header("x-ms-client-version", "49/25113001312")
+        .json(&endpoint_body(epid))
+        .send()
+        .await?;
+    let status = resp.status();
+    if !status.is_success() {
+        bail!("presence endpoint: HTTP {status}: {}", resp.text().await.unwrap_or_default());
+    }
+    Ok(())
+}
+
+/// No longer one of your devices (on quitting): presence stops counting it
+/// at once, not when the connection is found dead.
+pub async fn presence_endpoint_gone(http: &Client, session: &mut Session, epid: &str) -> Result<()> {
+    let token = session.token_for(http, PRESENCE_RESOURCE).await?;
+    http.delete(format!("https://presence.teams.microsoft.com/v1/me/endpoints/{epid}"))
+        .bearer_auth(&token)
+        .header("x-ms-endpoint-id", epid)
+        .header("x-ms-client-user-agent", "Teams-V2-Web")
+        .header("x-ms-correlation-id", crate::trouter::new_endpoint_id())
+        .header("x-ms-client-version", "49/25113001312")
+        .send()
+        .await?
+        .error_for_status()?;
+    Ok(())
+}
+
+fn endpoint_body(epid: &str) -> Value {
+    json!({ "id": epid, "availability": "Available", "activity": "Available", "activityReporting": "Transport", "deviceType": "Web" })
+}
+
 fn subscription_body(surl: &str, mris: &[String]) -> Value {
     let add: Vec<Value> = mris.iter().map(|m| json!({ "mri": m })).collect();
     json!({
@@ -437,6 +480,12 @@ async fn get(http: &Client, url: &str, token: &str) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_presence_device() {
+        let b = endpoint_body("ep");
+        assert_eq!((b["id"].as_str(), b["activityReporting"].as_str(), b["deviceType"].as_str()), (Some("ep"), Some("Transport"), Some("Web")));
+    }
 
     #[test]
     fn the_organizations_emoji() {

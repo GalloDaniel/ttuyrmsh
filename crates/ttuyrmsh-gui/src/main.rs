@@ -614,6 +614,7 @@ fn main() {
             live::emoji,
             live::custom_emoji,
             live::link_preview,
+            live::active,
         ])
         .plugin(tauri_plugin_dialog::init())
         .register_asynchronous_uri_scheme_protocol("media", |ctx, req, responder| {
@@ -641,8 +642,14 @@ fn main() {
             live::start(a.handle().clone());
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("ttuyrmsh-gui");
+        .build(tauri::generate_context!())
+        .expect("ttuyrmsh-gui")
+        .run(|h, ev| {
+            // no longer one of your devices: presence moves on at once
+            if let tauri::RunEvent::Exit = ev {
+                live::leaving(h);
+            }
+        });
 }
 
 #[cfg(test)]

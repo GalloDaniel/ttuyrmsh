@@ -68,6 +68,8 @@ pub(crate) struct Backend {
     presence: std::sync::Mutex<(Option<String>, std::collections::HashSet<String>)>,
     /// Teams' media service for this account (the organization's emoji)
     pub(crate) ams: Option<String>,
+    /// the last key, click or scroll in the window (ms; 0: none yet)
+    last_input_ms: std::sync::atomic::AtomicU64,
     /// the organization's emoji, once asked: (key, name, picture)
     custom: tokio::sync::OnceCell<Vec<(String, String, String)>>,
 }
@@ -109,6 +111,7 @@ pub fn backend() -> Option<Arc<Backend>> {
     Some(Arc::new(Backend {
         ams,
         custom: Default::default(),
+        last_input_ms: Default::default(),
         http: chatsvc::http_client(),
         session: Mutex::new(session),
         wake: Notify::new(),
@@ -388,6 +391,29 @@ pub async fn link_preview(h: AppHandle, url: String) -> Result<Option<ttuyrmsh_c
     Ok(card)
 }
 
+/// The page saw a key, click or scroll (at most every half minute).
+#[tauri::command]
+pub fn active(h: AppHandle) {
+    if let Some(b) = h.state::<App>().live.get() {
+        b.last_input_ms.store(chrono::Utc::now().timestamp_millis() as u64, Ordering::Relaxed);
+    }
+}
+
+/// On quitting: this app is no longer one of your devices for presence.
+pub fn leaving(h: &AppHandle) {
+    let Some(b) = h.state::<App>().live.get().cloned() else { return };
+    if !b.pushed.load(Ordering::Relaxed) {
+        return;
+    }
+    let _ = tauri::async_runtime::block_on(async move {
+        let gone = async {
+            let mut s = b.session.lock().await;
+            teams::presence_endpoint_gone(&b.http, &mut s, &trouter::endpoint_id(ENDPOINT)).await
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(3), gone).await
+    });
+}
+
 /// The composer is being typed in (the page sends this every few seconds
 /// at most): Teams shows "typing…" to the others.
 #[tauri::command]
@@ -413,7 +439,25 @@ async fn push(h: AppHandle, b: Arc<Backend>) {
             }
         }
     };
-    tauri::async_runtime::spawn(trouter::keep_up(b.http.clone(), trouter::endpoint_id(ENDPOINT), tokens, tx));
+    // at the keyboard or not (input in the window in the last 5 minutes):
+    // presence shows you available or away, as Teams does
+    let (atx, arx) = tokio::sync::watch::channel(true);
+    {
+        let b = b.clone();
+        let opened = chrono::Utc::now().timestamp_millis() as u64;
+        tauri::async_runtime::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+                let last = b.last_input_ms.load(Ordering::Relaxed).max(opened);
+                let idle = (chrono::Utc::now().timestamp_millis() as u64).saturating_sub(last) >= trouter::IDLE_AFTER.as_millis() as u64;
+                atx.send_if_modified(|a| std::mem::replace(a, !idle) != !idle);
+                if atx.is_closed() {
+                    break;
+                }
+            }
+        });
+    }
+    tauri::async_runtime::spawn(trouter::keep_up(b.http.clone(), trouter::endpoint_id(ENDPOINT), tokens, tx, Some(arx)));
     while let Some(p) = rx.recv().await {
         match p {
             Push::Up(surl) => {
@@ -429,6 +473,14 @@ async fn push(h: AppHandle, b: Arc<Backend>) {
                     Err(_) => Vec::new(),
                 };
                 b.follow_presence(&all);
+                // and this connection is one of your devices
+                let b = b.clone();
+                tauri::async_runtime::spawn(async move {
+                    let mut s = b.session.lock().await;
+                    if let Err(e) = teams::presence_endpoint(&b.http, &mut s, &trouter::endpoint_id(ENDPOINT)).await {
+                        eprintln!("ttuyrmsh-gui: presence device: {e:#}");
+                    }
+                });
             }
             Push::Down(why) => {
                 b.pushed.store(false, Ordering::Relaxed);

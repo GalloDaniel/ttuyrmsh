@@ -773,7 +773,26 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
                 anyhow::Ok((s.skype_token.clone(), ic3))
             }
         };
-        tokio::spawn(trouter::keep_up(backend.http.clone(), trouter::endpoint_id(ENDPOINT), tokens, ptx));
+        // at the keyboard or not (a key or click in the last 5 minutes):
+        // presence shows you available or away, as Teams does
+        let (atx, arx) = tokio::sync::watch::channel(true);
+        {
+            let b = backend.clone();
+            let opened = chrono::Utc::now().timestamp_millis() as u64;
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_secs(15)).await;
+                    // no key yet: since it opened
+                    let last = b.last_input_ms.load(std::sync::atomic::Ordering::Relaxed).max(opened);
+                    let idle = (chrono::Utc::now().timestamp_millis() as u64).saturating_sub(last) >= trouter::IDLE_AFTER.as_millis() as u64;
+                    atx.send_if_modified(|a| std::mem::replace(a, !idle) != !idle);
+                    if atx.is_closed() {
+                        break;
+                    }
+                }
+            });
+        }
+        tokio::spawn(trouter::keep_up(backend.http.clone(), trouter::endpoint_id(ENDPOINT), tokens, ptx, Some(arx)));
         let backend = backend.clone();
         let tx = tx.clone();
         tokio::spawn(async move {
@@ -791,6 +810,12 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
                             Err(_) => Vec::new(),
                         };
                         backend.follow_presence(all);
+                        // and this connection is one of your devices
+                        let b = backend.clone();
+                        tokio::spawn(async move {
+                            let mut s = b.session.lock().await;
+                            let _ = teams::presence_endpoint(&b.http, &mut s, &trouter::endpoint_id(ENDPOINT)).await;
+                        });
                         tx.send(Msg::Push(None))
                     }
                     Push::Down(why) => {
@@ -1005,6 +1030,14 @@ pub async fn run(http: Client, notify: bool, mouse: bool, stats: bool, backfill:
     set_mouse(false);
     write_raw(TITLE_POP);
     ratatui::restore();
+    // no longer one of your devices: presence moves on at once
+    if app.backend.pushed.load(std::sync::atomic::Ordering::Relaxed) {
+        let gone = async {
+            let mut s = app.backend.session.lock().await;
+            teams::presence_endpoint_gone(&app.backend.http, &mut s, &ttuyrmsh_core::trouter::endpoint_id(ENDPOINT)).await
+        };
+        let _ = tokio::time::timeout(Duration::from_secs(3), gone).await;
+    }
     result
 }
 
