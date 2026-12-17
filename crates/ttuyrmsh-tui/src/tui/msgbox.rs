@@ -1320,7 +1320,7 @@ impl App {
             let result = async {
                 let client = b.client().await?;
                 if let Some((people, topic)) = &group {
-                    let mut all = vec![me];
+                    let mut all = vec![me.clone()];
                     all.extend(people.iter().cloned());
                     let id = client.create_group(&all, topic.as_deref()).await?;
                     let _ = tx.send(Msg::Created(conv.clone(), id.clone()));
@@ -1328,6 +1328,12 @@ impl App {
                 }
                 let mut html = html;
                 let mut files = Vec::new();
+                // a file is shared with the people in the chat
+                let readers = if attachments.iter().any(|(_, image)| !image) {
+                    ttuyrmsh_core::share::readers(&client.thread_info(&conv).await?.members, &me)
+                } else {
+                    Vec::new()
+                };
                 for (p, image) in &attachments {
                     let bytes = std::fs::read(p).with_context(|| format!("reading {}", p.display()))?;
                     let file = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
@@ -1337,7 +1343,7 @@ impl App {
                     } else {
                         // the lock only for the token: the upload may take long
                         let token = b.session.lock().await.token_for(&b.http, ttuyrmsh_core::share::GRAPH_RESOURCE).await?;
-                        files.push(ttuyrmsh_core::share::file(&b.http, &token, &file, bytes).await?);
+                        files.push(ttuyrmsh_core::share::file(&b.http, &token, &file, bytes, &readers).await?);
                     }
                 }
                 let mut props = json!({ "importance": "", "subject": "", "mentions": mentions });

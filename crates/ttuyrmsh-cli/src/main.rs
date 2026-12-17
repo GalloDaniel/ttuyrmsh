@@ -146,7 +146,7 @@ enum Cmd {
     Send {
         chat: String,
         /// Attach a file; repeat for more. Images show in the message; other
-        /// files go to your OneDrive, shared with your organization (as Teams does)
+        /// files go to your OneDrive, readable by the people in the chat (as Teams does)
         #[arg(long = "file", short = 'f')]
         files: Vec<std::path::PathBuf>,
         /// Leave it to Teams' scheduled send: "10:00", "amanhã 9h",
@@ -493,19 +493,23 @@ async fn send(http: &Client, chat: &str, text: &str, files: &[std::path::PathBuf
     let id = resolve_chat(chat)?;
     let mut body = if text.trim().is_empty() { String::new() } else { html::from_markdown(text) };
     let mut shared = Vec::new();
+    let client = client_for(http, &s);
+    let mut readers: Option<Vec<String>> = None;
     for f in files {
         let bytes = std::fs::read(f).with_context(|| format!("reading {}", f.display()))?;
         let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
         if ttuyrmsh_core::upload::image_kind(&bytes).is_some() {
             body.push_str(&ttuyrmsh_core::upload::image(http, &s, &id, &name, bytes).await?);
         } else {
-            // other files: your OneDrive, shared with the organization
+            // other files: your OneDrive, the people in the chat may read them
+            if readers.is_none() {
+                readers = Some(ttuyrmsh_core::share::readers(&client.thread_info(&id).await?.members, &s.me));
+            }
             let token = s.token_for(http, ttuyrmsh_core::share::GRAPH_RESOURCE).await?;
             eprintln!("uploading {name}…");
-            shared.push(ttuyrmsh_core::share::file(http, &token, &name, bytes).await?);
+            shared.push(ttuyrmsh_core::share::file(http, &token, &name, bytes, readers.as_deref().unwrap_or_default()).await?);
         }
     }
-    let client = client_for(http, &s);
     let props = if shared.is_empty() {
         serde_json::json!({})
     } else {

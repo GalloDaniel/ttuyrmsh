@@ -387,7 +387,7 @@ struct App {
     reply_to: Option<Message>,
     /// images to send with the next message (files: only paths in RAM)
     /// (path, is an image): images show in the message, other files go to
-    /// OneDrive, shared with the organization
+    /// OneDrive, readable by the people in the chat
     attachments: Vec<(std::path::PathBuf, bool)>,
     /// what was being written in the other chats, as Teams keeps it
     drafts: HashMap<String, Draft>,
@@ -1211,7 +1211,7 @@ impl App {
             Msg::Attach(Err(e)) => self.status = format!("{e:#}"),
             Msg::Chosen(Ok(Some(files))) => {
                 if files.iter().any(|(_, image)| !image) {
-                    self.status = "📎 attached: files other than images go to your OneDrive, shared with your organization · Backspace (empty box) removes".into();
+                    self.status = "📎 attached: files other than images go to your OneDrive, readable by the people in the chat · Backspace (empty box) removes".into();
                 }
                 self.attachments.extend(files);
             }
@@ -1470,7 +1470,7 @@ impl App {
                 if self.editing.is_none() {
                     if let Some(paths) = crate::util::pasted_files(&text) {
                         if paths.iter().any(|(_, image)| !image) {
-                            self.status = "📎 attached: files other than images go to your OneDrive, shared with your organization · Backspace (empty box) removes".into();
+                            self.status = "📎 attached: files other than images go to your OneDrive, readable by the people in the chat · Backspace (empty box) removes".into();
                         }
                         self.attachments.extend(paths);
                         return;

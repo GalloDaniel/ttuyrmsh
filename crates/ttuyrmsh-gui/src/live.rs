@@ -246,18 +246,23 @@ pub async fn send(
     let people: Vec<html::Mention> = people.into_iter().map(|p| html::Mention { name: p.name, mri: p.mri, contact: false }).collect();
     let (mut body, mentions) = html::with_mentions(&body, &people);
     let s = fresh_session(&b).await?;
+    let client = b.client(&app).await.map_err(err)?;
     let mut files = Vec::new();
+    let mut readers: Option<Vec<String>> = None;
     for a in &attachments {
         let bytes = std::fs::read(&a.path).map_err(|e| format!("reading {}: {e}", a.name))?;
         if a.image && ttuyrmsh_core::upload::image_kind(&bytes).is_some() {
             body.push_str(&ttuyrmsh_core::upload::image(&b.http, &s, &conv, &a.name, bytes).await.map_err(err)?);
         } else {
             // the lock only for the token: the upload may take long
+            // shared with the people in the chat
+            if readers.is_none() {
+                readers = Some(share::readers(&client.thread_info(&conv).await.map_err(err)?.members, &app.me));
+            }
             let token = b.session.lock().await.token_for(&b.http, share::GRAPH_RESOURCE).await.map_err(err)?;
-            files.push(share::file(&b.http, &token, &a.name, bytes).await.map_err(err)?);
+            files.push(share::file(&b.http, &token, &a.name, bytes, readers.as_deref().unwrap_or_default()).await.map_err(err)?);
         }
     }
-    let client = b.client(&app).await.map_err(err)?;
     if let Some(at) = at_ms {
         let at = chrono::DateTime::from_timestamp_millis(at).ok_or("a bad time")?;
         let id = client.schedule(&conv, &app.me, &s.display_name, &body, &mentions, &cmid, at).await.map_err(err)?;

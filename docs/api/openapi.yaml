@@ -872,7 +872,7 @@ paths:
       responses: { "201": { description: The event, with its join link. } }
 
   # Sending a file that is not a picture, as Teams does: into the chat
-  # files folder of your OneDrive, shared with the organization, and the
+  # files folder of your OneDrive, readable by the people in the chat, and the
   # message carries it in properties.files (FileEntry). The steps below in
   # order; x-ttuyrmsh: share::file.
 
@@ -937,18 +937,37 @@ paths:
         - { name: $select, in: query, schema: { type: string }, example: "id,name,webUrl,sharepointIds" }
       responses: { "200": { description: "driveItem with sharepointIds { listItemUniqueId, siteId }" } }
 
-  /v1.0/me/drive/items/{item}/createLink:
+  /v1.0/me/drive/items/{item}/invite:
     servers: [{ url: https://graph.microsoft.com }]
     parameters: [{ name: item, in: path, required: true, schema: { type: string } }]
     post:
       tags: [Graph (documented)]
-      summary: "4. Share it: people in the organization can open and edit it, as with a file sent from Teams"
+      summary: "4. Share it: the people in the chat may read it, nobody else, as the Teams web client does"
+      description: >-
+        Recipients are the chat's members but you, by AAD object id (the guid
+        of 8:orgid:<guid>); members without one (personal accounts, bots) are
+        left out. In Notes, yourself: the answer still carries a link. No mail
+        (sendInvitation false). With "Prefer: getDefaultLink" the answer holds
+        one permission with a "specific people" view link (link.scope users,
+        link.type view): its id and link.webUrl are the FileEntry's
+        fileInfo.shareId and shareUrl, link.scope its permissionScope. The web
+        client sends the same body to SharePoint's own
+        {site}/_api/v2.0/sites/root/items/{listItemUniqueId}/driveItem/invite.
       x-ttuyrmsh: share::file
       security: [{ aad: [] }]
+      parameters:
+        - { name: Prefer, in: header, schema: { type: string }, example: getDefaultLink }
       requestBody:
-        content: { application/json: { example: { type: edit, scope: organization } } }
-      externalDocs: { url: https://learn.microsoft.com/graph/api/driveitem-createlink }
-      responses: { "200": { description: "permission { id, link { webUrl } }: FileEntry's fileInfo.shareId and shareUrl" } }
+        content:
+          application/json:
+            example: { recipients: [{ objectId: 00000000-0000-0000-0000-00000000b1a0 }], roles: [read], requireSignIn: true, sendInvitation: false }
+      externalDocs: { url: https://learn.microsoft.com/graph/api/driveitem-invite }
+      responses:
+        "200":
+          description: "{ value: [permission] }"
+          content:
+            application/json:
+              example: { value: [{ id: aTowIy5mfG1lbWJlcnNoaXB8YmlhQGNvbnRvc28uY29t, roles: [read], link: { scope: users, type: view, webUrl: "https://contoso-my.sharepoint.com/:x:/g/personal/ana_contoso_com/E1" } }] }
 
   /v1.0/me/drive:
     servers: [{ url: https://graph.microsoft.com }]
@@ -1083,7 +1102,7 @@ components:
         state: active
         objectUrl: https://contoso-my.sharepoint.com/personal/ana_contoso_com/Documents/Microsoft%20Teams%20Chat%20Files/Report.xlsx
         providerData: ""
-        permissionScope: organization
+        permissionScope: users
         botFileProperties: {}
         chicletBreadcrumbs: null
         filePreview: { previewUrl: "", previewWidth: 0, previewHeight: 0 }

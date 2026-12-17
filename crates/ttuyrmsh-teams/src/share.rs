@@ -1,7 +1,7 @@
 //! Sending files that are not images, as Teams does: the file goes to your
 //! OneDrive, in the chat files folder ("Microsoft Teams Chat Files", named
-//! in your language), with a link that people in your organization can open
-//! and edit; the message carries it in `properties.files`.
+//! in your language), and the people in the chat may read it, nobody else
+//! (a "specific people" link); the message carries it in `properties.files`.
 
 use anyhow::{anyhow, bail, Context, Result};
 use reqwest::Client;
@@ -19,9 +19,27 @@ const CHUNK: usize = 32 * 320 * 1024;
 /// The folder's name when it has to be made.
 const FOLDER: &str = "Microsoft Teams Chat Files";
 
-/// Uploads `bytes` as `filename` and shares it with the organization;
-/// returns the entry for the message's `files` property.
-pub async fn file(http: &Client, token: &str, filename: &str, bytes: Vec<u8>) -> Result<Value> {
+/// Who a file sent to a chat is shared with: the work-account object ids of
+/// its members but you (personal accounts and bots can't be invited, as in
+/// Teams), or yours alone in Notes or a chat with nobody else.
+pub fn readers(members: &[String], me: &str) -> Vec<String> {
+    let oid = |mri: &str| mri.strip_prefix("8:").unwrap_or(mri).strip_prefix("orgid:").filter(|o| !o.is_empty()).map(str::to_string);
+    let mine = oid(me);
+    let others: Vec<String> = members.iter().filter_map(|m| oid(m)).filter(|o| Some(o) != mine.as_ref()).collect();
+    if others.is_empty() {
+        mine.into_iter().collect()
+    } else {
+        others
+    }
+}
+
+/// Uploads `bytes` as `filename` and lets `readers` (object ids, from
+/// [`readers`]) read it; returns the entry for the message's `files`
+/// property.
+pub async fn file(http: &Client, token: &str, filename: &str, bytes: Vec<u8>, readers: &[String]) -> Result<Value> {
+    if readers.is_empty() {
+        bail!("{filename}: nobody to share it with");
+    }
     if bytes.len() > MAX_BYTES {
         bail!("{filename}: file too big (over {} MB)", MAX_BYTES / 1024 / 1024);
     }
@@ -30,16 +48,28 @@ pub async fn file(http: &Client, token: &str, filename: &str, bytes: Vec<u8>) ->
     let id = item["id"].as_str().ok_or_else(|| anyhow!("upload: no item id"))?;
     // what the message needs: SharePoint ids and addresses
     let item: Value = get(http, token, &format!("{GRAPH}/me/drive/items/{id}?$select=id,name,webUrl,sharepointIds")).await?;
-    let link: Value = send_json(
-        http.post(format!("{GRAPH}/me/drive/items/{id}/createLink"))
+    // as the Teams web client: the members may read it, no mail; the answer
+    // carries a "specific people" view link for the message
+    let answer: Value = send_json(
+        http.post(format!("{GRAPH}/me/drive/items/{id}/invite"))
             .bearer_auth(token)
-            .json(&json!({ "type": "edit", "scope": "organization" })),
+            .header("Prefer", "getDefaultLink")
+            .json(&invite_body(readers)),
         "sharing the file",
     )
     .await?;
+    let link = answer["value"][0].clone();
+    if link.is_null() {
+        bail!("sharing the file: no permission in the answer");
+    }
     let drive: Value = get(http, token, &format!("{GRAPH}/me/drive?$select=webUrl")).await?;
     let site = site_url(drive["webUrl"].as_str().unwrap_or(""));
     Ok(entry(&item, &link, &site))
+}
+
+fn invite_body(readers: &[String]) -> Value {
+    let recipients: Vec<Value> = readers.iter().map(|o| json!({ "objectId": o })).collect();
+    json!({ "recipients": recipients, "roles": ["read"], "requireSignIn": true, "sendInvitation": false })
 }
 
 /// The entry Teams puts in `properties.files` for a shared OneDrive file.
@@ -61,7 +91,7 @@ fn entry(item: &Value, link: &Value, site: &str) -> Value {
         "state": "active",
         "objectUrl": url,
         "providerData": "",
-        "permissionScope": "organization",
+        "permissionScope": link["link"]["scope"].as_str().filter(|s| !s.is_empty()).unwrap_or("users"),
         "botFileProperties": {},
         "chicletBreadcrumbs": null,
         "filePreview": { "previewUrl": "", "previewWidth": 0, "previewHeight": 0 },
@@ -258,20 +288,36 @@ mod tests {
     }
 
     #[test]
+    fn shared_with_the_chat_only() {
+        let me = "8:orgid:me";
+        let members = ["8:orgid:me".to_string(), "8:orgid:ana".into(), "8:live:bia".into(), "8:orgid:caio".into()];
+        assert_eq!(readers(&members, me), ["ana", "caio"]);
+        // Notes, or nobody else with a work account: only you
+        assert_eq!(readers(&[], me), ["me"]);
+        assert_eq!(readers(&["8:live:bia".into()], me), ["me"]);
+        let body = invite_body(&readers(&members, me));
+        assert_eq!(body["recipients"], json!([{ "objectId": "ana" }, { "objectId": "caio" }]));
+        assert_eq!(body["roles"], json!(["read"]));
+        assert_eq!(body["sendInvitation"], false);
+        assert_eq!(body["requireSignIn"], true);
+    }
+
+    #[test]
     fn entry_as_teams_sends_it() {
         let item = json!({
             "id": "01X", "name": "Relatório Q3.XLSX",
             "webUrl": "https://c-my.sharepoint.com/personal/a_c_com/Documents/Chat/Relat%C3%B3rio%20Q3.XLSX",
             "sharepointIds": { "listItemUniqueId": "u-1", "siteId": "s-1" },
         });
-        let link = json!({ "id": "p-1", "link": { "webUrl": "https://c-my.sharepoint.com/:x:/g/personal/a_c_com/E1" } });
+        let link = json!({ "id": "p-1", "roles": ["read"], "link": { "scope": "users", "type": "view", "webUrl": "https://c-my.sharepoint.com/:x:/g/personal/a_c_com/E1" } });
         let site = site_url("https://c-my.sharepoint.com/personal/a_c_com/Documents");
         assert_eq!(site, "https://c-my.sharepoint.com/personal/a_c_com/");
         let e = entry(&item, &link, &site);
         assert_eq!(e["fileType"], "xlsx");
         assert_eq!(e["id"], "u-1");
         assert_eq!(e["itemid"], "u-1");
-        assert_eq!(e["permissionScope"], "organization");
+        assert_eq!(e["permissionScope"], "users");
+        assert_eq!(e["fileInfo"]["shareUrl"], "https://c-my.sharepoint.com/:x:/g/personal/a_c_com/E1");
         assert_eq!(e["fileInfo"]["shareId"], "p-1");
         assert_eq!(e["fileInfo"]["siteUrl"], e["baseUrl"]);
         assert!(e["fileInfo"]["fileUrl"].as_str().unwrap().starts_with(e["baseUrl"].as_str().unwrap()));
