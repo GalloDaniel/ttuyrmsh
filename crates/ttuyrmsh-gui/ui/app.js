@@ -134,7 +134,7 @@ function drawStrip() {
   saved.classList.toggle("on", side === "saved");
   saved.addEventListener("click", () => toggleSide("saved"));
   const all = [saved];
-  if (mentions.length || side === "mentions") {
+  if (mentionsNew || side === "mentions") {
     const b = stripButton(t("Mentions"), icon("at"), mentionsNew);
     b.classList.add("strip-mentions");
     b.classList.toggle("on", side === "mentions");
@@ -1118,7 +1118,8 @@ function drawSide(kind, items, empty) {
   $("side").replaceChildren(head, list);
 }
 
-// -- mentions of you, from Activity (activity.js tells of every change)
+// -- mentions of you not seen yet, as Teams' (Activity keeps the others;
+// activity.js tells of every change)
 let mentions = [], mentionsNew = 0;
 
 function setMentions(list) {
@@ -1132,7 +1133,8 @@ function setMentions(list) {
 function drawMentions() {
   if (side !== "mentions") return;
   const top = $("side").querySelector("ul")?.scrollTop || 0;
-  const items = mentions.map((a) => {
+  // the one opened from here stays until another is, or the column closes
+  const items = mentions.filter((a) => feedUnread(a) || sideOn === a.id).map((a) => {
     const c = chats.find((x) => x.id === a.conv);
     const kind = c ? c.kind : /@unq\.gbl\.spaces$/.test(a.conv || "") ? "one" : "group";
     const title = (c && c.title) || a.title || a.name;
@@ -1166,7 +1168,7 @@ function setReminders(list) {
 }
 function quickRows() {
   const shut = localStorage.getItem("quickShut") === "1";
-  const has = { mentions: mentions.length > 0 || side === "mentions", saved: savedIds.size > 0 || side === "saved", reminders: remindersOpen > 0 || panel === "reminders" };
+  const has = { mentions: mentionsNew > 0 || side === "mentions", saved: savedIds.size > 0 || side === "saved", reminders: remindersOpen > 0 || panel === "reminders" };
   $("quick-head").classList.toggle("shut", shut);
   $("row-mentions").hidden = shut || !has.mentions;
   $("row-saved").hidden = shut || !has.saved;

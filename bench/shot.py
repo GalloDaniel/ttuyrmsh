@@ -142,7 +142,7 @@ MOCK = """
         const d = data.messages["19:design@thread.v2"], now = (window.__t0 ??= Date.now());
         const a = (o) => ({ id: String(o.at_ms), sub: "", conv: "19:design@thread.v2", msg: String(d[4].id), title: "Design review", name: "Ana Souza", count: 1, preview: "Vou testar no meu notebook à tarde.", read: true, emoji: null, picture: null, start_ms: null, event: null, ...o });
         return { seen_ms: now - 7200e3, items: [
-          a({ at_ms: now - 600e3, kind: "mention", sub: "person", name: "Bia Rocha", preview: "Ana Souza, 250 MB com tudo ligado", read: false }),
+          a({ at_ms: now - 600e3, kind: "mention", sub: "person", msg: String(d[11].id), name: "Bia Rocha", preview: "Ana Souza, 250 MB com tudo ligado", read: false }),
           a({ at_ms: now - 1500e3, kind: "reaction", sub: "heart", emoji: "❤️", conv: "19:ana_me@unq.gbl.spaces", title: "Ana Souza", preview: "Combinado, te mando até amanhã", read: false }),
           a({ at_ms: now - 3000e3, kind: "reaction", sub: "like", emoji: "👍", name: "Caio Lima", count: 3, read: false }),
           a({ at_ms: now - 3 * 3600e3, kind: "mention", sub: "everyone", name: "Caio Lima", preview: "Todos", title: "Weekly sync", conv: "19:meeting_x@thread.v2" }),

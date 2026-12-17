@@ -772,8 +772,9 @@ there when the other needs it. Checked items are done in the GUI.
       sync's chat list brings the stream's `version`, so nothing more is
       polled: the feed is read at start and when that moves. The bell
       counts what came since you last looked, here or in Teams (its
-      `consumptionhorizon`'s second field). Its mentions are also a quick
-      view over the chats, in Saved's column, with the unread count
+      `consumptionhorizon`'s second field). Its mentions not seen yet are
+      also a quick view over the chats, in Saved's column; with none, the
+      view goes away, as in Teams
 - [x] The chat list and the calendar go up to the window's top (the search,
       the bell and your picture are over the conversation) and fold to
       strips, each with its button in its header. The chats' strip has
