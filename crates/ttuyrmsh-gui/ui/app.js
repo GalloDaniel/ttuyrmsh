@@ -484,6 +484,21 @@ $("jump").addEventListener("click", async () => {
 
 // a reply's quote goes to the message it quotes (older pages come from
 // Teams until it shows)
+// a mentioned name opens their card, as Teams ("8:": a person, not "everyone")
+const mentioned = (span) => {
+  const row = span.closest(".msg");
+  const who = row && row.msg && (row.msg.mentions || []).find(([item]) => item === span.dataset.item);
+  return who && who[1].startsWith("8:") ? who[1] : null;
+};
+$("msgs").addEventListener("click", (e) => {
+  const span = e.target.closest(".body .mention[data-item]");
+  const mri = span && getSelection().isCollapsed && mentioned(span);
+  if (mri) profileCard(mri);
+});
+$("msgs").addEventListener("mouseover", (e) => {
+  const span = e.target.closest(".body .mention[data-item]");
+  if (span && mentioned(span)) span.classList.add("link");
+});
 $("msgs").addEventListener("click", (e) => {
   const q = e.target.closest("blockquote.quote[data-mid]");
   if (q && !e.target.closest("a")) jumpTo(Number(q.dataset.mid));
