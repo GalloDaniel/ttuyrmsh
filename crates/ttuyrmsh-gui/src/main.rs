@@ -272,7 +272,13 @@ pub(crate) fn row(app: &App, m: &Message) -> Option<MessageRow> {
         sender_mri: mri.to_string(),
         mine: mri == app.me,
         ms: m.sort_key().0,
-        html: if deleted || event.is_some() { String::new() } else { sanitize(&body) },
+        html: if deleted || event.is_some() {
+            String::new()
+        } else {
+            // some clients write "Display Name" as a quote's author: the person is in the MRI
+            let name_of = |q: &str| if q == app.me { Some("You".to_string()) } else { names.get(q).map(str::to_string) };
+            sanitize(&ttuyrmsh_core::html::name_quote_authors(&body, name_of))
+        },
         edited: m.is_edited(),
         deleted,
         reactions: m

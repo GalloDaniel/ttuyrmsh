@@ -98,10 +98,7 @@ pub const TYPING_FRAME_MS: u64 = 220;
 
 /// A reply quote's author that is not a name: some Teams clients send the
 /// literal "Display Name".
-pub fn placeholder_author(author: &str) -> bool {
-    let a = author.trim();
-    a.is_empty() || a.eq_ignore_ascii_case("display name")
-}
+pub use html::placeholder_author;
 
 /// A link to a person (`person:<mri>`): a click opens your chat with them.
 pub const PERSON_LINK: &str = "person:";

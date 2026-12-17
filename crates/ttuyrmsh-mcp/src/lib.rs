@@ -242,7 +242,15 @@ impl Server {
         let me = self.session.me.as_str();
         let content = m.card_html().or_else(|| m.content.clone()).unwrap_or_default();
         let (reply, body) = match html::split_reply(&content) {
-            Some((q, rest)) => (Some(json!({ "message_id": q.message_id, "from": q.author, "text": q.text })), rest),
+            Some((q, rest)) => {
+                // some clients write "Display Name": the person is in the MRI
+                let from = match q.author_mri.as_deref() {
+                    Some(mri) if html::placeholder_author(&q.author) && mri == me => "me".to_string(),
+                    Some(mri) if html::placeholder_author(&q.author) => self.names.get(mri).unwrap_or("someone").to_string(),
+                    _ => q.author,
+                };
+                (Some(json!({ "message_id": q.message_id, "from": from, "text": q.text })), rest)
+            }
             None => (None, content),
         };
         json!({

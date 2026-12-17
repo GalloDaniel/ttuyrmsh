@@ -118,6 +118,58 @@ pub struct ReplyQuote {
     pub text: String,
 }
 
+/// Whether a quote's author is a stand-in for the name: empty, or the
+/// "Display Name" some Teams clients write (the person is then only in the
+/// `<strong>`'s MRI).
+pub fn placeholder_author(author: &str) -> bool {
+    let a = author.trim();
+    a.is_empty() || a.eq_ignore_ascii_case("display name")
+}
+
+/// The HTML with the author of each reply quote named when it is a
+/// placeholder: `name` gives the name for the MRI in the quote, else
+/// "someone".
+pub fn name_quote_authors(html: &str, name: impl Fn(&str) -> Option<String>) -> String {
+    if !html.contains("schema.skype.com/Reply") {
+        return html.to_string();
+    }
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(start) = rest.find("<blockquote") {
+        let Some(open_end) = rest[start..].find('>').map(|i| start + i) else { break };
+        let Some(close) = rest[open_end..].find("</blockquote>").map(|i| open_end + i) else { break };
+        out.push_str(&rest[..=open_end]);
+        let inner = &rest[open_end + 1..close];
+        let strong = inner.find("<strong").and_then(|a| {
+            let tag_end = a + inner[a..].find('>')?;
+            let text_end = tag_end + inner[tag_end..].find("</strong>")?;
+            Some((a, tag_end, text_end))
+        });
+        match strong {
+            Some((a, tag_end, text_end))
+                if rest[start..open_end].contains("schema.skype.com/Reply") && placeholder_author(&to_plain(&inner[tag_end + 1..text_end])) =>
+            {
+                let who = attr(&inner[a..tag_end], "itemid").and_then(&name).unwrap_or_else(|| "someone".to_string());
+                out.push_str(&inner[..=tag_end]);
+                out.push_str(&escape(&who));
+                out.push_str(&inner[text_end..]);
+            }
+            _ => out.push_str(inner),
+        }
+        rest = &rest[close..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The MRIs a message's reply quotes stand for with a placeholder author.
+pub fn placeholder_quote_mris(html: &str) -> Vec<String> {
+    match split_reply(html) {
+        Some((q, _)) if placeholder_author(&q.author) => q.author_mri.into_iter().collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// The reply quote block of a message, as sent (`<blockquote …>…</blockquote>`).
 pub fn reply_block(html: &str) -> Option<&str> {
     let start = html.find("<blockquote")?;
@@ -1034,6 +1086,27 @@ pub fn teams_emoji(html: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn placeholder_quote_authors_get_a_name() {
+        let quote = r#"<blockquote itemscope itemtype="http://schema.skype.com/Reply" itemid="1"><strong itemprop="mri" itemid="8:orgid:ana">Display Name</strong><span itemprop="time" itemid="1"></span><p itemprop="preview">deploy hoje?</p></blockquote>
+<p>só depois do almoço</p>"#;
+        let names = |m: &str| (m == "8:orgid:ana").then(|| "Ana & Bia".to_string());
+        let named = name_quote_authors(quote, names);
+        assert!(named.contains(r#"itemid="8:orgid:ana">Ana &amp; Bia</strong>"#), "{named}");
+        assert_eq!(split_reply(&named).unwrap().0.author, "Ana & Bia");
+        assert!(named.ends_with("<p>só depois do almoço</p>"));
+        // nobody known: "someone", never "Display Name"
+        assert!(name_quote_authors(quote, |_| None).contains(">someone</strong>"));
+        // a written author, a forward and plain HTML stay as they are
+        let written = quote.replace("Display Name", "Caio");
+        assert_eq!(name_quote_authors(&written, names), written);
+        let forward = r#"<blockquote itemtype="http://schema.skype.com/Forward"><strong itemid="8:orgid:ana">Display Name</strong></blockquote>"#;
+        assert_eq!(name_quote_authors(forward, names), forward);
+        assert_eq!(name_quote_authors("<p>oi</p>", names), "<p>oi</p>");
+        assert_eq!(placeholder_quote_mris(quote), vec!["8:orgid:ana".to_string()]);
+        assert!(placeholder_quote_mris(&written).is_empty());
+    }
 
     #[test]
     fn mentions_are_links() {

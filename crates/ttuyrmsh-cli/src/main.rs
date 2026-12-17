@@ -410,7 +410,13 @@ async fn read(http: &Client, chat: &str, limit: u32) -> Result<()> {
     let s = load(http).await?;
     let id = resolve_chat(chat)?;
     let client = client_for(http, &s);
-    for m in client.messages(&id, limit).await? {
+    let msgs = client.messages(&id, limit).await?;
+    // quotes whose author is the "Display Name" placeholder: the names of their MRIs
+    let mut names = Names::load();
+    let quoted = msgs.iter().flat_map(|m| html::placeholder_quote_mris(m.content.as_deref().unwrap_or("")));
+    let _ = names.resolve(http, &s, quoted.filter(|q| *q != s.me).collect::<Vec<_>>()).await;
+    let name_of = |mri: &str| if mri == s.me { Some("me".to_string()) } else { names.get(mri).map(str::to_string) };
+    for m in msgs {
         if !m.is_chat() {
             continue;
         }
@@ -421,7 +427,7 @@ async fn read(http: &Client, chat: &str, limit: u32) -> Result<()> {
         };
         let mut body = match m.card_html() {
             Some(card) => html::to_plain(&card),
-            None => html::to_plain(m.content.as_deref().unwrap_or("")),
+            None => html::to_plain(&html::name_quote_authors(m.content.as_deref().unwrap_or(""), name_of)),
         };
         for f in m.files() {
             if !body.is_empty() {
