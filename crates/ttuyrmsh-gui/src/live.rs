@@ -18,6 +18,7 @@ use tokio::sync::{mpsc, Mutex, Notify};
 use ttuyrmsh_core::chatsvc::{self, ChatClient};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use base64::Engine;
+use ttuyrmsh_core::emoji::{Catalog, Emoji};
 use ttuyrmsh_core::{html, media, share, system, teams};
 use std::collections::HashMap;
 use ttuyrmsh_core::session::Session;
@@ -212,7 +213,7 @@ pub fn draft(html: String) -> Draft {
 pub(crate) fn outgoing(html: &str) -> String {
     let tags: std::collections::HashSet<&str> = [
         "p", "div", "br", "b", "strong", "i", "em", "u", "s", "strike", "del", "ul", "ol", "li", "blockquote", "pre",
-        "code", "a", "span", "h1", "h2", "h3", "hr", "table", "thead", "tbody", "tr", "td", "th",
+        "code", "a", "span", "img", "h1", "h2", "h3", "hr", "table", "thead", "tbody", "tr", "td", "th",
     ]
     .into_iter()
     .collect();
@@ -222,6 +223,7 @@ pub(crate) fn outgoing(html: &str) -> String {
             ("a", std::collections::HashSet::from(["href"])),
             ("td", std::collections::HashSet::from(["colspan", "rowspan"])),
             ("th", std::collections::HashSet::from(["colspan", "rowspan"])),
+            ("img", std::collections::HashSet::from(["alt", "data-id"])),
         ]))
         .allowed_classes(
             [("pre", crate::code_classes().into_iter().collect()), ("span", crate::marks::classes("span").into_iter().collect())]
@@ -236,6 +238,12 @@ pub(crate) fn outgoing(html: &str) -> String {
     // WebKit's editor writes lines as <div>s and a blank one as <div><br></div>
     let clean = clean.replace("<div><br></div>", "<p>&nbsp;</p>").replace("<div", "<p").replace("</div>", "</p>");
     let clean = crate::marks::to_styles(&clean);
+    // the emoji picked in the box, as Teams writes them; no other image
+    let clean = crate::marks::each_tag(&clean, |tag| {
+        let tag = tag.strip_prefix("img")?;
+        let alt = ttuyrmsh_core::html::decode_entities(crate::attr(tag, "alt").unwrap_or(""));
+        Some(ttuyrmsh_core::html::emoji_html(crate::attr(tag, "data-id").unwrap_or(""), &alt))
+    });
     let clean = if clean.trim_start().starts_with('<') { clean } else { format!("<p>{clean}</p>") };
     ttuyrmsh_core::code::finish(&clean)
 }
@@ -363,10 +371,53 @@ pub fn paste_image(data: String) -> Result<Attachment, String> {
     Ok(Attachment { path: path.to_string_lossy().into_owned(), name, image: true })
 }
 
-/// (name, emoji) for the pickers.
+/// Teams' emoji catalog in the page's language; without it (no network
+/// yet), the names we carry, not kept so that it is asked again.
+async fn emoji_catalog(h: &AppHandle, lang: &str) -> Arc<Catalog> {
+    static KEPT: tokio::sync::Mutex<Option<(String, Arc<Catalog>)>> = tokio::sync::Mutex::const_new(None);
+    let mut kept = KEPT.lock().await;
+    if let Some((_, c)) = kept.as_ref().filter(|(l, _)| l == lang) {
+        return c.clone();
+    }
+    let app = h.state::<App>();
+    let code = match lang {
+        "pt" => "pt-br",
+        "es" => "es-es",
+        _ => "en-us",
+    };
+    match Catalog::load(app.live.get().map(|b| &b.http), code).await {
+        Ok(c) => {
+            let c = Arc::new(c);
+            *kept = Some((lang.to_string(), c.clone()));
+            c
+        }
+        Err(_) => Arc::new(Catalog::bundled()),
+    }
+}
+
+/// An emoji for the page: (id, glyph, name, code, has skin tones).
+type EmojiRow = (String, String, String, String, bool);
+
+fn emoji_row(e: &Emoji) -> EmojiRow {
+    (e.id.clone(), e.glyph.clone(), e.name.clone(), e.code.clone(), e.tones)
+}
+
+/// The picker's groups, by name.
 #[tauri::command]
-pub fn emoji() -> Vec<(&'static str, &'static str)> {
-    ttuyrmsh_core::reactions::picker()
+pub async fn emoji_groups(h: AppHandle, lang: String) -> Vec<String> {
+    emoji_catalog(&h, &lang).await.groups.iter().map(|g| g.0.clone()).collect()
+}
+
+/// One group's emoji.
+#[tauri::command]
+pub async fn emoji_group(h: AppHandle, lang: String, n: usize) -> Vec<EmojiRow> {
+    emoji_catalog(&h, &lang).await.groups.get(n).map(|g| g.1.iter().map(emoji_row).collect()).unwrap_or_default()
+}
+
+/// The emoji a search finds, the best first.
+#[tauri::command]
+pub async fn emoji_find(h: AppHandle, lang: String, q: String, most: usize) -> Vec<EmojiRow> {
+    emoji_catalog(&h, &lang).await.find(&q, most).into_iter().map(emoji_row).collect()
 }
 
 /// The organization's own emoji, for the reaction picker: (key, name,
@@ -894,6 +945,17 @@ pub(crate) async fn fresh_session(b: &Backend) -> Result<Session, String> {
 /// image folder. The page asks only for images on screen.
 pub async fn media_response(h: &AppHandle, path: &str) -> tauri::http::Response<Vec<u8>> {
     let fail = |code: u16| tauri::http::Response::builder().status(code).body(Vec::new()).unwrap();
+    if let Some(id) = path.strip_prefix("/emoji/") {
+        let app = h.state::<App>();
+        return match ttuyrmsh_core::emoji::picture(app.live.get().map(|b| &b.http), id).await {
+            Ok(Some(bytes)) => tauri::http::Response::builder()
+                .header("Content-Type", "image/png")
+                .header("Cache-Control", "max-age=31536000, immutable")
+                .body(bytes)
+                .unwrap(),
+            _ => fail(404),
+        };
+    }
     let Some(url) = B64.decode(path.trim_start_matches('/')).ok().and_then(|v| String::from_utf8(v).ok()) else {
         return fail(400);
     };
@@ -938,6 +1000,10 @@ mod tests {
         assert_eq!(outgoing(r#"<p style="color:red" onclick="x()">a<script>x()</script></p>"#), "<p>a</p>");
         assert_eq!(outgoing(r#"<a href="https://x.y" target="_blank">l</a>"#), r#"<a href="https://x.y">l</a>"#);
         assert_eq!(outgoing(r#"<a href="javascript:x()">l</a>"#), "<a>l</a>");
+        let yes = outgoing(r#"<div>a <img class="emoji" data-id="yes-tone2" alt="👍🏼" src="media://localhost/emoji/yes-tone2"><img src="https://x.y/z.png" alt="z"></div>"#);
+        assert!(yes.contains(r#"itemid="yes-tone2""#) && yes.contains("20_f_s3.png") && yes.ends_with("</span>z</p>"), "{yes}");
+        let back = crate::sanitize(&yes);
+        assert!(back.contains(r#"class="emoji""#) && back.contains(r#"data-id="yes-tone2""#) && back.contains(r#"alt="👍🏼""#), "{back}");
         assert_eq!(outgoing("<ul><li>a</li></ul><blockquote>q</blockquote>"), "<ul><li>a</li></ul><blockquote>q</blockquote>");
     }
 }

@@ -1026,6 +1026,16 @@ fn emoji_table() -> &'static std::collections::HashMap<char, Vec<(String, &'stat
     })
 }
 
+/// One of Teams' emoji as it writes them in a message.
+pub fn emoji_html(id: &str, alt: &str) -> String {
+    let Some(src) = crate::emoji::picture_url(id, 20) else { return escape(alt) };
+    let title = id.split_once('_').map_or(id, |(_, n)| n);
+    let alt = escape(alt);
+    format!(
+        r#"<span title="{title}" type="({id})" class="animated-emoticon-20-{id}" itemscope=""><img itemscope="" itemtype="http://schema.skype.com/Emoji" itemid="{id}" src="{src}" title="{title}" alt="{alt}" style="width:20px; height:20px"></span>"#
+    )
+}
+
 /// Emoji in a message's text as Teams writes them: its own pictures
 /// (`<img itemtype=".../Emoji" itemid=…>` in an animated span), so the
 /// others see them as Teams' own and not the system's glyphs. Only those
@@ -1082,10 +1092,7 @@ pub fn teams_emoji(html: &str) -> String {
             });
             match hit {
                 Some((j, id, alt)) => {
-                    let title = id.split_once('_').map_or(id, |(_, n)| n);
-                    out.push_str(&format!(
-                        r#"<span title="{title}" type="({id})" class="animated-emoticon-20-{id}" itemscope=""><img itemscope="" itemtype="http://schema.skype.com/Emoji" itemid="{id}" src="https://statics.teams.cdn.office.net/evergreen-assets/personal-expressions/v2/assets/emoticons/{id}/default/20_f.png" title="{title}" alt="{alt}" style="width:20px; height:20px"></span>"#
-                    ));
+                    out.push_str(&emoji_html(id, alt));
                     i = j;
                 }
                 None => {

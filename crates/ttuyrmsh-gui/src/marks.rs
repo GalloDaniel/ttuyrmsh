@@ -36,15 +36,16 @@ pub fn block_classes() -> impl Iterator<Item = (&'static str, std::collections::
     BLOCKS.into_iter().map(|b| (b, classes(b).into_iter().collect()))
 }
 
-/// Each tag of `html` through `f`, which may give another in its place.
-fn each_tag(html: &str, f: impl Fn(&str) -> Option<String>) -> String {
+/// Each tag of `html` through `f` (what is between its brackets), which
+/// may give other HTML in its place.
+pub fn each_tag(html: &str, f: impl Fn(&str) -> Option<String>) -> String {
     let mut out = String::with_capacity(html.len());
     let mut rest = html;
     while let Some(lt) = rest.find('<') {
         let Some(gt) = rest[lt..].find('>').map(|i| lt + i) else { break };
         out.push_str(&rest[..lt]);
         match f(&rest[lt + 1..gt]) {
-            Some(tag) => out.push_str(&format!("<{tag}>")),
+            Some(html) => out.push_str(&html),
             None => out.push_str(&rest[lt..=gt]),
         }
         rest = &rest[gt + 1..];
@@ -76,7 +77,7 @@ pub fn to_classes(html: &str) -> String {
         } else if BLOCKS.contains(&name) && margin(tag) > 0 {
             on.push(format!("ind-{}", margin(tag)));
         }
-        (!on.is_empty()).then(|| format!(r#"{name} class="{}"{}"#, on.join(" "), &tag[name.len()..]))
+        (!on.is_empty()).then(|| format!(r#"<{name} class="{}"{}>"#, on.join(" "), &tag[name.len()..]))
     })
 }
 
@@ -104,7 +105,7 @@ pub fn to_styles(html: &str) -> String {
                 }
             })
             .collect();
-        Some(if css.is_empty() { name.to_string() } else { format!(r#"{name} style="{}""#, css.join("; ")) })
+        Some(if css.is_empty() { format!("<{name}>") } else { format!(r#"<{name} style="{}">"#, css.join("; ")) })
     })
 }
 

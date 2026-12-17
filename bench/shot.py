@@ -18,6 +18,9 @@ UI = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "crates", "t
 DAY = 24 * 3600 * 1000
 
 
+EMOJI_AT = "https://statics.teams.cdn.office.net/evergreen-assets/personal-expressions/v2/assets/emoticons/ID/default/50_f.png"
+
+
 def fixtures(now):
     chats = [
         dict(id="19:design@thread.v2", title="Design review", preview="Bia: Ficou ótimo, só ajustaria o espaçamento", ms=now - 60_000, unread=True, muted=False, kind="group"),
@@ -36,8 +39,11 @@ def fixtures(now):
     def msg(i, ms, sender, html, mine=False, **kw):
         return dict(dict(id=ms, cmid=f"c{i}", sender=sender, sender_mri=f"8:orgid:{i}", mine=mine, ms=ms, html=html, edited=False,
                          deleted=False, reactions=[], files=[], event=None, event_url=None, event_icon=None, forwards=[], mentions=[]), **kw)
-    def react(emoji, n, mine=False):
-        return dict(key=emoji, emoji=emoji, n=n, mine=mine, who=(["You"] if mine else []) + ["Ana Souza", "Caio Lima"][:n - mine])
+    def emoji(key, glyph):
+        return f'<img class="emoji" data-id="{key}" alt="{glyph}" src="{EMOJI_AT.replace("ID", key)}">'
+
+    def react(key, emoji, n, mine=False):
+        return dict(key=key, emoji=emoji, picture=EMOJI_AT.replace("ID", key), n=n, mine=mine, who=(["You"] if mine else []) + ["Ana Souza", "Caio Lima"][:n - mine])
     pic = ('<img class="pic" src="data:image/svg+xml;base64,' + base64.b64encode(
         b'<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#c7d0f0"/>'
         b'<circle cx="250" cy="50" r="22" fill="#fff4ce"/><path d="M0 180 L90 90 L160 150 L220 110 L320 180Z" fill="#5b5fc7"/></svg>').decode()
@@ -46,7 +52,7 @@ def fixtures(now):
     design = [
         msg(1, t, "Ana Souza", "<p>Pessoal, subi a nova versão da tela de chats.</p>"),
         msg(2, t + 60_000, "Ana Souza", '<p>O link está no <a href="https://example.com">board</a>.</p>'),
-        msg(3, t + 600_000, "Caio Lima", "<p>Olhei agora: a lista ficou bem mais leve 👏</p>" + pic, reactions=[react("👍", 2, True), react("❤️", 1)]),
+        msg(3, t + 600_000, "Caio Lima", "<p>Olhei agora: a lista ficou bem mais leve " + emoji("clap", "👏") + "</p>" + pic, reactions=[react("like", "👍", 2, True), react("heart", "❤️", 1)]),
         msg(31, t + 660_000, "Caio Lima", "", files=[dict(name="layout-v2.fig", kind="fig", url="https://example.com/f")]),
         msg(32, t + 680_000, "Caio Lima", '<p>Referência: <a href="https://example.com/guia">https://example.com/guia</a></p>',
             links=[dict(url="https://example.com/guia", title="Guia de espaçamento", site="example.com",
@@ -68,6 +74,9 @@ def fixtures(now):
 MOCK = """
 (() => {
   const data = __DATA__;
+  // the app serves these from its own folder; without a network, glyphs
+  window.__TTUYRMSH_EMOJI__ = "https://statics.teams.cdn.office.net/evergreen-assets/personal-expressions/v2/assets/emoticons/ID/default/50_f.png";
+  const EMOJI = [["smile", "🙂", "Smile"], ["smileeyes", "😊", "Smiling eyes"], ["laugh", "😆", "Laugh"], ["rofl", "🤣", "Rolling on the floor"], ["heart", "❤️", "Heart"], ["hearteyes", "😍", "Heart eyes"], ["cool", "😎", "Cool"], ["party", "🥳", "Party"], ["fire", "🔥", "Fire"], ["yes", "👍", "Thumbs up"], ["clap", "👏", "Clapping hands"], ["praying", "🙏", "Praying"], ["launch", "🚀", "Rocket"], ["target", "🎯", "Target"], ["think", "🤔", "Thinking"], ["sad", "😢", "Sad"], ["surprised", "😮", "Surprised"], ["angry", "😠", "Angry"]].map(([id, g, n]) => [id, g, n, id, ["yes", "clap", "praying"].includes(id)]);
   const handlers = {};
   window.__TTUYRMSH_CHATS__ = data.chats;
   window.__TTUYRMSH_LIVE__ = true;
@@ -82,7 +91,9 @@ MOCK = """
         return all.slice(-a.limit);
       }
       case "draft": return { html: a.html, cmid: "echo" + Date.now() };
-      case "emoji": return [["like", "👍"], ["heart", "❤️"], ["laugh", "😆"], ["surprised", "😮"], ["sad", "😢"], ["angry", "😠"], ["fire", "🔥"], ["party", "🎉"], ["clap", "👏"], ["rocket", "🚀"]];
+      case "emoji_groups": return ["Smilies", "Hand gestures", "People", "Animals", "Food", "Travel and places", "Objects", "Activities", "Symbols"];
+      case "emoji_group": return EMOJI;
+      case "emoji_find": return EMOJI.filter((e) => e[3].startsWith(a.q) || e[2].toLowerCase().includes(a.q)).slice(0, a.most);
       case "send": return new Promise(() => {});  // stays "Sending…" in the picture
       case "chat_info": return { pinned: [], members: [["8:orgid:1", "Ana Souza", "Ana Souza"], ["8:orgid:2", "Bibi", "Bia Rocha"], ["8:orgid:3", "Caio Lima", "Caio Lima"]], meeting: a.conv.startsWith("19:meeting"), horizons: [["8:orgid:me", 9e12], ["8:orgid:1", 9e12], ["8:orgid:2", 1]] };
       case "saved_ids": return [];
@@ -251,6 +262,17 @@ SCENES = {
   run(() => insertTable(2, 3));
   [...document.querySelectorAll(".fbtn")][window.__btn || 7].click();
   await new Promise((r) => setTimeout(r, 200));
+  return true;
+})()
+""",
+    "emoji": """
+(async () => { closeMention(); $("emoji-btn").click(); await new Promise((r) => setTimeout(r, 1500)); return true; })()
+""",
+    "emojihint": """
+(async () => {
+  closeMention(); setContext(null); setEditor(""); $("compose").focus();
+  document.execCommand("insertText", false, ":smi");
+  await new Promise((r) => setTimeout(r, 1000));
   return true;
 })()
 """,

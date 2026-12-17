@@ -65,7 +65,7 @@ function feedText(a) {
 
 function feedBadge(a) {
   const b = el("span", "act-badge " + a.kind);
-  if (a.picture) b.appendChild(Object.assign(el("img"), { src: a.picture, alt: "" }));
+  if (a.picture) b.appendChild(emojiImg("", a.emoji || "", a.picture));
   else if (a.emoji) b.textContent = a.emoji;
   else b.appendChild(icon({ mention: a.sub === "person" ? "at" : "users-three", reply: "arrow-bend-up-left", meeting: "calendar-blank" }[a.kind] || "bell"));
   return b;

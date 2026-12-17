@@ -277,7 +277,7 @@ pub const KNOWN_KEYS: &[&str] = &[
 /// Teams' emoticon catalog: `key, emoji, version, size, diverse (has skin
 /// tones), name`, one per line; and each emoji's reaction keys, the one
 /// Teams sends first. From rusty-teams (MIT, `assets/LICENSE-rusty-teams`).
-const EMOTICONS: &str = include_str!("../assets/emoticons.tsv");
+pub(crate) const EMOTICONS: &str = include_str!("../assets/emoticons.tsv");
 const EMOTIONS: &str = include_str!("../assets/emotions.tsv");
 
 /// key -> (emoji, has skin tones), parsed on first use.
@@ -331,12 +331,6 @@ pub(crate) fn sent_keys() -> impl Iterator<Item = (&'static str, &'static str)> 
 }
 
 /// Best effort emoji for a reaction key; unknown keys come back as `:key:`.
-/// Every named emoji once, by its first (sent) name: what a picker offers.
-pub fn picker() -> Vec<(&'static str, &'static str)> {
-    let mut seen = std::collections::HashSet::new();
-    NAMED.iter().filter(|(_, e)| seen.insert(*e)).copied().collect()
-}
-
 pub fn emoji_for(key: &str) -> String {
     // the organization's own emoji ("name;id"): the name, kept short
     if let Some((name, _)) = key.split_once(';') {

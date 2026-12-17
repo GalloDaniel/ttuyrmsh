@@ -2461,9 +2461,8 @@ function drawMessage(m, first) {
   if (m.reactions.length) {
     const r = el("div", "reacts");
     for (const x of m.reactions) {
-      const chip = el("button", "react" + (x.mine ? " mine" : ""), x.picture ? (x.n > 1 ? ` ${x.n}` : "") : x.n > 1 ? `${x.emoji} ${x.n}` : x.emoji);
-      // the organization's own emoji: its picture
-      if (x.picture) chip.prepend(customPic(x.picture, x.emoji));
+      const chip = el("button", "react" + (x.mine ? " mine" : ""), x.n > 1 ? ` ${x.n}` : "");
+      chip.prepend(x.picture ? emojiImg(x.key, x.emoji, x.picture) : x.emoji);
       chip.title = (x.who && x.who.length ? x.who.join(", ") + "\n" : "") + (x.mine ? t("Click to remove yours") : t("Click to react"));
       chip.addEventListener("click", () => toggleReaction(m, x.key));
       r.appendChild(chip);
@@ -2473,7 +2472,7 @@ function drawMessage(m, first) {
       const add = el("button", "react add");
       add.title = t("More reactions");
       add.appendChild(icon("smiley"));
-      add.addEventListener("click", (e) => emojiPicker(e.currentTarget, (key) => toggleReaction(m, key), true));
+      add.addEventListener("click", (e) => emojiPicker(e.currentTarget, (x) => toggleReaction(m, x[0], x[1], x[5]), true));
       r.appendChild(add);
     }
     reacts = r;
@@ -2529,15 +2528,16 @@ document.getElementById("msgs").addEventListener("mouseover", (e) => {
 function actions(m) {
   const bar = el("div", "actions");
   for (const [key, emoji] of QUICK.slice(0, 4)) {
-    const btn = el("button", "qr", emoji);
+    const btn = el("button", "qr");
+    btn.appendChild(emojiImg(key, emoji));
     btn.title = key;
-    btn.addEventListener("click", () => toggleReaction(m, key));
+    btn.addEventListener("click", () => toggleReaction(m, key, emoji));
     bar.appendChild(btn);
   }
   const all = el("button", "qr");
   all.title = t("More reactions");
   all.appendChild(icon("smiley"));
-  all.addEventListener("click", (e) => emojiPicker(e.currentTarget, (key) => toggleReaction(m, key), true));
+  all.addEventListener("click", (e) => emojiPicker(e.currentTarget, (x) => toggleReaction(m, x[0], x[1], x[5]), true));
   bar.appendChild(all);
   bar.appendChild(el("span", "sep"));
   // as Teams': yours offer Edit here, others' a quoted reply
@@ -2564,7 +2564,7 @@ function redrawMsg(m) {
   if (i >= 0) redraw(i);
 }
 
-async function toggleReaction(m, key) {
+async function toggleReaction(m, key, emoji = key, picture = emojiUrl(key)) {
   const had = m.reactions.find((r) => r.key === key);
   const add = !(had && had.mine);
   const before = m.reactions.map((r) => ({ ...r }));
@@ -2573,8 +2573,7 @@ async function toggleReaction(m, key) {
     had.n += add ? 1 : -1;
     if (had.n <= 0) m.reactions = m.reactions.filter((r) => r !== had);
   } else {
-    const emoji = ([...QUICK, ...(emojiList || [])].find(([k]) => k === key) || [key, key])[1];
-    m.reactions.push({ key, emoji, n: 1, mine: true });
+    m.reactions.push({ key, emoji, picture, n: 1, mine: true });
   }
   redrawMsg(m);
   try {
@@ -2685,6 +2684,7 @@ async function act(done, cmd, args, after) {
 // the text of a message, lines kept; parsed inert (no image loads)
 function textOf(m) {
   const doc = new DOMParser().parseFromString(m.html, "text/html");
+  doc.querySelectorAll("img.emoji").forEach((b) => b.replaceWith(b.alt));
   doc.querySelectorAll("br").forEach((b) => b.replaceWith("\n"));
   doc.querySelectorAll("p, div, li, blockquote, pre, h1, h2, h3, tr").forEach((b) => b.append("\n"));
   return doc.body.textContent.replace(/\n{3,}/g, "\n\n").trim();
@@ -3241,7 +3241,7 @@ if (LIVE) {
 
 // textContent, not innerText: that one depends on layout
 // "\u200b": what holds the caret in or after a piece of code (code.js)
-const isEmpty = () => !compose.textContent.replace(/\u200b/g, "").trim() && !compose.querySelector(".mention");
+const isEmpty = () => !compose.textContent.replace(/\u200b/g, "").trim() && !compose.querySelector(".mention, img.emoji");
 // an emptied box is emptied for real: WebKit leaves <br>, <div><br></div>
 // and the like behind, which kept the box two lines tall and pushed the
 // placeholder below the tools
@@ -3577,94 +3577,7 @@ function pickMention(i) {
   placeholder();
 }
 
-// ---- emoji -------------------------------------------------------------------
-
-let emojiList = null;
-
-// Teams' picker, emoji only: a search box, the ones you used lately, then
-// all, six to a row
-// an organization emoji's picture, as big as a glyph
-function customPic(src, name) {
-  const img = el("img", "emo-pic");
-  img.src = src;
-  img.alt = name;
-  img.loading = "lazy";
-  return img;
-}
-
-// the organization's own emoji: [key, name, picture], asked once
-let customList = null;
-
-// `reacting`: for a reaction (the organization's emoji too; they can't
-// go in a message's text)
-async function emojiPicker(anchor, pick, reacting) {
-  if (!emojiList) emojiList = await invoke("emoji").catch(() => QUICK);
-  if (reacting && LIVE && !customList) customList = await invoke("custom_emoji").catch(() => []);
-  const custom = reacting ? customList || [] : [];
-  closeMenu();
-  const pop = el("div", "menu emoji-pop");
-  pop.id = "menu";
-  const tab = el("div", "emoji-tabs");
-  tab.appendChild(el("span", "on", t("Emoji")));
-  const qbox = el("label", "emoji-q");
-  const q = el("input");
-  q.placeholder = t("Search emoji");
-  qbox.append(q, icon("magnifying-glass"));
-  const body = el("div", "emoji-body");
-  const recent = () => { try { return JSON.parse(localStorage.recentEmoji || "[]"); } catch { return []; } };
-  const cell = ([name, emoji, pic]) => {
-    const b = el("button", "emo", pic ? "" : emoji);
-    if (pic) b.appendChild(customPic(pic, emoji));
-    b.title = pic ? emoji : name;
-    b.addEventListener("mousedown", (e) => e.preventDefault());
-    b.addEventListener("click", () => {
-      closeMenu();
-      // the organization's are not kept: Recent is also the composer's
-      if (!pic) localStorage.recentEmoji = JSON.stringify([[name, emoji], ...recent().filter(([n]) => n !== name)].slice(0, 18));
-      pick(name, emoji);
-    });
-    return b;
-  };
-  const section = (title, list) => {
-    const grid = el("div", "emoji-grid");
-    grid.append(...list.map(cell));
-    return [el("div", "emoji-h", title), grid];
-  };
-  const draw = () => {
-    const f = q.value.trim().toLowerCase();
-    const org = custom; // [key, name, picture]
-    if (f) body.replaceChildren(...section(t("Results"), [...emojiList.filter(([name]) => name.includes(f)), ...org.filter(([, n]) => n.toLowerCase().includes(f))].slice(0, 240)));
-    else {
-      const r = recent();
-      body.replaceChildren(...(r.length ? section(t("Recent"), r) : []), ...section(t("Emoji"), emojiList.slice(0, 240)), ...(org.length ? section(t("Your organization"), org) : []));
-    }
-  };
-  q.addEventListener("input", draw);
-  pop.append(tab, qbox, body);
-  draw();
-  document.body.appendChild(pop);
-  const r = anchor.getBoundingClientRect();
-  pop.style.left = Math.max(8, Math.min(r.right - pop.offsetWidth, innerWidth - pop.offsetWidth - 8)) + "px";
-  pop.style.top = (r.top - pop.offsetHeight - 6 > 8 ? r.top - pop.offsetHeight - 6 : r.bottom + 6) + "px";
-  q.focus();
-}
-
-let savedRange = null;
-compose.addEventListener("blur", () => {
-  const sel = window.getSelection();
-  if (sel.rangeCount && compose.contains(sel.anchorNode)) savedRange = sel.getRangeAt(0).cloneRange();
-});
-
-$("emoji-btn").addEventListener("click", (e) => emojiPicker(e.currentTarget, (_, emoji) => {
-  compose.focus();
-  if (savedRange) {
-    const sel = window.getSelection();
-    sel.removeAllRanges();
-    sel.addRange(savedRange);
-  }
-  document.execCommand("insertText", false, emoji);
-  placeholder();
-}));
+// emoji: emoji.js
 
 // ---- attachments -------------------------------------------------------------
 

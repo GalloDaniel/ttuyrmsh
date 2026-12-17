@@ -128,6 +128,8 @@ DICT.pt = {
   "Blue": "Azul",
   "Purple": "Roxo",
   "Pink": "Rosa",
+  "Nothing found": "Nada encontrado",
+  "Skin tone": "Tom de pele",
   "Code block": "Bloco de código",
   "Language of the code": "Linguagem do código",
   "Plain text": "Texto sem formatação",

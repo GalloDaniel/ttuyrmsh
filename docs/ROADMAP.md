@@ -704,7 +704,12 @@ there when the other needs it. Checked items are done in the GUI.
 - [x] Thread and call events as quiet lines (wording now in the core);
       meeting Join
 - [x] Reactions: chips toggle, quick reactions on hover
-- [x] Reactions: the picker of every emoji (`reactions::picker`)
+- [x] Emoji with Teams' own pictures, in messages, reactions, the box and
+      the picker (its groups, search in the user's language, skin tones),
+      and `:smi` in the box (`teams/src/emoji.rs`, `ui/emoji.js`). Each
+      picture is fetched when it first shows (~2 KB) and kept in the cache
+      folder; memory is the same as with the system's glyphs
+- [ ] GIFs and stickers in the picker; the organization's emoji in messages
 - [x] Message menu: reply, edit (also ↑ in an empty box), delete, forward,
       copy text and link, save, pin, remind, mark unread, edit history
 - [x] Composer: formatting, mentions, attachments (files, pasted images),

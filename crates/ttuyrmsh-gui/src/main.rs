@@ -141,7 +141,7 @@ pub(crate) struct ReactionRow {
     mine: bool,
     /// who reacted, by name
     who: Vec<String>,
-    /// the organization's own emoji: its picture (media://)
+    /// its picture (media://), Teams' or the organization's own
     picture: Option<String>,
 }
 
@@ -302,7 +302,7 @@ pub(crate) fn row(app: &App, m: &Message) -> Option<MessageRow> {
                     .map(|u| if *u == app.me { "You".to_string() } else { names.get(u).unwrap_or("Someone").to_string() })
                     .collect(),
                 emoji: reactions::emoji_for(&r.key),
-                picture: reactions::custom_picture(&r.key, app.live.get().and_then(|b| b.ams.as_deref())).map(|u| media_url(&u)),
+                picture: reactions::custom_picture(&r.key, app.live.get().and_then(|b| b.ams.as_deref())).map(|u| media_url(&u)).or_else(|| emoji_src(&r.key)),
                 n: r.users.len(),
                 mine: r.users.iter().any(|u| *u == app.me),
                 key: r.key,
@@ -327,11 +327,12 @@ pub(crate) fn row(app: &App, m: &Message) -> Option<MessageRow> {
     })
 }
 
-/// Teams' HTML -> HTML safe to put in the page. Emoji images become their
-/// text; other images (they need the Teams token) a placeholder; mentions
+/// Teams' HTML -> HTML safe to put in the page. Emoji become our
+/// copy of Teams' picture; images go through `media://`; mentions
 /// get a class. Everything else passes ammonia's whitelist.
 pub(crate) fn sanitize(src: &str) -> String {
-    let src = ttuyrmsh_core::code::without_markers(src);
+    // emoji typed as text too, as Teams shows them
+    let src = ttuyrmsh_core::html::teams_emoji(&ttuyrmsh_core::code::without_markers(src));
     let pre = mention_ids(&crate::marks::to_classes(&quotes(&images(&src)))).replace(
         r#"itemtype="http://schema.skype.com/Mention""#,
         r#"class="mention""#,
@@ -344,14 +345,14 @@ pub(crate) fn sanitize(src: &str) -> String {
     .collect();
     let clean = ammonia::Builder::default()
         .tags(tags)
-        .add_tag_attributes("img", ["src", "width", "height", "alt", "loading", "data-full"])
+        .add_tag_attributes("img", ["src", "width", "height", "alt", "title", "loading", "data-full", "data-id"])
         .add_tag_attributes("blockquote", ["data-mid"])
         .add_tag_attributes("span", ["data-item"])
         .allowed_classes(
             [
                 ("span", ["mention", "imgph"].into_iter().chain(ttuyrmsh_core::code::CLASSES).chain(marks::classes("span")).collect()),
                 ("pre", code_classes().into_iter().collect()),
-                ("img", ["pic"].into_iter().collect()),
+                ("img", ["pic", "emoji", "big"].into_iter().collect()),
                 ("blockquote", ["quote", "fwd"].into_iter().collect()),
             ]
                 .into_iter()
@@ -446,7 +447,13 @@ pub(crate) fn media_url(url: &str) -> String {
     format!("{base}/{}", B64.encode(url))
 }
 
-/// Emoji images become their text. Teams' images point at their thumbnail
+/// An emoji's picture, served from our own folder (`live::media_response`).
+pub(crate) fn emoji_src(id: &str) -> Option<String> {
+    ttuyrmsh_core::emoji::picture_url(id, 50)?;
+    Some(format!("{}/emoji/{id}", if cfg!(windows) { "http://media.localhost" } else { "media://localhost" }))
+}
+
+/// Teams' emoji point at our copy of their picture. Its images point at their thumbnail
 /// through the app's scheme (fetched with the token, only once on screen);
 /// the original opens on a click. Web images go the same way, without the
 /// token; anything else becomes a placeholder.
@@ -459,8 +466,17 @@ fn images(src: &str) -> String {
         let tag = &rest[i..tag_end];
         let url = attr(tag, "src").map(|u| u.replace("&amp;", "&"));
         if tag.contains("schema.skype.com/Emoji") {
-            if let Some(alt) = attr(tag, "alt") {
-                out.push_str(alt); // still HTML-escaped as in the source; ammonia re-checks it
+            // still HTML-escaped as in the source; ammonia re-checks it
+            let alt = attr(tag, "alt").unwrap_or("");
+            match attr(tag, "itemid").and_then(|id| Some((id, emoji_src(id)?))) {
+                Some((id, src)) => {
+                    // alone in a message, some of Teams' apps send it bigger
+                    let width = attr(tag, "style").and_then(|s| ttuyrmsh_core::palette::css(s, "width")).and_then(|w| w.trim_end_matches("px").parse::<f32>().ok());
+                    let big = if width.is_some_and(|w| w >= 40.0) { " big" } else { "" };
+                    let title = attr(tag, "title").unwrap_or(id);
+                    out.push_str(&format!(r#"<img class="emoji{big}" data-id="{id}" alt="{alt}" title="{title}" loading="lazy" src="{src}">"#));
+                }
+                None => out.push_str(alt),
             }
         } else if let Some(url) = url.filter(|u| u.starts_with("https://")) {
             let shown = if media::is_teams_media(&url) { media::thumbnail_url(&url).unwrap_or_else(|| url.clone()) } else { url.clone() };
@@ -547,12 +563,13 @@ fn main() {
     }
     // JSON is a JS expression: the page finds its first screen ready
     let first = format!(
-        "window.__TTUYRMSH_CHATS__ = {}; window.__TTUYRMSH_LIVE__ = {}; window.__TTUYRMSH_ME__ = {}; window.__TTUYRMSH_MYNAME__ = {};",
+        "window.__TTUYRMSH_CHATS__ = {}; window.__TTUYRMSH_LIVE__ = {}; window.__TTUYRMSH_ME__ = {}; window.__TTUYRMSH_MYNAME__ = {}; window.__TTUYRMSH_EMOJI__ = {:?};",
         serde_json::to_string(&chat_rows(&app).unwrap_or_default()).unwrap_or_else(|_| "null".into()),
         app.live.get().is_some(),
         serde_json::to_string(&app.me).unwrap_or_else(|_| "\"\"".into()),
         serde_json::to_string(&app.names.read().ok().and_then(|n| n.get(&app.me).map(str::to_string)).unwrap_or_else(|| "Me".into()))
             .unwrap_or_else(|_| "\"Me\"".into()),
+        emoji_src("ID").unwrap_or_default(),
     );
     // for the benchmark: open this chat straight away
     let open = std::env::var("TTUYRMSH_GUI_OPEN").unwrap_or_default();
@@ -649,7 +666,9 @@ fn main() {
             list::set_tags,
             live::pick_files,
             live::paste_image,
-            live::emoji,
+            live::emoji_groups,
+            live::emoji_group,
+            live::emoji_find,
             live::custom_emoji,
             live::link_preview,
             live::active,
@@ -719,11 +738,15 @@ mod tests {
     }
 
     #[test]
-    fn emoji_become_text_and_mentions_a_class() {
+    fn emoji_become_pictures_and_mentions_a_class() {
         let html = sanitize(
             r#"<span itemscope="" itemtype="http://schema.skype.com/Mention" itemid="0">Ana</span> <img itemtype="http://schema.skype.com/Emoji" alt="😀" src="https://x/e.png">"#,
         );
         assert_eq!(html, r#"<span class="mention" data-item="0">Ana</span> 😀"#);
+        // with an id, and typed as text: Teams' picture, from our folder
+        let html = sanitize(r#"<p><span class="animated-emoticon-50-cool"><img itemtype="http://schema.skype.com/Emoji" itemid="cool" alt="😎" title="Cool" src="https://x/e.png" style="width:50px; height:50px"></span> 🔥</p>"#);
+        assert!(html.contains(r#"class="emoji big""#) && html.contains(r#"data-id="cool""#) && html.contains(r#"src="media://localhost/emoji/cool""#) && html.contains("emoji/fire"), "{html}");
+        assert!(!html.contains("https://"), "{html}");
     }
 }
 
@@ -753,7 +776,7 @@ mod i18n {
     fn every_text_has_its_translations() {
         let ui = concat!(env!("CARGO_MANIFEST_DIR"), "/ui/");
         let read = |f: &str| std::fs::read_to_string(format!("{ui}{f}")).unwrap();
-        let texts: Vec<String> = ["app.js", "code.js", "format.js", "agenda.js", "activity.js", "settings.js"].iter().flat_map(|f| keys(&read(f))).collect();
+        let texts: Vec<String> = ["app.js", "code.js", "format.js", "emoji.js", "agenda.js", "activity.js", "settings.js"].iter().flat_map(|f| keys(&read(f))).collect();
         assert!(texts.len() > 250, "{}", texts.len());
         for lang in ["pt", "es"] {
             let dict = read(&format!("i18n-{lang}.js"));
@@ -784,7 +807,7 @@ mod ui_tests {
         let ui = concat!(env!("CARGO_MANIFEST_DIR"), "/ui");
         let mut seen: std::collections::HashMap<String, String> = Default::default();
         let mut clashes = Vec::new();
-        for f in ["i18n.js", "i18n-pt.js", "i18n-es.js", "panes.js", "app.js", "code.js", "format.js", "agenda.js", "activity.js", "settings.js"] {
+        for f in ["i18n.js", "i18n-pt.js", "i18n-es.js", "panes.js", "app.js", "code.js", "format.js", "emoji.js", "agenda.js", "activity.js", "settings.js"] {
             let src = std::fs::read_to_string(format!("{ui}/{f}")).unwrap();
             for line in src.lines() {
                 let rest = ["const ", "let ", "var ", "function ", "async function ", "class "].iter().find_map(|k| line.strip_prefix(k));

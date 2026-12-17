@@ -26,6 +26,7 @@ pub mod browser;
 pub mod calendar;
 pub mod calls;
 pub mod chatsvc;
+pub mod emoji;
 mod emoji_ids;
 pub mod code;
 pub mod feed;

@@ -37,7 +37,7 @@ pub struct ActivityRow {
     count: u32,
     preview: String,
     read: bool,
-    /// a reaction: its emoji, or the organization's own picture (media://)
+    /// a reaction: its emoji and its picture (media://)
     emoji: Option<String>,
     picture: Option<String>,
     start_ms: Option<i64>,
@@ -75,7 +75,7 @@ pub async fn activity_list(h: AppHandle) -> Result<ActivityList, String> {
                 title: i.conversation.as_ref().and_then(|c| titles.get(c).cloned()).or(i.topic),
                 name: i.mri.as_deref().and_then(|m| names.get(m)).map(str::to_string).unwrap_or(i.name),
                 emoji: reaction.then(|| reactions::emoji_for(&i.sub)),
-                picture: reactions::custom_picture(&i.sub, b.ams.as_deref()).filter(|_| reaction).map(|u| crate::media_url(&u)),
+                picture: reaction.then(|| reactions::custom_picture(&i.sub, b.ams.as_deref()).map(|u| crate::media_url(&u)).or_else(|| crate::emoji_src(&i.sub))).flatten(),
                 id: i.id,
                 at_ms: i.at_ms,
                 sub: i.sub,
