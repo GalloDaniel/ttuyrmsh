@@ -2659,7 +2659,7 @@ function actions(m) {
   const bar = el("div", "actions");
   for (const [key, emoji] of QUICK.slice(0, 4)) {
     const btn = el("button", "qr");
-    btn.appendChild(emojiImg(key, emoji));
+    btn.appendChild(emojiImg(key, emoji, reactionUrl(key)));
     btn.title = key;
     btn.addEventListener("click", () => toggleReaction(m, key, emoji));
     bar.appendChild(btn);
@@ -2694,7 +2694,10 @@ function redrawMsg(m) {
   if (i >= 0) redraw(i);
 }
 
-async function toggleReaction(m, key, emoji = key, picture = emojiUrl(key)) {
+// the reaction "like" shows the thumb, the emoji "yes" (as Rust's reaction_src)
+const reactionUrl = (key) => emojiUrl(key === "like" ? "yes" : key);
+
+async function toggleReaction(m, key, emoji = key, picture = reactionUrl(key)) {
   const had = m.reactions.find((r) => r.key === key);
   const add = !(had && had.mine);
   const before = m.reactions.map((r) => ({ ...r }));

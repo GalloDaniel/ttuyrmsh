@@ -302,7 +302,7 @@ pub(crate) fn row(app: &App, m: &Message) -> Option<MessageRow> {
                     .map(|u| if *u == app.me { "You".to_string() } else { names.get(u).unwrap_or("Someone").to_string() })
                     .collect(),
                 emoji: reactions::emoji_for(&r.key),
-                picture: reactions::custom_picture(&r.key, app.live.get().and_then(|b| b.ams.as_deref())).map(|u| media_url(&u)).or_else(|| emoji_src(&r.key)),
+                picture: reactions::custom_picture(&r.key, app.live.get().and_then(|b| b.ams.as_deref())).map(|u| media_url(&u)).or_else(|| reaction_src(&r.key)),
                 n: r.users.len(),
                 mine: r.users.iter().any(|u| *u == app.me),
                 key: r.key,
@@ -463,6 +463,12 @@ pub(crate) fn ams() -> Option<&'static str> {
 pub(crate) fn emoji_src(id: &str) -> Option<String> {
     ttuyrmsh_core::emoji::picture_url(id, 50)?;
     Some(format!("{}/emoji/{id}", if cfg!(windows) { "http://media.localhost" } else { "media://localhost" }))
+}
+
+/// A reaction's picture. The reaction `like` shows the thumb, whose emoji is
+/// `yes`; the emoji `like` is a face with its thumb up.
+pub(crate) fn reaction_src(key: &str) -> Option<String> {
+    emoji_src(if key == "like" { "yes" } else { key })
 }
 
 /// Teams' emoji point at our copy of their picture. Its images point at their thumbnail

@@ -43,7 +43,7 @@ def fixtures(now):
         return f'<img class="emoji" data-id="{key}" alt="{glyph}" src="{EMOJI_AT.replace("ID", key)}">'
 
     def react(key, emoji, n, mine=False):
-        return dict(key=key, emoji=emoji, picture=EMOJI_AT.replace("ID", key), n=n, mine=mine, who=(["You"] if mine else []) + ["Ana Souza", "Caio Lima"][:n - mine])
+        return dict(key=key, emoji=emoji, picture=EMOJI_AT.replace("ID", "yes" if key == "like" else key), n=n, mine=mine, who=(["You"] if mine else []) + ["Ana Souza", "Caio Lima"][:n - mine])
     pic = ('<img class="pic" src="data:image/svg+xml;base64,' + base64.b64encode(
         b'<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#c7d0f0"/>'
         b'<circle cx="250" cy="50" r="22" fill="#fff4ce"/><path d="M0 180 L90 90 L160 150 L220 110 L320 180Z" fill="#5b5fc7"/></svg>').decode()
