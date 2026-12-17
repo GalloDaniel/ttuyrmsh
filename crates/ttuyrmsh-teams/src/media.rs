@@ -58,6 +58,26 @@ pub fn thumbnail_url(url: &str) -> Option<String> {
     Some(format!("{obj}/views/imgpsh_thumbnail_sx"))
 }
 
+/// The original of a Teams image, as it was sent. Messages link `imgo`, a
+/// JPEG cut to 800×600; this one is full size, and a GIF still moves.
+pub fn original_url(url: &str) -> Option<String> {
+    if !is_teams_media(url) {
+        return None;
+    }
+    let (obj, _) = url.rsplit_once("/views/")?;
+    Some(format!("{obj}/views/imgpsh_fullsize_anim"))
+}
+
+/// Downloads an image to look at: the original, else what the message links.
+pub async fn fetch_original(http: &Client, session: &Session, url: &str) -> Result<PathBuf> {
+    if let Some(original) = original_url(url) {
+        if let Ok(path) = fetch_image(http, session, &original).await {
+            return Ok(path);
+        }
+    }
+    fetch_image(http, session, url).await
+}
+
 fn extension(content_type: Option<&str>, url: &str) -> &'static str {
     let ct = content_type.unwrap_or("").to_ascii_lowercase();
     let by_type = [
@@ -139,6 +159,15 @@ mod tests {
         assert!(!is_teams_media("https://media2.giphy.com/media/x/giphy.gif"));
         assert!(!is_teams_media("https://asyncgw.teams.microsoft.com.evil.io/x"));
         assert!(!is_teams_media("http://br-prod.asyncgw.teams.microsoft.com/x"));
+    }
+
+    #[test]
+    fn original_is_for_teams_media_only() {
+        assert_eq!(
+            original_url("https://br-prod.asyncgw.teams.microsoft.com/v1/objects/0-x/views/imgo").as_deref(),
+            Some("https://br-prod.asyncgw.teams.microsoft.com/v1/objects/0-x/views/imgpsh_fullsize_anim")
+        );
+        assert_eq!(original_url("https://media2.giphy.com/views/giphy.gif"), None);
     }
 
     #[test]

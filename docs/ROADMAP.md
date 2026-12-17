@@ -903,7 +903,8 @@ there when the other needs it. Checked items are done in the GUI.
     `tui/preview.rs`). Teams keeps several views of each pasted image:
     `imgo`, which messages link, is already reduced (800×600, 41 KB for a
     3 MB photo); `imgpsh_thumbnail_sx` is 360×270 (12 KB); the original
-    is `imgpsh_fullsize`. A preview comes from the thumbnail, else `imgo`,
+    is `imgpsh_fullsize` (`imgpsh_fullsize_anim` keeps a GIF moving: what
+    a click opens). A preview comes from the thumbnail, else `imgo`,
     never the original; the decode is capped at 8 MB, one at a time on a
     worker; the room under the 📷 box is sized from the message's
     width/height (40 columns and 12 rows at most); only the previews on

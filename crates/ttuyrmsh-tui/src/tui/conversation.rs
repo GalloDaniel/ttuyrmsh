@@ -1298,7 +1298,7 @@ impl App {
         });
     }
 
-    /// Downloads an image from a message to the private temp folder and
+    /// Downloads an image's original to the private temp folder and
     /// opens it with the desktop's image viewer.
     pub(super) fn open_image(&mut self, url: String) {
         self.status = "downloading image…".into();
@@ -1310,7 +1310,7 @@ impl App {
                     s.ensure_fresh(&b.http).await?;
                     s.clone()
                 };
-                media::fetch_image(&b.http, &session, &url).await
+                media::fetch_original(&b.http, &session, &url).await
             }
             .await;
             let status = match result {

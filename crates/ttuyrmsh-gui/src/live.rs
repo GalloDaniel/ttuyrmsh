@@ -847,7 +847,7 @@ pub async fn open_image(h: AppHandle, full: String) -> Result<(), String> {
     let app = h.state::<App>();
     let b = live(&app)?;
     let s = fresh_session(&b).await?;
-    let path = media::fetch_image(&b.http, &s, &url).await.map_err(err)?;
+    let path = media::fetch_original(&b.http, &s, &url).await.map_err(err)?;
     open_with_system(&path.to_string_lossy())
 }
 
