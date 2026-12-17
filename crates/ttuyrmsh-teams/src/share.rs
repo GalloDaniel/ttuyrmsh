@@ -111,7 +111,7 @@ async fn chat_folder(http: &Client, token: &str) -> Result<String> {
     let made: Value = send_json(
         http.post(format!("{GRAPH}/me/drive/root/children"))
             .bearer_auth(token)
-            .json(&json!({ "name": FOLDER, "folder": {}, "@microsoft.graph.conflictBehavior": "replace" })),
+            .json(&json!({ "name": FOLDER, "folder": {}, "@microsoft.graph.conflictBehavior": "fail" })),
         "making the chat files folder",
     )
     .await?;

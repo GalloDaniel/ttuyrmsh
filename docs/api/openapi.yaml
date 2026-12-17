@@ -217,6 +217,16 @@ paths:
         with `properties.mentions` (a JSON *string*) listing who each `n` is.
         Pasted images are AMS objects referenced in `amsreferences`.
 
+        A reply starts with the quoted message:
+        `<blockquote itemscope="" itemtype="http://schema.skype.com/Reply" itemid="{quoted message id}">`
+        `<strong itemprop="mri" itemid="8:orgid:{id}">Ana</strong><span itemprop="time" itemid="{quoted message id}"></span>`
+        `<p itemprop="preview">{the quoted text}</p></blockquote>`, then the
+        reply. Some clients write the placeholder `Display Name` in the
+        `<strong>`: the person is then only in its `itemid`.
+
+        A message that is only files has an empty `content` and the files
+        in `properties.files` (see FileEntry).
+
         `messagetype: Control/Typing` (or `Control/ClearTyping`) with an
         empty content is the "typing…" signal.
       x-ttuyrmsh: chatsvc::ChatClient::{send_html, send_with_properties, typing}
@@ -643,11 +653,23 @@ paths:
     parameters: [{ name: region, in: path, required: true, schema: { type: string } }]
     post:
       tags: [People and presence]
-      summary: Names, e-mails and titles of people, by MRI
-      x-ttuyrmsh: profiles::fetch_short_profiles
+      summary: Names, e-mails and titles of people, by MRI or by e-mail address
+      description: |
+        With `isMailAddress=true` the body lists e-mail addresses instead of
+        MRIs: how an address becomes a person. An address nobody has is
+        left out (or comes back without an `mri`).
+      x-ttuyrmsh: profiles::{fetch_short_profiles, fetch_by_email}
       security: [{ aad: [], skypetoken: [] }]
+      parameters:
+        - { name: isMailAddress, in: query, schema: { type: boolean, default: false } }
+        - { name: enableGuest, in: query, schema: { type: boolean } }
+        - { name: skypeTeamsInfo, in: query, schema: { type: boolean } }
       requestBody:
-        content: { application/json: { example: ["8:orgid:00000000-0000-0000-0000-00000000000a"] } }
+        content:
+          application/json:
+            examples:
+              mris: { value: ["8:orgid:00000000-0000-0000-0000-00000000000a"] }
+              addresses: { summary: with isMailAddress=true, value: ["ana@contoso.com"] }
       responses:
         "200":
           description: "{ value: [ShortProfile] }"
@@ -849,18 +871,95 @@ paths:
       externalDocs: { url: https://learn.microsoft.com/graph/api/user-post-events }
       responses: { "201": { description: The event, with its join link. } }
 
+  # Sending a file that is not a picture, as Teams does: into the chat
+  # files folder of your OneDrive, shared with the organization, and the
+  # message carries it in properties.files (FileEntry). The steps below in
+  # order; x-ttuyrmsh: share::file.
+
+  /v1.0/me/drive/root/children:
+    servers: [{ url: https://graph.microsoft.com }]
+    get:
+      tags: [Graph (documented)]
+      summary: '1. Find the chat files folder: its name follows your language ("Arquivos de Chat do Microsoft Teams"), so the folder whose name has "Microsoft Teams" and "chat"'
+      x-ttuyrmsh: share::chat_folder
+      security: [{ aad: [] }]
+      parameters:
+        - { name: $select, in: query, schema: { type: string }, example: "id,name,folder" }
+      externalDocs: { url: https://learn.microsoft.com/graph/api/driveitem-list-children }
+      responses: { "200": { description: "{ value: [driveItem], @odata.nextLink }" } }
+    post:
+      tags: [Graph (documented)]
+      summary: '1b. None yet: make "Microsoft Teams Chat Files" (Teams does on the first file)'
+      x-ttuyrmsh: share::chat_folder
+      security: [{ aad: [] }]
+      requestBody:
+        content: { application/json: { example: { name: Microsoft Teams Chat Files, folder: {}, "@microsoft.graph.conflictBehavior": fail } } }
+      responses: { "201": { description: The folder. } }
+
   /v1.0/me/drive/items/{folder}:/{filename}:/content:
     servers: [{ url: https://graph.microsoft.com }]
     parameters:
       - { name: folder, in: path, required: true, schema: { type: string } }
       - { name: filename, in: path, required: true, schema: { type: string } }
+      - { name: "@microsoft.graph.conflictBehavior", in: query, schema: { const: rename }, description: a name in use gets a number, as in Teams }
     put:
       tags: [Graph (documented)]
-      summary: 'Send a file: into "Microsoft Teams Chat Files", then createLink (edit, organization), then properties.files on the message'
-      x-ttuyrmsh: share::file
+      summary: "2. Upload, in one request (up to 4 MB)"
+      x-ttuyrmsh: share::upload
       security: [{ aad: [] }]
       externalDocs: { url: https://learn.microsoft.com/graph/api/driveitem-put-content }
       responses: { "201": { description: The drive item. } }
+
+  /v1.0/me/drive/items/{folder}:/{filename}:/createUploadSession:
+    servers: [{ url: https://graph.microsoft.com }]
+    parameters:
+      - { name: folder, in: path, required: true, schema: { type: string } }
+      - { name: filename, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [Graph (documented)]
+      summary: "2b. Past 4 MB: an upload session; then PUT each chunk (a multiple of 320 KiB) to its uploadUrl with Content-Range and no Authorization. The last chunk answers the drive item"
+      x-ttuyrmsh: share::upload
+      security: [{ aad: [] }]
+      requestBody:
+        content: { application/json: { example: { item: { "@microsoft.graph.conflictBehavior": rename } } } }
+      externalDocs: { url: https://learn.microsoft.com/graph/api/driveitem-createuploadsession }
+      responses: { "200": { description: "{ uploadUrl, expirationDateTime }" } }
+
+  /v1.0/me/drive/items/{item}:
+    servers: [{ url: https://graph.microsoft.com }]
+    parameters: [{ name: item, in: path, required: true, schema: { type: string } }]
+    get:
+      tags: [Graph (documented)]
+      summary: "3. The item's SharePoint ids, for the FileEntry"
+      x-ttuyrmsh: share::file
+      security: [{ aad: [] }]
+      parameters:
+        - { name: $select, in: query, schema: { type: string }, example: "id,name,webUrl,sharepointIds" }
+      responses: { "200": { description: "driveItem with sharepointIds { listItemUniqueId, siteId }" } }
+
+  /v1.0/me/drive/items/{item}/createLink:
+    servers: [{ url: https://graph.microsoft.com }]
+    parameters: [{ name: item, in: path, required: true, schema: { type: string } }]
+    post:
+      tags: [Graph (documented)]
+      summary: "4. Share it: people in the organization can open and edit it, as with a file sent from Teams"
+      x-ttuyrmsh: share::file
+      security: [{ aad: [] }]
+      requestBody:
+        content: { application/json: { example: { type: edit, scope: organization } } }
+      externalDocs: { url: https://learn.microsoft.com/graph/api/driveitem-createlink }
+      responses: { "200": { description: "permission { id, link { webUrl } }: FileEntry's fileInfo.shareId and shareUrl" } }
+
+  /v1.0/me/drive:
+    servers: [{ url: https://graph.microsoft.com }]
+    get:
+      tags: [Graph (documented)]
+      summary: '5. The drive''s webUrl ".../personal/you/Documents": its parent ".../personal/you/" is the FileEntry''s baseUrl and siteUrl. Then send the message with properties.files'
+      x-ttuyrmsh: share::file
+      security: [{ aad: [] }]
+      parameters:
+        - { name: $select, in: query, schema: { type: string }, example: webUrl }
+      responses: { "200": { description: "{ webUrl }" } }
 
 components:
   securitySchemes:
@@ -962,8 +1061,41 @@ components:
           properties:
             importance: { enum: ["", high, urgent] }
             subject: { type: string }
-            mentions: { type: string, description: 'JSON: [{"@type":"http://schema.skype.com/Mention","itemid":0,"mri":"8:orgid:…","mentionType":"person","displayName":"Ana"}]' }
-            files: { type: string, description: JSON, OneDrive files }
+            mentions: { type: string, description: 'JSON: [{"@type":"http://schema.skype.com/Mention","itemid":0,"mri":"8:orgid:…","mentionType":"person","displayName":"Ana"}]. mentionType "everyone" is @everyone' }
+            files: { type: string, description: "JSON: [FileEntry]" }
+    FileEntry:
+      type: object
+      description: |
+        One file of `properties.files` (a JSON array in a string), as Teams
+        sends a file from your OneDrive. Built from the drive item,
+        createLink's permission and the drive's site; see the Graph steps.
+      x-ttuyrmsh: share::entry
+      example:
+        "@type": http://schema.skype.com/File
+        version: 2
+        id: "{sharepointIds.listItemUniqueId}"
+        itemid: "{sharepointIds.listItemUniqueId}"
+        baseUrl: https://contoso-my.sharepoint.com/personal/ana_contoso_com/
+        type: xlsx
+        fileType: xlsx
+        title: Report.xlsx
+        fileName: Report.xlsx
+        state: active
+        objectUrl: https://contoso-my.sharepoint.com/personal/ana_contoso_com/Documents/Microsoft%20Teams%20Chat%20Files/Report.xlsx
+        providerData: ""
+        permissionScope: organization
+        botFileProperties: {}
+        chicletBreadcrumbs: null
+        filePreview: { previewUrl: "", previewWidth: 0, previewHeight: 0 }
+        fileChicletState: { serviceName: p2p, state: active }
+        fileInfo:
+          itemId: null
+          fileUrl: "{objectUrl}"
+          siteUrl: "{baseUrl}"
+          serverRelativeUrl: ""
+          shareUrl: "{createLink link.webUrl}"
+          shareId: "{createLink id}"
+        sharepointIds: { listItemUniqueId: "…", siteId: "…" }
     ShortProfile:
       type: object
       properties:
