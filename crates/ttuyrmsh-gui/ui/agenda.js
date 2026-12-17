@@ -121,15 +121,15 @@ function stripDays(box, from, days) {
     // another month than the day above
     const above = box.lastElementChild && new Date(Number(box.lastElementChild.dataset.day));
     if (above && above.getMonth() !== d.getMonth()) {
-      const m = el("span", "strip-month", d.toLocaleDateString(LOCALE, { month: "short" }).replace(".", ""));
+      const m = el("span", "strip-month", dateText(d, { month: "short" }).replace(".", ""));
       m.dataset.day = +d;
       box.appendChild(m);
     }
     const group = el("div", "strip-group");
     group.dataset.day = +d;
     const head = el("button", "strip-day" + (isToday ? " today" : ""));
-    head.title = d.toLocaleDateString(LOCALE, { weekday: "long", day: "numeric", month: "long" });
-    head.append(el("span", null, d.toLocaleDateString(LOCALE, { weekday: "short" }).replace(".", "")), el("b", null, String(d.getDate())));
+    head.title = dateText(d, { weekday: "long", day: "numeric", month: "long" });
+    head.append(el("span", null, dateText(d, { weekday: "short" }).replace(".", "")), el("b", null, String(d.getDate())));
     head.addEventListener("click", () => {
       agenda.day = d;
       setAgenda(true);
@@ -194,7 +194,7 @@ FLY.ev = (key) => {
   if (!ev || agenda.open) return null;
   const card = el("div", "fly-ev");
   const d = startOfDay(ev.start_ms);
-  const when = +d === +startOfDay(new Date()) ? t("Today") : d.toLocaleDateString(LOCALE, { weekday: "short", day: "numeric", month: "short" });
+  const when = +d === +startOfDay(new Date()) ? t("Today") : dateText(d, { weekday: "short", day: "numeric", month: "short" });
   card.append(el("b", null, ev.subject), el("div", "ag-sub", `${when}, ${hm(ev.start_ms)}–${hm(ev.end_ms)} · ${length(ev)}`));
   const where = subtitle(ev);
   if (where) card.appendChild(el("div", "ag-sub", where));
@@ -236,7 +236,7 @@ function drawAgenda() {
   if (agenda.detail) return drawDetail(agenda.detail);
   const box = $("agenda");
   const head = el("div", "ag-head");
-  const m = agenda.day.toLocaleDateString(LOCALE, { month: "long", year: agenda.day.getFullYear() === new Date().getFullYear() ? undefined : "numeric" });
+  const m = dateText(agenda.day, { month: "long", year: agenda.day.getFullYear() === new Date().getFullYear() ? undefined : "numeric" });
   const month = el("h2", null, m.charAt(0).toUpperCase() + m.slice(1));
   const nav = el("div", "ag-nav");
   const btn = (ic, title, run) => {
@@ -260,7 +260,7 @@ function drawAgenda() {
   for (let i = 0; i < 7; i++) {
     const d = addDays(s0, i);
     const b = el("button", "ag-day" + (+d === +today ? " today" : "") + (+d === +agenda.day ? " on" : ""));
-    b.append(el("span", "wd", d.toLocaleDateString(LOCALE, { weekday: "narrow" })), el("span", "n", String(d.getDate())));
+    b.append(el("span", "wd", dateText(d, { weekday: "narrow" })), el("span", "n", String(d.getDate())));
     if (agenda.events.some((e) => busy(e) && +evDay(e) === +d)) b.appendChild(el("span", "has"));
     b.addEventListener("click", () => goDay(d));
     strip.appendChild(b);
@@ -359,7 +359,7 @@ function drawDays(list, from, days) {
     const head = el("div", "ag-date");
     head.dataset.day = +d;
     const rel = +d === +today ? t("Today") : +d === +addDays(today, 1) ? t("Tomorrow") : +d === +addDays(today, -1) ? t("Yesterday") : "";
-    head.append(el("b", null, d.toLocaleDateString(LOCALE, { day: "numeric", month: "short", weekday: rel ? undefined : "short" })), el("span", null, rel));
+    head.append(el("b", null, dateText(d, { day: "numeric", month: "short", weekday: rel ? undefined : "short" })), el("span", null, rel));
     list.appendChild(head);
     if (!evs.length) list.appendChild(el("p", "ag-free", t("Nothing scheduled")));
     // where now is: a mark on what is on, else a line between two events
@@ -517,7 +517,7 @@ function drawDetail(ev) {
   const body = el("div", "ag-detail");
   body.appendChild(el("h3", null, ev.subject));
   const d = new Date(ev.start_ms);
-  body.appendChild(el("p", "ag-line", d.toLocaleDateString(LOCALE, { weekday: "short", day: "numeric", month: "short", year: "numeric" })));
+  body.appendChild(el("p", "ag-line", dateText(d, { weekday: "short", day: "numeric", month: "short", year: "numeric" })));
   const time = el("p", "ag-line", ev.all_day ? t("All day") : `${hm(ev.start_ms)}–${hm(ev.end_ms)}`);
   if (ev.recurring) {
     const r = icon("arrows-clockwise");

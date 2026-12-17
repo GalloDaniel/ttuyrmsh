@@ -113,16 +113,16 @@ const sameDay = (a, b) => a.toDateString() === b.toDateString();
 function listTime(ms) {
   if (!ms) return "";
   const d = new Date(ms), now = new Date();
-  if (sameDay(d, now)) return d.toLocaleTimeString(LOCALE, { hour: HOUR, minute: "2-digit" });
-  if (now - d < 6 * 864e5) return d.toLocaleDateString(LOCALE, { weekday: "short" });
-  return d.toLocaleDateString(LOCALE, { day: "2-digit", month: "2-digit" });
+  if (sameDay(d, now)) return dateText(d, { hour: HOUR, minute: "2-digit" });
+  if (now - d < 6 * 864e5) return dateText(d, { weekday: "short" });
+  return dateText(d, { day: "2-digit", month: "2-digit" });
 }
 
 function dayLabel(d) {
   const now = new Date();
   if (sameDay(d, now)) return t("Today");
   if (sameDay(d, new Date(now - 864e5))) return t("Yesterday");
-  return d.toLocaleDateString(LOCALE, { weekday: "long", day: "numeric", month: "long", year: d.getFullYear() === now.getFullYear() ? undefined : "numeric" });
+  return dateText(d, { weekday: "long", day: "numeric", month: "long", year: d.getFullYear() === now.getFullYear() ? undefined : "numeric" });
 }
 
 function report(what) {
@@ -209,6 +209,7 @@ const FLY = {
       chatClick(e);
     });
     ul.addEventListener("contextmenu", chatContext);
+    ul.addEventListener("scroll", () => fillRows(ul), { passive: true });
     return [el("h3", null, secName(got.sec)), ul];
   },
 };
@@ -241,7 +242,9 @@ function fillFly() {
   if (!got) return closeFly();
   const top = box.querySelector("ul")?.scrollTop || 0;
   box.replaceChildren(...got);
+  const ul = box.querySelector("ul.fly-chats");
   if (top) box.querySelector("ul").scrollTop = top;
+  if (ul) fillRows(ul);
   return true;
 }
 
@@ -291,10 +294,35 @@ function keeps(c, f) {
   return fold(c.title).includes(f) || fold(c.real).includes(f);
 }
 
+// A chat's row starts empty, at its height, and is filled when it comes near
+// the screen (`fillRows`): 300 full ones took 37 MB and most of the start-up.
 function chatRow(c) {
-  const li = el("li", "chat" + (c.unread ? " unread" : "") + (current && current.id === c.id ? " on" : ""));
+  const li = el("li", "chat hollow" + (c.unread ? " unread" : "") + (current && current.id === c.id ? " on" : ""));
   li.setAttribute("role", "option");
+  li.setAttribute("aria-label", c.title);
   li.dataset.id = c.id;
+  li.chat = c;
+  return li;
+}
+
+// the empty rows of `ul` on screen or less than a screen away
+function fillRows(ul) {
+  if (!ul.querySelector(".hollow")) return;
+  const box = ul.getBoundingClientRect();
+  const from = box.top - box.height, to = box.bottom + box.height;
+  const near = [];
+  for (const li of ul.children) {
+    const r = li.getBoundingClientRect();
+    if (r.top > to) break;
+    if (r.bottom >= from && li.classList.contains("hollow")) near.push(li);
+  }
+  near.forEach(fillRow);
+}
+
+function fillRow(li) {
+  const c = li.chat;
+  li.classList.remove("hollow");
+  li.removeAttribute("aria-label");
   const draft = drafts.get(c.id) && !(current && current.id === c.id);
   // the core writes "You: " before your own last message
   const preview = c.preview.startsWith("You: ") ? t("You") + ": " + c.preview.slice(5) : c.preview;
@@ -316,8 +344,13 @@ function chatRow(c) {
   more.appendChild(icon("dots-three"));
   const av = avatar(c.title, c.kind, c.id);
   if (c.kind === "one" && presences.has(c.key)) av.appendChild(badge(presences.get(c.key)));
+  if (li.grip) {
+    const grip = el("span", "grip");
+    grip.title = t("Drag to reorder");
+    grip.appendChild(icon("dots-six-vertical"));
+    li.appendChild(grip);
+  }
   li.append(av, name, el("span", "when", listTime(c.ms)), prev, more);
-  return li;
 }
 
 function sectionOf(id) {
@@ -364,6 +397,7 @@ function drawChats() {
     for (const c of chats) if (keeps(c, f)) frag.appendChild(chatRow(c));
     if (!frag.childNodes.length) frag.appendChild(el("li", "nothing", f || chip ? t("No chats match") : t("No chats yet")));
     ul.replaceChildren(frag);
+    fillRows(ul);
     return;
   }
   for (const { sec, list } of sectionLists()) {
@@ -392,17 +426,15 @@ function drawChats() {
     const grips = LIVE && sec.sort === "custom" && sec.kind !== "recent" && list.length > 1;
     for (const c of list) {
       const row = chatRow(c);
-      if (grips) {
-        const grip = el("span", "grip");
-        grip.title = t("Drag to reorder");
-        grip.appendChild(icon("dots-six-vertical"));
-        row.prepend(grip);
-      }
+      row.grip = grips;
       frag.appendChild(row);
     }
   }
   ul.replaceChildren(frag);
+  fillRows(ul);
 }
+$("chats").addEventListener("scroll", () => fillRows($("chats")), { passive: true });
+window.addEventListener("resize", () => fillRows($("chats")));
 
 // -- a section in your own order: its chats are dragged by their dots. With
 // pointer events: Tauri keeps the page's own drag and drop for files.
@@ -1146,7 +1178,7 @@ function hitRow(h) {
   const who = el("div", "scard-who");
   const line = el("div", "scard-line");
   line.append(el("span", null, h.row.mine ? t("You") : h.row.sender),
-    el("span", "hit-when", when.toLocaleString(LOCALE, { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }).replace(",", "")));
+    el("span", "hit-when", dateText(when, { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }).replace(",", "")));
   const col = el("div", "scard-col");
   col.append(line, marked(textOf(h.row).replace(/\s+/g, " "), search.q));
   who.append(avatar(h.row.mine ? window.__TTUYRMSH_MYNAME__ || t("You") : h.row.sender || "?", "one", null, h.row.sender_mri), col);
@@ -1285,7 +1317,7 @@ function itemButton(label, title, run) {
   return b;
 }
 
-const dateLabel = (ms) => new Date(ms).toLocaleString(LOCALE, { weekday: "short", day: "numeric", month: "short", hour: HOUR, minute: "2-digit" });
+const dateLabel = (ms) => dateText(new Date(ms), { weekday: "short", day: "numeric", month: "short", hour: HOUR, minute: "2-digit" });
 
 // -- saved
 // taken away here but still in Teams' list for a few seconds: kept out of it
@@ -2601,7 +2633,7 @@ $("me").addEventListener("click", async (e) => {
   const pauseFor = (ms) => () => {
     localStorage.setItem("pausedUntil", String(ms));
     if (typeof sendNotifyPrefs === "function") sendNotifyPrefs();
-    toast(ms ? t("Notifications paused until {0}", { 0: new Date(ms).toLocaleString(LOCALE, { weekday: "short", hour: HOUR, minute: "2-digit" }) }) : t("Notifications back on"));
+    toast(ms ? t("Notifications paused until {0}", { 0: dateText(new Date(ms), { weekday: "short", hour: HOUR, minute: "2-digit" }) }) : t("Notifications back on"));
   };
   const in_ = (min) => Date.now() + min * 60e3;
   const tomorrow = new Date();
@@ -2870,7 +2902,7 @@ async function loadNewer() {
 }
 
 const QUICK = [["like", "👍"], ["heart", "❤️"], ["laugh", "😆"], ["surprised", "😮"], ["sad", "😢"], ["angry", "😠"]];
-const clock = (ms) => new Date(ms).toLocaleTimeString(LOCALE, { hour: HOUR, minute: "2-digit" });
+const clock = (ms) => dateText(new Date(ms), { hour: HOUR, minute: "2-digit" });
 
 // a thread or call event: a quiet line
 // as Teams': its icon where the avatar goes, the time, then the line
@@ -2923,7 +2955,7 @@ function drawMessage(m, first) {
   // message of the same run shows them only when something is to say
   const col = el("div", "col");
   if (first || meta.querySelector(".ed, .fail")) col.appendChild(meta);
-  b.title = new Date(m.ms).toLocaleString(LOCALE, { weekday: "short", day: "numeric", month: "short", hour: HOUR, minute: "2-digit" });
+  b.title = dateText(new Date(m.ms), { weekday: "short", day: "numeric", month: "short", hour: HOUR, minute: "2-digit" });
   const body = el("div", "body");
   if (m.deleted) body.appendChild(el("span", "deleted", t("This message has been deleted.")));
   else body.innerHTML = m.html; // sanitized in Rust (ammonia); CSP forbids inline script
@@ -2991,7 +3023,7 @@ function forwardHeads(body, forwards) {
     head.append(icon("arrow-bend-up-right"), avatar(name, "one", null, f.mri), who);
     if (f.ms) {
       const d = new Date(f.ms);
-      head.appendChild(el("span", "at", d.toLocaleDateString(LOCALE, { day: "2-digit", month: "2-digit", year: "numeric" }) + " " + clock(f.ms)));
+      head.appendChild(el("span", "at", dateText(d, { day: "2-digit", month: "2-digit", year: "numeric" }) + " " + clock(f.ms)));
     }
     q.prepend(head);
   });
@@ -3141,7 +3173,7 @@ function countReminders() {
 }
 
 function remindItems(m) {
-  const at = (ms) => () => act(t("I'll remind you {0}", { 0: new Date(ms).toLocaleString(LOCALE, { weekday: "short", hour: HOUR, minute: "2-digit" }) }), "remind", { conv: current.id, id: String(m.id), atMs: ms }, () => {
+  const at = (ms) => () => act(t("I'll remind you {0}", { 0: dateText(new Date(ms), { weekday: "short", hour: HOUR, minute: "2-digit" }) }), "remind", { conv: current.id, id: String(m.id), atMs: ms }, () => {
     remindersOpen++;
     remindIds.add(String(m.id));
     redrawMsg(m);
@@ -4311,8 +4343,8 @@ $("context-x").addEventListener("click", () => {
 let schedAt = 0;      // when what is in the box goes, if set
 let schedEdit = null; // the scheduled message the box is changing
 
-const longDay = (ms) => new Date(ms).toLocaleDateString(LOCALE, { weekday: "long", day: "numeric", month: "short" });
-const hm = (ms) => new Date(ms).toLocaleTimeString(LOCALE, { hour: HOUR, minute: "2-digit" });
+const longDay = (ms) => dateText(new Date(ms), { weekday: "long", day: "numeric", month: "short" });
+const hm = (ms) => dateText(new Date(ms), { hour: HOUR, minute: "2-digit" });
 
 function drawSched() {
   $("sched-bar").hidden = !schedAt;
@@ -4375,9 +4407,9 @@ function schedPopover() {
     prev.disabled = month <= new Date(today.getFullYear(), today.getMonth(), 1);
     prev.addEventListener("click", () => { month = new Date(month.getFullYear(), month.getMonth() - 1, 1); drawCal(); });
     next.addEventListener("click", () => { month = new Date(month.getFullYear(), month.getMonth() + 1, 1); drawCal(); });
-    head.append(prev, el("span", null, month.toLocaleDateString(LOCALE, { month: "long", year: "numeric" })), next);
+    head.append(prev, el("span", null, dateText(month, { month: "long", year: "numeric" })), next);
     const grid = el("div", "sp-grid");
-    for (let k = 0; k < 7; k++) grid.appendChild(el("span", "sp-wd", new Date(2023, 0, 1 + k).toLocaleDateString(LOCALE, { weekday: "narrow" })));
+    for (let k = 0; k < 7; k++) grid.appendChild(el("span", "sp-wd", dateText(new Date(2023, 0, 1 + k), { weekday: "narrow" })));
     for (let k = 0; k < month.getDay(); k++) grid.appendChild(el("span"));
     for (let d = new Date(month); d.getMonth() === month.getMonth(); d.setDate(d.getDate() + 1)) {
       const b = el("button", "sp-d" + (sameDay(d, day) ? " on" : "") + (sameDay(d, today) ? " today" : ""), String(d.getDate()));
@@ -4513,7 +4545,7 @@ async function sendNow(atMs) {
   if (atMs) {
     try {
       await invoke("send", { conv: chat.id, html: raw, people, cmid, reply, attachments: [...images, ...files], atMs });
-      toast(t("Scheduled for {0}", { 0: new Date(atMs).toLocaleString(LOCALE, { weekday: "short", hour: HOUR, minute: "2-digit" }) }));
+      toast(t("Scheduled for {0}", { 0: dateText(new Date(atMs), { weekday: "short", hour: HOUR, minute: "2-digit" }) }));
       loadScheduled();
     } catch (e) {
       toast(t("Couldn't schedule: {0}", { 0: e }));

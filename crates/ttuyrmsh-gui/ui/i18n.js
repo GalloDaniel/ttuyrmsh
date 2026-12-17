@@ -23,6 +23,17 @@ document.documentElement.lang = LOCALE;
 // "9:05 AM" in English, "09:05" in Portuguese and Spanish, as Teams
 const HOUR = LANG === "en" ? "numeric" : "2-digit";
 
+// A date in the app's language. One formatter per shape, kept: each
+// `toLocaleString` makes its own, with every name of the calendar in it, and
+// a start made hundreds (tens of MB).
+const formatters = new Map();
+function dateText(d, shape) {
+  const key = JSON.stringify(shape);
+  let f = formatters.get(key);
+  if (!f) formatters.set(key, (f = new Intl.DateTimeFormat(LOCALE, shape)));
+  return f.format(d);
+}
+
 const DICT = {}; // filled by i18n-*.js: DICT.pt = { "Saved": "Salvos", … }
 
 function t(text, vars) {
