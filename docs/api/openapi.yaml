@@ -523,6 +523,7 @@ paths:
       x-ttuyrmsh: scheduled::ChatClient::scheduled
       responses:
         "200": { description: "{ drafts: [...] }" }
+        "404": { description: "`LocationLookupFailed`: no drafts stream yet (Teams makes it with the first draft), so nothing is scheduled." }
     post:
       tags: [Scheduled send]
       summary: Schedule a message
