@@ -402,11 +402,10 @@ const FORMAT = [
   "|",
   ["quotes", t("Quote"), () => toggleQuote()],
   ["link-simple", t("Insert link"), () => linkDialog(), "menu"],
-  ["code", t("Code"), () => inlineCode()],
   ["code-block", t("Code block"), () => codeBlock()],
   ["dots-three", t("More options"), (b) => moreMenu(b), "menu"],
   "<>",
-  ["trash", t("Discard"), () => { setEditor(""); compose.focus(); }, "menu"],
+  ["trash", t("Discard"), () => discard(), "menu"],
 ];
 
 function toggleQuote() {

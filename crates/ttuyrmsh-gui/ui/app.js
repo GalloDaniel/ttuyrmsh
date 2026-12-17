@@ -399,7 +399,12 @@ async function openChat(id) {
   drawTyping();
   drawToBar(c);
   if (c.fresh) return;
-  const page = await invoke("messages", { conv: id, before: null, after: null, limit: PAGE });
+  // Claude's notes and frames too, so the chat is drawn once, at its height
+  const [page, notes, framed] = await Promise.all([
+    invoke("messages", { conv: id, before: null, after: null, limit: PAGE }),
+    invoke("privates", { conv: id }).catch(() => []),
+    invoke("frames", { conv: id }).catch(() => []),
+  ]);
   if (current !== c) return;
   atOldest = page.length < PAGE;
   loadedTotal = page.length;
@@ -410,10 +415,10 @@ async function openChat(id) {
   msgs.forEach((m, i) => frag.appendChild(item(i)));
   $("msgs").replaceChildren(frag);
   drawSeen();
-  privates = [];
-  drawPrivates();
-  loadPrivates(c);
-  loadFrames(c);
+  privates = notes;
+  frames = framed;
+  refreshFrames();
+  markClaude(c);
   land();
   report("chat open");
   if (LIVE) {
@@ -434,10 +439,40 @@ function markNewLine() {
   if (first && msgs[0].id <= landing.readMs) newLineId = first.id;
 }
 
+// Pictures that come without their size: it is kept once they load, so the
+// next time their place is there before they are. By a hash of the address,
+// the newest PIC_SIZES of them.
+const PIC_SIZES = 2000;
+const picSizes = new Map((() => { try { return JSON.parse(localStorage.getItem("picSizes") || "[]"); } catch { return []; } })());
+let picTimer = null;
+function picKey(img) {
+  let a = 0x811c9dc5, b = 0x1b873593;
+  for (const ch of img.dataset.full || "") {
+    a = Math.imul(a ^ ch.charCodeAt(0), 0x01000193);
+    b = Math.imul(b ^ ch.charCodeAt(0), 0x5bd1e995);
+  }
+  return (a >>> 0).toString(36) + (b >>> 0).toString(36);
+}
+const sized = (img) => img.hasAttribute("width") && img.hasAttribute("height");
+function reservePic(img) {
+  const size = !sized(img) && picSizes.get(picKey(img));
+  if (!size) return;
+  const w = Number(img.getAttribute("width")) || size[0];
+  img.setAttribute("width", w);
+  img.setAttribute("height", Math.round(w * size[1] / size[0]));
+}
+function rememberPic(img) {
+  if (sized(img) || !img.dataset.full || !img.naturalWidth || !img.naturalHeight) return;
+  picSizes.set(picKey(img), [img.naturalWidth, img.naturalHeight]);
+  if (picSizes.size > PIC_SIZES) picSizes.delete(picSizes.keys().next().value);
+  clearTimeout(picTimer);
+  picTimer = setTimeout(() => localStorage.setItem("picSizes", JSON.stringify([...picSizes])), 500);
+}
+
 // Where a chat opens, as Teams: as far down as it goes with the "New
-// messages" line still in view. Pictures, Claude's notes and messages the
-// cache missed come after that and make the chat taller, so it lands again
-// each time, until the reader scrolls or clicks in it.
+// messages" line still in view. Pictures seen for the first time and messages
+// the cache missed come after that and make the chat taller, so it lands
+// again each time, until the reader scrolls or clicks in it.
 function land() {
   if (!landing) return;
   const box = $("messages");
@@ -1209,14 +1244,6 @@ const feet = new Map();        // frame id -> its foot (lines and box), kept acr
 const handles = new Map();     // frame id -> [top, bottom]
 const frameBusy = new Set();   // frames Claude is answering in
 const frameWork = new Map();   // frame id -> { start, steps }: what Claude did so far
-
-async function loadFrames(c) {
-  const got = await invoke("frames", { conv: c.id }).catch(() => []);
-  if (current !== c) return;
-  frames = got;
-  refreshFrames();
-  markClaude(c);
-}
 
 const inFrame = (f, m) => m && m.id >= f.first && m.id <= f.last;
 const frameTop = (f, i) => inFrame(f, msgs[i]) && !inFrame(f, msgs[i - 1]);
@@ -2396,6 +2423,7 @@ function drawMessage(m, first) {
   const body = el("div", "body");
   if (m.deleted) body.appendChild(el("span", "deleted", t("This message has been deleted.")));
   else body.innerHTML = m.html; // sanitized in Rust (ammonia); CSP forbids inline script
+  body.querySelectorAll("img.pic").forEach(reservePic);
   if (!m.deleted && m.forwards && m.forwards.length) forwardHeads(body, m.forwards);
   b.appendChild(body);
   for (const c of m.links || []) b.appendChild(linkCard(c));
@@ -2992,6 +3020,7 @@ $("msgs").addEventListener("error", (e) => {
   e.target.replaceWith(el("span", "imgph", t("Image unavailable")));
 }, true);
 $("msgs").addEventListener("load", (e) => {
+  if (e.target.matches("img.pic")) rememberPic(e.target);
   if (BENCH && e.target.tagName === "IMG") invoke("ready", { what: "image shown", at: Date.now() });
 }, true);
 
@@ -3333,14 +3362,29 @@ $("send").addEventListener("click", () => sendNow());
 // ---- formatting --------------------------------------------------------------
 
 // the bar itself: format.js
-$("fmt-toggle").addEventListener("click", () => {
-  if (!$("fmt").childElementCount) buildFmt();
-  $("fmt").hidden = !$("fmt").hidden;
-  $("fmt-toggle").classList.toggle("on", !$("fmt").hidden);
-  $("fmt").parentElement.classList.toggle("expanded", !$("fmt").hidden);
+function showFmt(on) {
+  if (on && !$("fmt").childElementCount) buildFmt();
+  $("fmt").hidden = !on;
+  $("fmt-toggle").classList.toggle("on", on);
+  $("fmt").parentElement.classList.toggle("expanded", on);
   fitBox();
+}
+$("fmt-toggle").addEventListener("click", () => {
+  showFmt($("fmt").hidden);
   compose.focus();
 });
+// the bar's trash: nothing of the message stays, and the box is simple again
+function discard() {
+  setEditor("");
+  attachments = [];
+  drawAttachments();
+  if (current) drafts.delete(current.id);
+  clearSched();
+  setContext(null);
+  closeMention();
+  showFmt(false);
+  compose.focus();
+}
 
 function linkDialog() {
   const sel = window.getSelection();
@@ -3824,6 +3868,7 @@ async function sendNow(atMs) {
   typingSent = 0;
   setContext(null);
   closeMention();
+  showFmt(false);
   if (ctx && ctx.kind === "edit") {
     const m = ctx.m;
     const before = m.html;
