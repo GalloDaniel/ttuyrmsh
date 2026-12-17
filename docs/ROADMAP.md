@@ -1019,6 +1019,9 @@ Left as they are, and why:
   CPU: GTK's overlay scrollbars fade out, and without the GPU each step
   painted the whole window: 3.2 s of CPU in the 5 s after a chat opens,
   0.25 s with our own (`.gtk ::-webkit-scrollbar`).
+  Scrolling a long chat up (840 messages, offline): 52-56% -> 36% of a
+  core, 249 -> 211 MB. Over 4 040 messages in a minute the memory stays at
+  207-216 MB: no growth. JSC's JIT on: the same CPU, +20 MB, so still off.
   Tried, no gain: WebKit's cache model (the smallest one costs more), media
   and WebGL off, other font lists, unusual characters in titles.
 
