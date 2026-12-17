@@ -330,7 +330,8 @@ pub(crate) fn row(app: &App, m: &Message) -> Option<MessageRow> {
 /// text; other images (they need the Teams token) a placeholder; mentions
 /// get a class. Everything else passes ammonia's whitelist.
 pub(crate) fn sanitize(src: &str) -> String {
-    let pre = mention_ids(&quotes(&images(src))).replace(
+    let src = ttuyrmsh_core::code::without_markers(src);
+    let pre = mention_ids(&quotes(&images(&src))).replace(
         r#"itemtype="http://schema.skype.com/Mention""#,
         r#"class="mention""#,
     );
@@ -340,14 +341,15 @@ pub(crate) fn sanitize(src: &str) -> String {
     ]
     .into_iter()
     .collect();
-    ammonia::Builder::default()
+    let clean = ammonia::Builder::default()
         .tags(tags)
         .add_tag_attributes("img", ["src", "width", "height", "alt", "loading", "data-full"])
         .add_tag_attributes("blockquote", ["data-mid"])
         .add_tag_attributes("span", ["data-item"])
         .allowed_classes(
             [
-                ("span", ["mention", "imgph"].into_iter().collect()),
+                ("span", ["mention", "imgph"].into_iter().chain(ttuyrmsh_core::code::CLASSES).collect()),
+                ("pre", code_classes().into_iter().collect()),
                 ("img", ["pic"].into_iter().collect()),
                 ("blockquote", ["quote", "fwd"].into_iter().collect()),
             ]
@@ -357,7 +359,33 @@ pub(crate) fn sanitize(src: &str) -> String {
         .url_schemes(["http", "https", "mailto", "media"].into_iter().collect())
         .link_rel(Some("noopener noreferrer"))
         .clean(&pre)
-        .to_string()
+        .to_string();
+    ttuyrmsh_core::code::plain_spaces(&clean)
+}
+
+/// "language-ruby"…: a code block's language.
+pub(crate) fn code_classes() -> Vec<&'static str> {
+    static ALL: OnceLock<Vec<String>> = OnceLock::new();
+    ALL.get_or_init(|| ttuyrmsh_core::code::LANGS.iter().map(|(id, _)| format!("language-{id}")).collect()).iter().map(String::as_str).collect()
+}
+
+/// The languages of a code block, for the composer: (id, name).
+#[tauri::command]
+fn code_langs() -> &'static [(&'static str, &'static str)] {
+    ttuyrmsh_core::code::LANGS
+}
+
+/// What to color in a code block being written: (from, to, class), counted
+/// as the page counts (UTF-16).
+#[tauri::command]
+fn code_colors(lang: &str, text: &str) -> Vec<(usize, usize, &'static str)> {
+    let (mut at, mut units) = (0, 0);
+    let mut pos = |byte: usize| {
+        units += text[at..byte].encode_utf16().count();
+        at = byte;
+        units
+    };
+    ttuyrmsh_core::code::colors(lang, text).into_iter().map(|(r, c)| (pos(r.start), pos(r.end), c)).collect()
 }
 
 /// A mention keeps its number (`data-item`): the message's `mentions` says
@@ -542,6 +570,8 @@ fn main() {
             messages,
             ready,
             open_url,
+            code_langs,
+            code_colors,
             live::open_chat,
             live::mark_read,
             live::draft,
@@ -672,6 +702,14 @@ mod tests {
     }
 
     #[test]
+    fn code_keeps_its_colors() {
+        let sent = crate::live::outgoing("<pre class=\"language-yaml x\">a:&nbsp;b<br>é: \"🙂\"</pre>");
+        assert!(sent.contains("CodeBlockEditor") && sent.contains("a</span>:&nbsp;<span"), "{sent}");
+        assert_eq!(sanitize(&sent), r#"<pre class="language-yaml"><code><span class="hljs-function">a</span>: <span class="hljs-string">b</span><br><span class="hljs-function">é</span>: <span class="hljs-string">"🙂"</span></code></pre>"#);
+        assert_eq!(code_colors("yaml", "é: \"🙂\" # x"), [(0, 1, "hljs-function"), (3, 7, "hljs-string"), (8, 11, "hljs-comment")]);
+    }
+
+    #[test]
     fn scripts_and_handlers_do_not_survive() {
         let html = sanitize(r#"<p onclick="x()">a<script>alert(1)</script><img src="javascript:alert(1)"><a href="javascript:x">l</a></p>"#);
         assert!(!html.contains("script") && !html.contains("onclick") && !html.contains("javascript"), "{html}");
@@ -712,7 +750,7 @@ mod i18n {
     fn every_text_has_its_translations() {
         let ui = concat!(env!("CARGO_MANIFEST_DIR"), "/ui/");
         let read = |f: &str| std::fs::read_to_string(format!("{ui}{f}")).unwrap();
-        let texts: Vec<String> = ["app.js", "agenda.js", "settings.js"].iter().flat_map(|f| keys(&read(f))).collect();
+        let texts: Vec<String> = ["app.js", "code.js", "agenda.js", "settings.js"].iter().flat_map(|f| keys(&read(f))).collect();
         assert!(texts.len() > 250, "{}", texts.len());
         for lang in ["pt", "es"] {
             let dict = read(&format!("i18n-{lang}.js"));
@@ -743,7 +781,7 @@ mod ui_tests {
         let ui = concat!(env!("CARGO_MANIFEST_DIR"), "/ui");
         let mut seen: std::collections::HashMap<String, String> = Default::default();
         let mut clashes = Vec::new();
-        for f in ["i18n.js", "i18n-pt.js", "i18n-es.js", "panes.js", "app.js", "agenda.js", "settings.js"] {
+        for f in ["i18n.js", "i18n-pt.js", "i18n-es.js", "panes.js", "app.js", "code.js", "agenda.js", "settings.js"] {
             let src = std::fs::read_to_string(format!("{ui}/{f}")).unwrap();
             for line in src.lines() {
                 let rest = ["const ", "let ", "var ", "function ", "async function ", "class "].iter().find_map(|k| line.strip_prefix(k));

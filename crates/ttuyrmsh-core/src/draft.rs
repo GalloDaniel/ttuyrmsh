@@ -313,14 +313,16 @@ impl Draft {
         let d = self.trimmed();
         let mut w = HtmlOut { d: &d, out: String::new(), mentions: Vec::new() };
         w.blocks();
-        (w.out, serde_json::Value::Array(w.mentions).to_string())
+        // code as Teams' editor sends it
+        (crate::code::finish(&w.out), serde_json::Value::Array(w.mentions).to_string())
     }
 
     /// A message's HTML as a draft (to edit it); `people` are its mentions.
     /// Also says what could not come along ("images").
     pub fn from_html(html_text: &str, people: &[Mention]) -> (Draft, Vec<&'static str>) {
         let mut r = HtmlIn { people, ..HtmlIn::default() };
-        let mut rest = html_text;
+        let html_text = crate::code::without_markers(html_text);
+        let mut rest: &str = &html_text;
         loop {
             let Some(lt) = rest.find('<') else {
                 r.text(rest);
@@ -669,7 +671,7 @@ impl HtmlIn<'_> {
                 if c == '\n' {
                     self.start_line(Block::of(Kind::Code));
                 } else {
-                    self.push(c, m);
+                    self.push(if c == '\u{a0}' { ' ' } else { c }, m);
                 }
             }
             return;
@@ -981,8 +983,10 @@ mod tests {
         d.blocks[3].indent = 1;
         assert_eq!(
             d.to_html().0,
-            "<h2>Título</h2><ul><li>um</li><li>dois<ol><li>sub</li></ol></li><li>três</li></ul>\
-             <blockquote><p>citado</p></blockquote><pre><code>let x = 1;</code></pre><hr><p>fim</p>"
+            crate::code::finish(
+                "<h2>Título</h2><ul><li>um</li><li>dois<ol><li>sub</li></ol></li><li>três</li></ul>\
+                 <blockquote><p>citado</p></blockquote><pre><code>let x = 1;</code></pre><hr><p>fim</p>"
+            )
         );
     }
 

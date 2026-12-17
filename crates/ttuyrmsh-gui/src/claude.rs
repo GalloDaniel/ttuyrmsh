@@ -216,5 +216,7 @@ pub async fn rewrite(html_in: String, how: usize) -> Result<String, String> {
     if answer.text.trim().is_empty() {
         return Err("Claude gave nothing back".into());
     }
-    Ok(crate::live::outgoing(&html::from_markdown(&answer.text)))
+    // for the box, not yet to send: code without the marker and no-break spaces
+    let html = crate::live::outgoing(&html::from_markdown(&answer.text));
+    Ok(ttuyrmsh_core::code::plain_spaces(&ttuyrmsh_core::code::without_markers(&html)))
 }

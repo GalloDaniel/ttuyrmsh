@@ -20,6 +20,10 @@
   --green: #237b4b;
   --green-bg: #e7f2da;
   --code-bg: #f0f0f0;
+  --code-keyword: #1e53a3;
+  --code-string: #237b4b;
+  --code-function: #b6424c;
+  --code-comment: #6e6e6e;
   --chip-bg: #eceff7;
   --ai: #8764b8;
   --ai-bg: #f6f2fb;
@@ -62,6 +66,10 @@
   --green: #92c353;
   --green-bg: #213b1d;
   --code-bg: #1a1a1a;
+  --code-keyword: #7fb0f5;
+  --code-string: #7fd0a0;
+  --code-function: #f0949b;
+  --code-comment: #9a9a9a;
   --chip-bg: #333333;
   --ai: #b696e0;
   --ai-bg: #2b2438;
@@ -270,7 +278,7 @@ body.previews .chat .prev { display: block; }
 .fwd-head .avatar { width: 20px; height: 20px; font-size: 8px; margin: 0; flex: none; }
 .fwd-head .at { margin-left: 4px; }
 .body pre, .body code { font-family: monospace; font-size: 13px; }
-.body pre { background: var(--code-bg); padding: 8px; border-radius: 4px; overflow-x: auto; white-space: pre-wrap; }
+.body pre { margin: 4px 0; background: var(--code-bg); padding: 8px; border-radius: 4px; overflow-x: auto; white-space: pre-wrap; }
 .body table { border-collapse: collapse; margin: 4px 0; }
 .body td, .body th { border: 1px solid var(--line); padding: 4px 8px; }
 .body .mention { color: var(--brand); }
@@ -298,6 +306,7 @@ body.previews .chat .prev { display: block; }
 .composer { width: 100%; max-width: 1180px; margin: 0 auto; padding: 2px var(--gap-r) 24px; }
 .composer .box {
   display: flex; flex-direction: column; gap: 0;
+  position: relative; /* the code's language is placed in it */
   background: var(--card); border-radius: 6px; padding: 0 6px 0 12px;
   border: 1px solid var(--line);
 }
@@ -423,7 +432,22 @@ button.react { cursor: pointer; }
 .box.tall .tools { align-self: flex-end; }
 .editor p, .editor div { margin: 0; }
 .editor blockquote { margin: 2px 0; padding: 2px 10px; border-left: 3px solid var(--fg3); color: var(--fg2); }
-.editor pre { margin: 2px 0; padding: 6px; white-space: pre-wrap; background: var(--code-bg); border-radius: 4px; font-family: monospace; font-size: 13px; }
+/* code, colored as Teams' (the classes come in the message; in the box
+   they are highlights over the text, code.js) */
+.body :not(pre) > code, .editor code { background: var(--code-bg); border-radius: 3px; padding: 1px 4px; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+.editor code { font-family: monospace; font-size: 13px; }
+.hljs-keyword { color: var(--code-keyword); }
+.hljs-string { color: var(--code-string); }
+.hljs-function { color: var(--code-function); }
+.hljs-comment { color: var(--code-comment); }
+::highlight(hljs-keyword) { color: var(--code-keyword); }
+::highlight(hljs-string) { color: var(--code-string); }
+::highlight(hljs-function) { color: var(--code-function); }
+::highlight(hljs-comment) { color: var(--code-comment); }
+.code-lang { position: absolute; z-index: 2; height: 24px; max-width: 130px; padding: 0 4px; border: 1px solid var(--line); border-radius: 4px; background: var(--card); color: var(--fg2); font: inherit; font-size: 12px; line-height: 22px; }
+/* the first line leaves room for the language */
+.editor pre::before { content: ""; float: right; width: 130px; height: 20px; }
+.editor pre { margin: 2px 0; padding: 6px 8px; white-space: pre-wrap; background: var(--code-bg); border-radius: 4px; font-family: monospace; font-size: 13px; }
 .editor a { color: var(--brand); }
 .editor .mention, .body .mention { color: var(--brand); font-weight: 600; }
 /* Teams' bar: 32 px icon buttons in groups, no rule under it; the box

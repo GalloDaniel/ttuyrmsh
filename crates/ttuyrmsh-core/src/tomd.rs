@@ -44,7 +44,8 @@ fn same_text_key(html: &str) -> String {
 
 fn convert(html: &str, marks: bool) -> Markdown {
     let mut w = Md { marks, ..Md::default() };
-    let mut rest = html;
+    let html = crate::code::plain_spaces(&crate::code::without_markers(html));
+    let mut rest: &str = &html;
     loop {
         let Some(lt) = rest.find('<') else {
             w.text(rest);

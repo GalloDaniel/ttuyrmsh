@@ -1167,6 +1167,7 @@ $("claude-btn").addEventListener("click", async (e) => {
         compose.focus();
         document.execCommand("selectAll");
         document.execCommand("insertHTML", false, html);
+        if (compose.querySelector("pre")) tidyCode();
         placeholder();
         toast(t("✦ Rewritten · Ctrl+Z undoes it"));
       } catch (err) {
@@ -3162,7 +3163,8 @@ if (LIVE) {
 }
 
 // textContent, not innerText: that one depends on layout
-const isEmpty = () => !compose.textContent.trim() && !compose.querySelector(".mention");
+// "\u200b": what holds the caret in or after a piece of code (code.js)
+const isEmpty = () => !compose.textContent.replace(/\u200b/g, "").trim() && !compose.querySelector(".mention");
 // an emptied box is emptied for real: WebKit leaves <br>, <div><br></div>
 // and the like behind, which kept the box two lines tall and pushed the
 // placeholder below the tools
@@ -3170,7 +3172,7 @@ const isEmpty = () => !compose.textContent.trim() && !compose.querySelector(".me
 // editor's ::before: WebKit drew that one a line low, under the tools
 const composePh = $("compose-ph");
 const placeholder = () => {
-  const empty = isEmpty();
+  const empty = isEmpty() && !compose.querySelector("pre, code");
   if (empty && compose.firstChild && !compose.querySelector("img, .mention, li, blockquote, pre")) compose.replaceChildren();
   compose.classList.toggle("blank", empty);
   composePh.textContent = compose.dataset.placeholder || "";
@@ -3195,6 +3197,7 @@ new ResizeObserver(fitBox).observe(composeBox);
 
 function setEditor(html) {
   compose.innerHTML = html || "";
+  if (compose.querySelector("pre")) tidyCode();
   placeholder();
 }
 
@@ -3208,7 +3211,11 @@ function composed() {
     if (chip.dataset.mri) people.push({ name, mri: chip.dataset.mri });
     chip.replaceWith(document.createTextNode("@" + name));
   }
-  return { html: copy.innerHTML, people };
+  for (const c of copy.querySelectorAll("code")) if (!c.textContent.replace(/\u200b/g, "")) c.remove();
+  // the empty line kept after a block is only to write on
+  const last = copy.lastElementChild;
+  if (last && !last.nextSibling && !last.textContent.trim() && last.previousSibling && last.previousSibling.nodeName === "PRE") last.remove();
+  return { html: copy.innerHTML.replace(/\u200b/g, ""), people };
 }
 
 // leaving a chat keeps what was being written; coming back restores it
@@ -3303,7 +3310,8 @@ const FORMAT = [
   "|",
   ["quotes", t("Quote"), () => document.execCommand("formatBlock", false, "blockquote")],
   ["link-simple", t("Insert link"), () => linkDialog()],
-  ["code", t("Code"), () => document.execCommand("formatBlock", false, "pre")],
+  ["code", t("Code"), () => inlineCode()],
+  ["code-block", t("Code block"), () => codeBlock()],
   ["text-t-slash", t("Clear formatting"), () => { document.execCommand("removeFormat"); document.execCommand("formatBlock", false, "div"); }],
   "<>",
   ["trash", t("Discard"), () => { setEditor(""); compose.focus(); }],

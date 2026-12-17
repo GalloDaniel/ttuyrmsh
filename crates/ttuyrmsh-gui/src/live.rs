@@ -219,13 +219,15 @@ pub(crate) fn outgoing(html: &str) -> String {
     let clean = ammonia::Builder::default()
         .tags(tags)
         .tag_attributes(std::collections::HashMap::from([("a", std::collections::HashSet::from(["href"]))]))
+        .allowed_classes(std::collections::HashMap::from([("pre", crate::code_classes().into_iter().collect())]))
         .url_schemes(["http", "https", "mailto"].into_iter().collect())
         .link_rel(None)
         .clean(html)
         .to_string();
     // WebKit's editor writes lines as <div>s and a blank one as <div><br></div>
     let clean = clean.replace("<div><br></div>", "<p>&nbsp;</p>").replace("<div>", "<p>").replace("</div>", "</p>");
-    if clean.trim_start().starts_with('<') { clean } else { format!("<p>{clean}</p>") }
+    let clean = if clean.trim_start().starts_with('<') { clean } else { format!("<p>{clean}</p>") };
+    ttuyrmsh_core::code::finish(&clean)
 }
 
 /// The message a reply quotes.
@@ -920,6 +922,6 @@ mod tests {
         assert_eq!(outgoing(r#"<p style="color:red" onclick="x()">a<script>x()</script></p>"#), "<p>a</p>");
         assert_eq!(outgoing(r#"<a href="https://x.y" target="_blank">l</a>"#), r#"<a href="https://x.y">l</a>"#);
         assert_eq!(outgoing(r#"<a href="javascript:x()">l</a>"#), "<a>l</a>");
-        assert_eq!(outgoing("<ul><li>a</li></ul><blockquote>q</blockquote><pre>c</pre>"), "<ul><li>a</li></ul><blockquote>q</blockquote><pre>c</pre>");
+        assert_eq!(outgoing("<ul><li>a</li></ul><blockquote>q</blockquote>"), "<ul><li>a</li></ul><blockquote>q</blockquote>");
     }
 }

@@ -92,7 +92,8 @@ pub fn to_rich(html: &str) -> Rich {
 }
 
 fn feed(w: &mut Writer, html: &str) {
-    let mut rest = html;
+    let html = crate::code::without_markers(html);
+    let mut rest: &str = &html;
     loop {
         let Some(lt) = rest.find('<') else {
             w.text(rest);
@@ -358,7 +359,8 @@ impl Writer {
         let decoded = decode_entities(raw);
         if self.pre > 0 {
             for c in decoded.chars().filter(|&c| c != '\r') {
-                self.push_visible(c);
+                // Teams writes code's spaces as no-break ones: copied, they break it
+                self.push_visible(if c == '\u{a0}' { ' ' } else { c });
             }
             return;
         }
@@ -431,7 +433,17 @@ impl Writer {
         match (name, closing) {
             ("span", false) => {
                 let style = attr(tag, "style").unwrap_or("");
-                let (color, highlight) = if self.rich { crate::palette::span_colors(style) } else { (0, 0) };
+                let (mut color, highlight) = if self.rich { crate::palette::span_colors(style) } else { (0, 0) };
+                if self.rich && self.pre > 0 && color == 0 {
+                    // what stands out in code, in the palette's closest
+                    color = match attr(tag, "class") {
+                        Some("hljs-keyword") => 7,
+                        Some("hljs-string") => 5,
+                        Some("hljs-function") => 2,
+                        Some("hljs-comment") => 6,
+                        _ => 0,
+                    };
+                }
                 let mention = tag.contains("schema.skype.com/Mention");
                 // a mention is clickable: `mention:<itemid>`, which the
                 // message's `mentions` property turns into the person
@@ -789,7 +801,7 @@ pub fn from_markdown(text: &str) -> String {
     if out.is_empty() {
         out.push_str("<p></p>");
     }
-    out
+    crate::code::finish(&out)
 }
 
 /// The chat box's block rules, as blank lines CommonMark understands: a
@@ -1268,7 +1280,7 @@ mod tests {
         assert_eq!(from_markdown("a\n---\nb"), "<p>a</p><hr><p>b</p>");
         assert_eq!(
             from_markdown("```rust\nfn main() {\n  x < 1;\n}\n```"),
-            "<pre class=\"language-rust\"><code>fn main() {\n  x &lt; 1;\n}</code></pre>"
+            crate::code::finish("<pre class=\"language-rust\"><code>fn main() {\n  x &lt; 1;\n}</code></pre>")
         );
         let l = from_markdown("veja https://x.com/a?b=1&c=2. e [docs](https://d.io/x_y)");
         assert!(l.contains(r#"<a href="https://x.com/a?b=1&amp;c=2" "#), "{l}");
@@ -1299,7 +1311,7 @@ mod tests {
         let l = from_markdown("[https://a.io](https://a.io)");
         assert_eq!(l.matches("<a ").count(), 1, "{l}");
         // fenced code keeps --- and > as typed
-        assert_eq!(from_markdown("```\n> a\n---\n```"), "<pre><code>&gt; a\n---</code></pre>");
+        assert_eq!(from_markdown("```\n> a\n---\n```"), crate::code::finish("<pre><code>&gt; a\n---</code></pre>"));
     }
 
     #[test]
