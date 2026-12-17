@@ -195,7 +195,7 @@ function openFly(anchor) {
   // level with its button, up a little when it would not fit; offsets, not
   // rectangles: they do not change with the zoom
   const pane = anchor.offsetParent;
-  let y = anchor.offsetTop - anchor.parentElement.scrollTop;
+  let y = anchor.offsetTop - anchor.closest(".strip").scrollTop;
   for (let p = pane; p && p !== document.body; p = p.offsetParent) y += p.offsetTop;
   box.style.marginTop = Math.max(8, Math.min(y, document.body.clientHeight - box.offsetHeight - 8)) + "px";
 }

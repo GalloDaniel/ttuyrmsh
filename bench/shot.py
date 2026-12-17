@@ -166,8 +166,15 @@ MOCK = """
         const off = Math.round((today.getTime() - a.fromMs) / 864e5);
         const at = (d, h, m) => { const t = new Date(a.fromMs + (d + off) * 864e5); t.setHours(h, m, 0, 0); return t.getTime(); };
         const now = new Date(); const live = now.getHours();
+        // scrolled on: the weeks after the first two have a meeting or two
+        const later = [];
+        for (let d = a.fromMs > +now ? 0 : 14; a.fromMs + d * 864e5 < a.toMs; d++) {
+          const s = new Date(a.fromMs + d * 864e5); s.setHours(10, 0, 0, 0);
+          if ([1, 2].includes(s.getDay())) later.push({ id: "w" + (+s), subject: "Weekly sync", start_ms: +s, end_ms: +s + 18e5, all_day: false, cancelled: false, show_as: "busy", response: "accepted", organizer: "Caio Lima", location: "Microsoft Teams", join_url: "https://example.com/j", chat: null, web_link: null, attendees: 6, people: [], guests: [], recurring: true, preview: "" });
+        }
         const g = [["Caio Lima", "caio@example.com", "accepted"], ["Ana Souza", "ana@example.com", "accepted"], ["Bia Rocha", "bia@example.com", "none"], ["Davi Prado", "davi@example.com", "tentativelyAccepted"], ["Eva Lins", "eva@example.com", "declined"]];
-        return [
+        if (a.fromMs > +now) return later;
+        return [...later,
           { id: "e0", subject: "Biblioteca de componentes", start_ms: at(0, live, 0), end_ms: at(0, live + 1, 0), all_day: false, cancelled: false, show_as: "busy", response: "accepted", organizer: "Ana Souza", location: "Microsoft Teams Meeting; Sala Economia", join_url: "https://example.com/j", chat: "19:meeting_x@thread.v2", web_link: "https://example.com/o", attendees: 5, people: [], guests: g, recurring: false, preview: "" },
           { id: "e4", subject: "Férias do Caio", start_ms: Date.parse(new Date(at(1, 0, 0)).toISOString().slice(0, 10) + "T00:00:00Z") + 864e5, end_ms: Date.parse(new Date(at(1, 0, 0)).toISOString().slice(0, 10) + "T00:00:00Z") + 2 * 864e5, all_day: true, cancelled: false, show_as: "free", response: "none", organizer: "Caio Lima", location: "", join_url: null, chat: null, web_link: null, attendees: 9, people: [], guests: [], recurring: false, preview: "" },
           { id: "e5", subject: "Pré-refino", start_ms: at(1, 10, 0), end_ms: at(1, 11, 0), all_day: false, cancelled: false, show_as: "busy", response: "accepted", organizer: "Ana Souza", location: "Microsoft Teams Meeting", join_url: "https://example.com/j", chat: null, web_link: null, attendees: 4, people: [], guests: g.slice(0, 4), recurring: true, preview: "Reunião do Microsoft Teams. Ingressar: https://example.com/meet/123 ID da reunião: 229 899 885 195 Senha: abc123. Pauta: revisar as histórias da sprint, estimativas e riscos." },

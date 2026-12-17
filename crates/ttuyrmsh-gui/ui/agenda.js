@@ -67,10 +67,12 @@ async function showEvent(a) {
 async function loadAgenda(force) {
   if (!agenda.open) agenda.day = startOfDay(new Date());
   const from = sunday(agenda.day).getTime();
-  const to = addDays(new Date(from), 14).getTime();
+  // read again: as far as it was scrolled to, the list staying in its place
+  const again = force && agenda.from === from && agenda.events.length > 0;
+  const to = Math.max(addDays(new Date(from), 14).getTime(), again ? agenda.to : 0);
   if (!force && agenda.from <= from && to <= agenda.to && agenda.events.length) return drawAgenda();
   agenda.loading = true;
-  drawAgenda();
+  if (!again) drawAgenda();
   try {
     agenda.events = await invoke("agenda", { fromMs: from, toMs: to });
     agenda.from = from;
@@ -81,7 +83,8 @@ async function loadAgenda(force) {
   agenda.loading = false;
   if (BENCH) report(`agenda drawn: ${agenda.events.length} events, ${agenda.events.filter((e) => e.recurring).length} recurring, ${agenda.events.reduce((n, e) => n + e.guests.length, 0)} guests, ${agenda.events.filter((e) => e.all_day).length} all day`);
   if (agenda.detail) agenda.detail = agenda.events.find((e) => e.id === agenda.detail.id) || null;
-  drawAgenda();
+  if (again && !agenda.detail) tickAgenda();
+  else drawAgenda();
 }
 
 // folds the calendar to a strip and back: the same button, same place
@@ -93,37 +96,91 @@ function foldAgenda() {
   return b;
 }
 
-// folded: today, then what is on and comes next, by their times; the one
-// under the mouse shows its card (FLY.ev), a click its details
+// folded: the days from today with the times of their events, as many as
+// are scrolled to, and where now is; the event under the mouse shows its
+// card (FLY.ev), a click its details
 const evKey = (ev) => ev.id + "@" + ev.start_ms;
 
 function agendaStrip() {
   const box = el("div", "strip");
+  box.id = "ag-list";
+  box.more = stripDays;
+  stripDays(box, startOfDay(new Date()), 7);
+  return box;
+}
+
+function stripDays(box, from, days) {
   const now = Date.now(), today = startOfDay(now);
-  const day = (d) => {
-    const b = el("button", "strip-day" + (+d === +today ? " today" : ""));
-    b.title = d.toLocaleDateString(LOCALE, { weekday: "long", day: "numeric", month: "long" });
-    b.append(el("span", null, d.toLocaleDateString(LOCALE, { weekday: "short" }).replace(".", "")), el("b", null, String(d.getDate())));
-    b.addEventListener("click", () => {
+  box.shownTo = +addDays(from, days);
+  for (let i = 0; i < days; i++) {
+    const d = addDays(from, i), isToday = +d === +today;
+    const evs = agenda.events
+      .filter((e) => busy(e) && !e.all_day && (+evDay(e) === +d || (isToday && e.start_ms < now && e.end_ms > now))) // on since yesterday: today's
+      .sort((a, b) => a.start_ms - b.start_ms);
+    if (!evs.length && !isToday) continue;
+    // another month than the day above
+    const above = box.lastElementChild && new Date(Number(box.lastElementChild.dataset.day));
+    if (above && above.getMonth() !== d.getMonth()) {
+      const m = el("span", "strip-month", d.toLocaleDateString(LOCALE, { month: "short" }).replace(".", ""));
+      m.dataset.day = +d;
+      box.appendChild(m);
+    }
+    const group = el("div", "strip-group");
+    group.dataset.day = +d;
+    const head = el("button", "strip-day" + (isToday ? " today" : ""));
+    head.title = d.toLocaleDateString(LOCALE, { weekday: "long", day: "numeric", month: "long" });
+    head.append(el("span", null, d.toLocaleDateString(LOCALE, { weekday: "short" }).replace(".", "")), el("b", null, String(d.getDate())));
+    head.addEventListener("click", () => {
       agenda.day = d;
       setAgenda(true);
     });
-    return b;
-  };
-  box.appendChild(day(today));
-  const next = agenda.events.filter((e) => busy(e) && !e.all_day && e.end_ms > now).sort((a, b) => a.start_ms - b.start_ms).slice(0, 12);
-  let last = +today;
-  for (const ev of next) {
-    const d = startOfDay(Math.max(ev.start_ms, +today)); // since yesterday: today's
-    if (+d !== last) box.appendChild(day(d));
-    last = +d;
-    const b = el("button", "strip-ev " + ev.response + (ev.start_ms <= now ? " live" : ""), hm(ev.start_ms));
-    b.setAttribute("aria-label", ev.subject);
-    b.dataset.fly = "ev:" + evKey(ev);
-    b.addEventListener("click", () => openFolded(ev));
-    box.appendChild(b);
+    group.appendChild(head);
+    const next = evs.find((e) => e.start_ms > now);
+    let line = isToday && !evs.some((e) => goingOn(e, now)) && stripNow(now, next);
+    for (const ev of evs) {
+      if (line && ev === next) {
+        group.appendChild(line);
+        line = null;
+      }
+      group.appendChild(stripEvent(ev, now));
+    }
+    if (line) group.appendChild(line);
+    box.appendChild(group);
   }
-  return box;
+}
+
+function stripEvent(ev, now) {
+  const on = goingOn(ev, now);
+  const soon = ev.start_ms > now && ev.start_ms - 15 * 60e3 <= now;
+  const b = el("button", "strip-ev " + ev.response + (on ? " live" : ev.end_ms <= now ? " past" : soon ? " soon" : ""));
+  b.appendChild(el("span", null, hm(ev.start_ms)));
+  if (on) b.append(el("span", "to", hm(ev.end_ms)), nowDot(ev, now));
+  b.setAttribute("aria-label", ev.subject);
+  b.dataset.fly = "ev:" + evKey(ev);
+  b.addEventListener("click", () => openFolded(ev));
+  return b;
+}
+
+// between two events: the time, a line, and how long to the next when it is
+// within the hour
+function stripNow(now, next) {
+  const row = el("div", "strip-now");
+  const rule = el("span", "strip-rule");
+  rule.appendChild(el("span", "ag-dot"));
+  row.append(el("b", null, hm(now)), rule);
+  if (next) {
+    const left = Math.ceil((next.start_ms - now) / 60e3) * 60e3;
+    row.title = t("in {time}", { time: span(left) });
+    if (left < 36e5) row.appendChild(el("span", null, span(left)));
+  }
+  return row;
+}
+
+// where now is, in the strip's upper third, when the day's past pushed it down
+function showNow(list) {
+  const at = list.querySelector(".strip-now, .strip-ev.live");
+  list.scrollTop = at ? Math.max(0, at.offsetTop - list.clientHeight / 3) : 0;
+  list.at = list.auto = list.scrollTop;
 }
 
 function openFolded(ev) {
@@ -164,7 +221,15 @@ function drawAgenda() {
   if (!agenda.open) {
     const head = el("div", "ag-head");
     head.appendChild(foldAgenda());
-    $("agenda").replaceChildren(head, agendaStrip());
+    const list = agendaStrip();
+    const back = el("button", "ag-today", "↑");
+    back.id = "ag-today";
+    back.title = t("Today");
+    back.addEventListener("click", () => showNow(list));
+    $("agenda").replaceChildren(head, list, back);
+    showNow(list);
+    // the weeks under it may make the room it needs
+    followDays(list).then(() => list.at === list.auto && showNow(list));
     if (flyKey) fillFly();
     return;
   }
@@ -202,6 +267,7 @@ function drawAgenda() {
   }
   const list = el("div", "ag-list");
   list.id = "ag-list";
+  list.more = drawDays;
   if (agenda.loading && !agenda.events.length) list.appendChild(el("p", "nothing", t("Loading…")));
   else if (agenda.error && !agenda.events.length) list.appendChild(el("p", "nothing", t("Couldn't read the calendar: {e}", { e: agenda.error })));
   else drawDays(list);
@@ -210,40 +276,60 @@ function drawAgenda() {
   back.hidden = true;
   back.addEventListener("click", () => goDay(today));
   box.replaceChildren(head, strip, list, back);
+  followDays(list);
+}
+
+// more days as the list is scrolled to its end; "Today" when it is out of view
+function followDays(list) {
   list.addEventListener("scroll", () => {
     list.at = list.scrollTop; // gone once the list is out of the page
     todayButton();
-    if (list.scrollTop + list.clientHeight >= list.scrollHeight - 80) moreDays(list);
+    moreDays(list);
   });
   todayButton();
+  return moreDays(list);
 }
 
+// a week at a time while the end is in view; weeks with nothing fill no
+// room, so up to two months of them at once
 async function moreDays(list) {
-  if (list.busy || !list.shownTo) return;
+  if (list.busy || !list.shownTo || !agenda.to || agenda.loading) return;
   list.busy = true;
-  const from = list.shownTo;
-  if (from + 7 * 864e5 > agenda.to) {
-    // the next two weeks from Outlook
-    try {
-      const more = await invoke("agenda", { fromMs: agenda.to, toMs: agenda.to + 14 * 864e5 });
-      const have = new Set(agenda.events.map((e) => e.id + e.start_ms));
-      agenda.events.push(...more.filter((e) => !have.has(e.id + e.start_ms)));
-      agenda.to += 14 * 864e5;
-    } catch {
-      list.busy = false;
-      return;
-    }
+  for (let n = 0; n < 8 && $("ag-list") === list && list.clientHeight && list.scrollTop + list.clientHeight >= list.scrollHeight - 80; n++) {
+    if (+addDays(new Date(list.shownTo), 7) > agenda.to && !(await loadMore())) break;
+    if ($("ag-list") !== list) break;
+    list.more(list, new Date(list.shownTo), 7);
   }
-  if ($("ag-list") === list) drawDays(list, new Date(from), 7);
   list.busy = false;
 }
 
+// the next two weeks from Outlook; false: couldn't
+let loadingMore = null;
+function loadMore() {
+  return (loadingMore ||= (async () => {
+    const from = agenda.to, to = +addDays(new Date(from), 14);
+    try {
+      const more = await invoke("agenda", { fromMs: from, toMs: to });
+      if (agenda.to !== from) return true; // read again meanwhile
+      const have = new Set(agenda.events.map(evKey));
+      agenda.events.push(...more.filter((e) => !have.has(evKey(e))));
+      agenda.to = to;
+      return true;
+    } catch {
+      return false;
+    }
+  })().finally(() => (loadingMore = null)));
+}
+
+// the day's heading sticks to the top: its end is where the next day begins
 function todayButton() {
   const list = $("ag-list"), b = $("ag-today");
   if (!list || !b) return;
-  const h = list.querySelector(`[data-day="${+startOfDay(new Date())}"]`);
-  const r = h && h.getBoundingClientRect(), lr = list.getBoundingClientRect();
-  b.hidden = !!h && r.bottom > lr.top && r.top < lr.bottom;
+  const days = [...list.querySelectorAll("[data-day]")];
+  const at = days.findIndex((x) => x.dataset.day === String(+startOfDay(new Date())));
+  const lr = list.getBoundingClientRect(), rect = (n) => n.getBoundingClientRect();
+  const end = at < 0 ? 0 : days[at + 1] ? rect(days[at + 1]).top : Infinity;
+  b.hidden = at >= 0 && end > Math.max(lr.top, rect(days[at]).top) + 1 && rect(days[at]).top < lr.bottom;
 }
 
 function goDay(d) {
@@ -574,8 +660,10 @@ function tickAgenda() {
   const list = $("ag-list");
   if (!was || !list || !was.shownTo || !list.shownTo) return;
   const more = Math.round((was.shownTo - list.shownTo) / 864e5);
-  if (more > 0) drawDays(list, new Date(list.shownTo), more);
-  list.scrollTop = was.at || 0;
+  if (more > 0) list.more(list, new Date(list.shownTo), more);
+  // the strip follows now till it is scrolled
+  if (was.auto === undefined || was.at !== was.auto) list.at = list.scrollTop = was.at || 0;
+  else showNow(list);
 }
 setInterval(tickAgenda, 60e3);
 setInterval(() => !AGENDA_OFF && loadAgenda(true), 10 * 60e3);

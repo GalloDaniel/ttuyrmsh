@@ -793,8 +793,9 @@ there when the other needs it. Checked items are done in the GUI.
       Mentions, Saved, Reminders and a button per section with its unread count: its
       chats come out beside it under the mouse. Dragging a column well past
       its least folds it, and its strip's line brings it back (`panes.js`).
-      The calendar's has the next 12 events by their times, with a card
-      under the mouse
+      The calendar's has the events from today by their times, more as it
+      is scrolled, with now between two of them or down the one going on,
+      and a card under the mouse
 - [x] AI (`ai.rs`, now in the core): a summary of the chat (its menu:
       80 messages, 24 hours, 7 days) kept as a private line, shown at the
       chat's end with the TUI's own (talkback, drafts: use, copy, remove);
