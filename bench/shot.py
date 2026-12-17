@@ -68,7 +68,13 @@ def fixtures(now):
         msg(8, now - 90_000, "Bia Rocha", '<p>troca o <code>limite</code> aqui:</p><pre class="language-ruby"><code><span class="hljs-keyword">def</span> <span class="hljs-function">limite</span>(tudo)  <span class="hljs-comment"># em MB</span><br>  tudo ? 250 : <span class="hljs-function">Config</span>.fetch(<span class="hljs-string">"limite"</span>)<br><span class="hljs-keyword">end</span></code></pre>'),
         msg(7, now - 60_000, "Bia Rocha", "<p>Ficou ótimo, só ajustaria o espaçamento entre as bolhas.</p>"),
     ]
-    return chats, {"19:design@thread.v2": design}
+    # a poll from a bot (Easy Poll's shape): the page asks for its view
+    # (card_view) and votes (card_action), answered by the stand-in below
+    weekly = [
+        msg(40, now - DAY - 600_000, "Caio Lima", "<p>Votem aí pra gente fechar a data 👇</p>"),
+        msg(41, now - DAY - 540_000, "Easy Poll", "<p><b>Poll</b></p><p>Qual dia fica melhor?</p><p>○ Terça</p><p>○ Quinta</p><p><i>[Submit] in Teams</i></p>", card_ask=True),
+    ]
+    return chats, {"19:design@thread.v2": design, "19:meeting_x@thread.v2": weekly}
 
 
 MOCK = """
@@ -81,6 +87,17 @@ MOCK = """
   window.__TTUYRMSH_CHATS__ = data.chats;
   window.__TTUYRMSH_LIVE__ = true;
   window.__emit = (name, payload) => (handlers[name] || []).forEach((h) => h({ payload }));
+  // the poll as the bot shows it: to vote, then its results with your vote
+  const pollView = (voted) => {
+    const head = [{ kind: "html", html: "<p><b>" + (voted == null ? "Poll" : "Result") + "</b></p><p>Open | Non-anonymous</p>" },
+      { kind: "buttons", buttons: [{ title: "Refresh", url: null, execute: "refresh", enabled: true, positive: false }, { title: "Edit poll", url: null, execute: null, enabled: true, positive: false }] },
+      { kind: "html", html: "<p><b>Qual dia fica melhor?</b></p>" }];
+    if (voted == null) return { note: null, parts: head.concat([
+      { kind: "choice", id: "selectedAnswers", multi: false, value: "", choices: [{ title: "Terça", value: "t" }, { title: "Quinta", value: "q" }] },
+      { kind: "buttons", buttons: [{ title: "Submit", url: null, execute: "pollSubmitVote", enabled: true, positive: true }] }]) };
+    const t = voted === "t";
+    return { note: null, parts: head.concat([{ kind: "html", html: `<p>Terça</p><p>${t ? 67 : 33}% (${t ? 2 : 1})</p><p>${t ? "Ana Souza, You" : "Ana Souza"}</p><p>Quinta</p><p>${t ? 33 : 67}% (${t ? 1 : 2})</p><p>${t ? "Caio Lima" : "Caio Lima, You"}</p><p><b>Total: 100% (3)</b></p>` }]) };
+  };
   const invoke = async (cmd, a = {}) => {
     switch (cmd) {
       case "chats": return data.chats;
@@ -98,6 +115,8 @@ MOCK = """
       case "send": return new Promise(() => {});  // stays "Sending…" in the picture
       case "chat_info": return { pinned: [], members: [["8:orgid:1", "Ana Souza", "Ana Souza"], ["8:orgid:2", "Bibi", "Bia Rocha"], ["8:orgid:3", "Caio Lima", "Caio Lima"]], meeting: a.conv.startsWith("19:meeting"), horizons: [["8:orgid:me", 9e12], ["8:orgid:1", 9e12], ["8:orgid:2", 1]] };
       case "saved_ids": return [];
+      case "card_view": return pollView(null);
+      case "card_action": return pollView(a.inputs.selectedAnswers || "");
       case "code_langs": return [["plaintext", "Plain text"], ["json", "JSON"], ["ruby", "Ruby"], ["yaml", "YAML"]];
       // roughly what code.rs says
       case "code_colors": return a.lang === "plaintext" ? [] : [...a.text.matchAll(/(#.*)|("[^"\\n]*")|\\b(def|end|if|return)\\b|\\b([A-Z]\\w*|\\w+(?=\\())/g)].map((m) => [m.index, m.index + m[0].length, "hljs-" + (m[1] ? "comment" : m[2] ? "string" : m[3] ? "keyword" : "function")]);
@@ -197,6 +216,21 @@ MOCK = """
 
 # extra scenes, after the main one: --scene NAME
 SCENES = {
+    # the bot's poll, before voting (--js 'pollVote()' to vote too)
+    "poll": """
+(async () => {
+  closeMention();
+  document.querySelector('[data-id="19:meeting_x@thread.v2"]').click();
+  await new Promise((r) => setTimeout(r, 400));
+  window.pollVote = async () => {
+    document.querySelector('.botcard input[value="t"]').click();
+    [...document.querySelectorAll(".botcard .cardbtn")].find((b) => b.textContent === "Submit").click();
+    await new Promise((r) => setTimeout(r, 200));
+    return true;
+  };
+  return true;
+})()
+""",
     "frame": """
 (async () => {
   closeMention();

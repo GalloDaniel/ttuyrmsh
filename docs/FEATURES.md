@@ -47,7 +47,7 @@ server (`ttuyrmsh mcp`, Teams for Claude Code and other agents). The CLI
 | Drafts per chat, kept across restarts           | ✅ | ✅ | ✅ | ✅ `save_draft` |
 | Images: see, paste, send                        | ✅ | ◐ previews in kitty, WezTerm, foot… | ✅ | ◐ `send --file` |
 | Files: send (OneDrive, as Teams), download, open | ✅ | ✅ | ✅ | ✅ `send --file`, `download_file` |
-| Cards, Loop components, polls                   | ✅ | ◐ shown as text and a link | ◐ shown as text and a link | ◐ |
+| Cards, Loop components, polls                   | ✅ | ◐ shown as text and a link | ◐ polls and other `Action.Execute` cards answered; the rest as text and a link | ◐ |
 | Urgent / important                              | ✅ | ◐ shown | ◐ shown | — |
 | Copy a message's link                           | ✅ | ✅ | ✅ | — |
 

@@ -2849,6 +2849,73 @@ function drawEvent(m) {
   return line;
 }
 
+// A bot's card with what it asks (choices, fields) and its buttons, in
+// `body`: a button the card answers here sends what was chosen to the bot
+// and draws the card it gives back; the others only work in Teams.
+function drawCard(body, conv, m, view) {
+  const card = el("div", "botcard");
+  const inputs = []; // () => [id, value]
+  for (const p of view.parts) {
+    if (p.kind === "html") {
+      const d = el("div");
+      d.innerHTML = p.html; // sanitized in Rust (ammonia)
+      card.append(...d.childNodes);
+    } else if (p.kind === "choice") {
+      const box = el("div", "choices");
+      const name = `card-${m.id}-${p.id}`;
+      const was = p.value ? p.value.split(",") : [];
+      for (const c of p.choices) {
+        const label = el("label", "choice");
+        const i = el("input");
+        i.type = p.multi ? "checkbox" : "radio";
+        i.name = name;
+        i.value = c.value;
+        i.checked = was.includes(c.value);
+        label.append(i, el("span", null, c.title));
+        box.appendChild(label);
+      }
+      card.appendChild(box);
+      inputs.push(() => [p.id, [...box.querySelectorAll("input:checked")].map((i) => i.value).join(",")]);
+    } else if (p.kind === "text") {
+      const i = el(p.multiline ? "textarea" : "input", "field");
+      i.placeholder = p.placeholder;
+      i.value = p.value;
+      card.appendChild(i);
+      inputs.push(() => [p.id, i.value]);
+    } else if (p.kind === "buttons") {
+      const row = el("div", "cardbtns");
+      for (const b of p.buttons) {
+        if (b.url) {
+          const a = el("a", "cardbtn", b.title);
+          a.href = b.url;
+          row.appendChild(a);
+          continue;
+        }
+        const btn = el("button", "cardbtn" + (b.positive ? " positive" : ""), b.title);
+        btn.disabled = !b.enabled || !b.execute;
+        if (!b.execute) btn.title = t("Only in Teams");
+        btn.addEventListener("click", async (e) => {
+          e.stopPropagation();
+          const buttons = [...card.querySelectorAll("button")];
+          const before = buttons.map((x) => x.disabled);
+          buttons.forEach((x) => (x.disabled = true));
+          try {
+            const r = await invoke("card_action", { conv, id: m.id, key: b.execute, inputs: Object.fromEntries(inputs.filter(Boolean).map((f) => f()).filter(([id]) => id)) });
+            drawCard(body, conv, m, r);
+            if (r.note) toast(r.note);
+          } catch (err) {
+            buttons.forEach((x, n) => (x.disabled = before[n]));
+            toast(t("The app didn't take it: {0}", { 0: err }));
+          }
+        });
+        row.appendChild(btn);
+      }
+      card.appendChild(row);
+    }
+  }
+  body.replaceChildren(card);
+}
+
 function drawMessage(m, first) {
   const row = el("div", "msg" + (m.mine ? " mine" : "") + (first ? " first" : "") + (m.pending && !m.sent ? " pending" : "") + (m.failed ? " failed" : ""));
   row.msg = m;
@@ -2903,6 +2970,12 @@ function drawMessage(m, first) {
     const slot = el("div");
     b.appendChild(slot);
     invoke("link_preview", { url: m.link_ask }).then((c) => c && slot.replaceWith(linkCard(c))).catch(() => {});
+  }
+  // a bot's card answered here (a poll): as the bot shows it to you, with
+  // its choices and buttons; the text version until then
+  if (LIVE && m.card_ask && !m.deleted) {
+    const conv = current.id;
+    invoke("card_view", { conv, id: m.id }).then((v) => v && body.isConnected && drawCard(body, conv, m, v)).catch(() => {});
   }
   for (const f of m.files || []) {
     const card = el("button", "file");

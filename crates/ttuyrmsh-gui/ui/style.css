@@ -367,6 +367,18 @@ body.previews .chat .prev { display: block; }
 .file:hover { border-color: var(--brand); }
 .file .fname { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file .fkind { font-size: 11px; color: var(--fg3); }
+/* a bot's card answered here (a poll), drawn as Teams': choices one per
+   line, buttons below in a row, the main one in the brand's color */
+.botcard { min-width: 240px; }
+.botcard .choices { display: flex; flex-direction: column; gap: 2px; margin: 6px 0; }
+.botcard .choice { display: flex; align-items: center; gap: 8px; padding: 4px 2px; cursor: pointer; }
+.botcard .choice input { accent-color: var(--brand); margin: 0; }
+.botcard .field { display: block; width: 100%; margin: 6px 0; padding: 6px 8px; font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 4px; }
+.botcard .cardbtns { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 2px; }
+.botcard .cardbtn { padding: 4px 12px; border: 1px solid var(--line); border-radius: 4px; background: var(--card); text-decoration: none; color: inherit; }
+.botcard .cardbtn:hover:not(:disabled) { border-color: var(--brand); }
+.botcard .cardbtn.positive { background: var(--brand); border-color: var(--brand); color: var(--on-brand); }
+.botcard .cardbtn:disabled { opacity: .5; cursor: default; }
 button.react { cursor: pointer; }
 .react.mine { border-color: var(--brand); background: var(--brand-bg); }
 /* measured on Teams web: right on the bubble's top right corner, 32 px

@@ -19,6 +19,7 @@ use ttuyrmsh_core::chatsvc::{self, ChatClient};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use base64::Engine;
 use ttuyrmsh_core::emoji::{Catalog, Emoji};
+use ttuyrmsh_core::activity::{self, CardPart};
 use ttuyrmsh_core::{html, media, share, system, teams};
 use std::collections::HashMap;
 use ttuyrmsh_core::session::Session;
@@ -531,6 +532,92 @@ pub async fn link_preview(h: AppHandle, url: String) -> Result<Option<ttuyrmsh_c
         m.insert(url, card.clone());
     }
     Ok(card)
+}
+
+/// A bot's card as the page draws it: its parts, the HTML ones sanitized,
+/// and a line from the bot, if it said one.
+#[derive(Serialize)]
+pub struct CardOut {
+    parts: Vec<CardPart>,
+    note: Option<String>,
+}
+
+/// The views of bots' cards the bots gave you, by (chat, message), and when
+/// (a poll's results after your vote). Asked again after a while, as
+/// others vote too.
+fn card_views() -> &'static std::sync::Mutex<HashMap<(String, u64), (serde_json::Value, std::time::Instant)>> {
+    static VIEWS: std::sync::OnceLock<std::sync::Mutex<HashMap<(String, u64), (serde_json::Value, std::time::Instant)>>> = std::sync::OnceLock::new();
+    VIEWS.get_or_init(Default::default)
+}
+const CARD_VIEW_FOR: Duration = Duration::from_secs(120);
+
+fn card_out(card: &serde_json::Value, note: Option<String>) -> CardOut {
+    let parts = activity::card_view(card)
+        .into_iter()
+        .map(|p| match p {
+            CardPart::Html { html } => CardPart::Html { html: crate::sanitize(&html) },
+            p => p,
+        })
+        .collect();
+    CardOut { parts, note }
+}
+
+/// The message `id` of `conv`, from the cache, and the bot that sent it.
+fn card_message(app: &App, conv: &str, id: u64) -> Result<(chatsvc::Message, String), String> {
+    let m = app.cache.messages_before(conv, Some(id + 1), 1).map_err(err)?.into_iter().find(|m| m.sort_key().0 == id).ok_or("message not found")?;
+    let bot = m.sender_mri().ok_or("no sender")?.to_string();
+    Ok((m, bot))
+}
+
+/// A bot's card as it is for you: the view the bot gives you (the card's
+/// refresh, which Teams asks for as it shows the card), else as it was sent.
+#[tauri::command]
+pub async fn card_view(h: AppHandle, conv: String, id: u64) -> Result<Option<CardOut>, String> {
+    let app = h.state::<App>();
+    let (m, bot) = card_message(&app, &conv, id)?;
+    let Some(card) = m.adaptive_card() else { return Ok(None) };
+    let key = (conv.clone(), id);
+    if let Some((c, at)) = card_views().lock().ok().and_then(|v| v.get(&key).cloned()) {
+        if at.elapsed() < CARD_VIEW_FOR {
+            return Ok(Some(card_out(&c, None)));
+        }
+    }
+    let mut shown = card.clone();
+    if let Some(action) = activity::card_refresh(&card, &app.me) {
+        let (_, c) = client_of(&h).await?;
+        // as sent, if the bot doesn't answer: still readable
+        if let Ok(chatsvc::CardReply::Card(mine)) = c.card_action(&conv, &id.to_string(), &bot, activity::execute_value(&action, &Default::default(), "automatic")).await {
+            shown = mine;
+        }
+    }
+    if let Ok(mut v) = card_views().lock() {
+        v.insert(key, (shown.clone(), std::time::Instant::now()));
+    }
+    Ok(Some(card_out(&shown, None)))
+}
+
+/// A click on a card's button (`key`, from `card_view`) with what was
+/// chosen or typed in it: sent to the bot as Teams does; the card as the
+/// bot shows it now.
+#[tauri::command]
+pub async fn card_action(h: AppHandle, conv: String, id: u64, key: String, inputs: serde_json::Map<String, serde_json::Value>) -> Result<CardOut, String> {
+    let app = h.state::<App>();
+    let (m, bot) = card_message(&app, &conv, id)?;
+    let k = (conv.clone(), id);
+    let shown = card_views().lock().ok().and_then(|v| v.get(&k).map(|(c, _)| c.clone())).or_else(|| m.adaptive_card()).ok_or("no card")?;
+    let action = activity::find_execute(&shown, &key).ok_or("this button is no longer on the card")?;
+    let (_, c) = client_of(&h).await?;
+    let reply = c.card_action(&conv, &id.to_string(), &bot, activity::execute_value(&action, &inputs, "manual")).await.map_err(err)?;
+    Ok(match reply {
+        chatsvc::CardReply::Card(card) => {
+            if let Ok(mut v) = card_views().lock() {
+                v.insert(k, (card.clone(), std::time::Instant::now()));
+            }
+            card_out(&card, None)
+        }
+        chatsvc::CardReply::Message(s) => card_out(&shown, Some(s)),
+        chatsvc::CardReply::Done => card_out(&shown, None),
+    })
 }
 
 /// The page saw a key, click or scroll (at most every half minute).
