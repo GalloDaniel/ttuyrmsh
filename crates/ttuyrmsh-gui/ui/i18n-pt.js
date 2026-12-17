@@ -158,7 +158,7 @@ DICT.pt = {
   "Couldn't load older messages: {0}": "Não deu para carregar mensagens antigas: {0}",
   "Couldn't move it: {0}": "Não deu para mover: {0}",
   "Couldn't open it: {0}": "Não deu para abrir: {0}",
-  "Couldn't paste the image: {0}": "Não deu para colar a imagem: {0}",
+  "Couldn't paste it: {0}": "Não deu para colar: {0}",
   "Couldn't react: {0}": "Não deu para reagir: {0}",
   "Couldn't read the calendar: {e}": "Não deu para ler o calendário: {e}",
   "Couldn't read the history: {0}": "Não deu para ler o histórico: {0}",

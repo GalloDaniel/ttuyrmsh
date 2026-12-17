@@ -244,11 +244,12 @@ pub async fn scheduled_cancel(h: AppHandle, id: String) -> Result<(), String> {
 
 /// A waiting message's new text (the composer's HTML) and time.
 #[tauri::command]
-pub async fn scheduled_edit(h: AppHandle, id: String, html: String, people: Vec<crate::live::Person>, at_ms: i64) -> Result<(), String> {
+pub async fn scheduled_edit(h: AppHandle, id: String, html: String, people: Vec<crate::live::Person>, images: Vec<crate::live::Attachment>, at_ms: i64) -> Result<(), String> {
     let (b, c) = client_of(&h).await?;
     let app = h.state::<App>();
     let s = c.scheduled().await.map_err(err)?.into_iter().find(|s| s.id == id).ok_or("it was sent or cancelled")?;
-    let (body, mentions) = crate::live::composed(&html, people);
+    let (mut body, mentions) = crate::live::composed(&html, people);
+    crate::live::add_images(&h, &s.conv, &mut body, &images).await?;
     let name = b.session.lock().await.display_name.clone();
     let at = DateTime::<Utc>::from_timestamp_millis(at_ms).ok_or("a bad time")?;
     c.update_scheduled(&s, &app.me, &name, &body, &mentions, at).await.map_err(err)

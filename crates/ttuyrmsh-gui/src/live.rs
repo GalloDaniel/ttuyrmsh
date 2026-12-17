@@ -226,7 +226,7 @@ pub(crate) fn outgoing(html: &str) -> String {
             ("a", std::collections::HashSet::from(["href"])),
             ("td", std::collections::HashSet::from(["colspan", "rowspan"])),
             ("th", std::collections::HashSet::from(["colspan", "rowspan"])),
-            ("img", std::collections::HashSet::from(["alt", "data-id"])),
+            ("img", std::collections::HashSet::from(["alt", "data-id", "data-at", "data-full", "width", "height"])),
         ]))
         .allowed_classes(
             [("pre", crate::code_classes().into_iter().collect()), ("span", crate::marks::classes("span").into_iter().collect())]
@@ -241,14 +241,39 @@ pub(crate) fn outgoing(html: &str) -> String {
     // WebKit's editor writes lines as <div>s and a blank one as <div><br></div>
     let clean = clean.replace("<div><br></div>", "<p>&nbsp;</p>").replace("<div", "<p").replace("</div>", "</p>");
     let clean = crate::marks::to_styles(&clean);
-    // the emoji picked in the box, as Teams writes them; no other image
+    // the emoji picked in the box, as Teams writes them, the images of a
+    // message being edited, and the marks of pasted ones (`place_image`);
+    // no other image
     let clean = crate::marks::each_tag(&clean, |tag| {
         let tag = tag.strip_prefix("img")?;
+        if let Some(n) = crate::attr(tag, "data-at").and_then(|n| n.parse::<usize>().ok()) {
+            return Some(format!(r#"<img data-at="{n}">"#));
+        }
+        if let Some(pic) = crate::attr(tag, "data-full").and_then(|full| kept_image(tag, full)) {
+            return Some(pic);
+        }
         let alt = ttuyrmsh_core::html::decode_entities(crate::attr(tag, "alt").unwrap_or(""));
         Some(ttuyrmsh_core::html::emoji_html(&ttuyrmsh_core::html::decode_entities(crate::attr(tag, "data-id").unwrap_or("")), &alt, crate::ams()))
     });
     let clean = if clean.trim_start().starts_with('<') { clean } else { format!("<p>{clean}</p>") };
     ttuyrmsh_core::code::finish(&clean)
+}
+
+/// An image already in a message, as it was sent: `full` is the page's
+/// `data-full`. Only Teams' own.
+fn kept_image(tag: &str, full: &str) -> Option<String> {
+    let url = String::from_utf8(B64.decode(full).ok()?).ok()?;
+    let id = url.split_once("/v1/objects/")?.1.split('/').next()?;
+    if !media::is_teams_media(&url) || id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return None;
+    }
+    let dim = |k| crate::attr(tag, k).and_then(|v| v.parse::<u32>().ok()).map(|v| format!(r#" {k}="{v}""#)).unwrap_or_default();
+    Some(format!(
+        r#"<img src="{}"{}{} alt="image" id="{id}" itemscope="png" itemtype="http://schema.skype.com/AMSImage">"#,
+        html::escape(&url),
+        dim("width"),
+        dim("height"),
+    ))
 }
 
 /// The message a reply quotes.
@@ -282,9 +307,44 @@ pub struct Person {
 /// A file picked or pasted, waiting in the composer.
 #[derive(Serialize, serde::Deserialize, Clone)]
 pub struct Attachment {
-    path: String,
-    name: String,
-    image: bool,
+    pub path: String,
+    pub name: String,
+    pub image: bool,
+    /// where the page shows a pasted image from
+    pub src: Option<String>,
+    /// a pasted image's place in the text: the number of its mark
+    /// (`<img data-at="0">`); without one it goes at the end
+    pub at: Option<usize>,
+}
+
+/// Uploads an image to `conv` and puts it in the message's HTML.
+async fn add_image(b: &Backend, s: &Session, conv: &str, body: &mut String, a: &Attachment, bytes: Vec<u8>) -> Result<(), String> {
+    let html = ttuyrmsh_core::upload::image(&b.http, s, conv, &a.name, bytes).await.map_err(err)?;
+    place_image(body, a.at, &html);
+    Ok(())
+}
+
+/// `html` is a paragraph of its own; at a mark, only what is in it.
+fn place_image(body: &mut String, at: Option<usize>, html: &str) {
+    let mark = at.map(|n| format!(r#"<img data-at="{n}">"#)).filter(|m| body.contains(m.as_str()));
+    match mark {
+        Some(m) => *body = body.replacen(&m, html.trim_start_matches("<p>").trim_end_matches("</p>"), 1),
+        None => body.push_str(html),
+    }
+}
+
+/// The images pasted in the text of a message being edited.
+pub(crate) async fn add_images(h: &AppHandle, conv: &str, body: &mut String, images: &[Attachment]) -> Result<(), String> {
+    if images.is_empty() {
+        return Ok(());
+    }
+    let b = live(&h.state::<App>())?;
+    let s = fresh_session(&b).await?;
+    for a in images {
+        let bytes = std::fs::read(&a.path).map_err(|e| format!("reading {}: {e}", a.name))?;
+        add_image(&b, &s, conv, body, a, bytes).await?;
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -316,7 +376,7 @@ pub async fn send(
     for a in &attachments {
         let bytes = std::fs::read(&a.path).map_err(|e| format!("reading {}: {e}", a.name))?;
         if a.image && ttuyrmsh_core::upload::image_kind(&bytes).is_some() {
-            body.push_str(&ttuyrmsh_core::upload::image(&b.http, &s, &conv, &a.name, bytes).await.map_err(err)?);
+            add_image(&b, &s, &conv, &mut body, a, bytes).await?;
         } else {
             // the lock only for the token: the upload may take long
             // shared with the people in the chat
@@ -366,21 +426,9 @@ pub async fn pick_files(h: AppHandle) -> Result<Vec<Attachment>, String> {
         .map(|p| {
             let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
             let image = std::fs::read(&p).ok().is_some_and(|b| ttuyrmsh_core::upload::image_kind(&b).is_some());
-            Attachment { path: p.to_string_lossy().into_owned(), name, image }
+            Attachment { path: p.to_string_lossy().into_owned(), name, image, src: None, at: None }
         })
         .collect())
-}
-
-/// An image pasted into the composer (base64): kept in the private image
-/// folder until sent.
-#[tauri::command]
-pub fn paste_image(data: String) -> Result<Attachment, String> {
-    let bytes = base64::engine::general_purpose::STANDARD.decode(data).map_err(|e| e.to_string())?;
-    let kind = ttuyrmsh_core::upload::image_kind(&bytes).ok_or("not an image")?;
-    let name = format!("pasted-{}.{kind}", chrono::Local::now().format("%Y%m%d-%H%M%S"));
-    let path = media::image_dir().map_err(err)?.join(&name);
-    ttuyrmsh_core::session::write_private(&path, &bytes).map_err(err)?;
-    Ok(Attachment { path: path.to_string_lossy().into_owned(), name, image: true })
 }
 
 /// Teams' emoji catalog in the page's language; without it (no network
@@ -743,10 +791,11 @@ pub async fn react(h: AppHandle, conv: String, id: String, key: String, add: boo
 
 /// Replaces one of your messages; returns the new body as the page shows it.
 #[tauri::command]
-pub async fn edit(h: AppHandle, conv: String, id: String, html: String, people: Vec<Person>) -> Result<String, String> {
+pub async fn edit(h: AppHandle, conv: String, id: String, html: String, people: Vec<Person>, images: Vec<Attachment>) -> Result<String, String> {
     let (b, c) = client_of(&h).await?;
     let name = b.session.lock().await.display_name.clone();
-    let (body, mentions) = composed(&html, people);
+    let (mut body, mentions) = composed(&html, people);
+    add_images(&h, &conv, &mut body, &images).await?;
     c.edit(&conv, &id, &body, &name, &mentions).await.map_err(err)?;
     b.wake.notify_one();
     Ok(crate::sanitize(&body))
@@ -968,6 +1017,11 @@ pub async fn media_response(h: &AppHandle, path: &str) -> tauri::http::Response<
             _ => fail(404),
         };
     }
+    if let Some(file) = path.strip_prefix("/pasted/") {
+        let Some(bytes) = crate::paste::kept(file) else { return fail(404) };
+        let kind = ttuyrmsh_core::upload::image_kind(&bytes).unwrap_or("png");
+        return tauri::http::Response::builder().header("Content-Type", format!("image/{kind}")).body(bytes).unwrap();
+    }
     let Some(url) = B64.decode(path.trim_start_matches('/')).ok().and_then(|v| String::from_utf8(v).ok()) else {
         return fail(400);
     };
@@ -1006,6 +1060,17 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_keeps_the_images() {
+        let img = r#"<img src="https://br-prod.asyncgw.teams.microsoft.com/v1/objects/0-br-d1-ab/views/imgo" width="600" height="400" alt="image" id="0-br-d1-ab" itemscope="png" itemtype="http://schema.skype.com/AMSImage">"#;
+        let sent = format!("<p>a {img} b</p>");
+        assert_eq!(outgoing(&crate::sanitize(&sent)), sent);
+        assert_eq!(ttuyrmsh_core::upload::references(&sent), ["0-br-d1-ab"]);
+        // not Teams' own: its text, as before
+        let web = crate::sanitize(r#"<p><img src="https://example.com/v1/objects/0-a/views/imgo"></p>"#);
+        assert_eq!(outgoing(&web), "<p>image</p>");
+    }
+
+    #[test]
     fn the_editor_html_becomes_what_teams_sends() {
         assert_eq!(outgoing("oi"), "<p>oi</p>");
         assert_eq!(outgoing("<div><b>a</b></div><div><br></div><div>b</div>"), "<p><b>a</b></p><p>&nbsp;</p><p>b</p>");
@@ -1016,6 +1081,12 @@ mod tests {
         assert!(yes.contains(r#"itemid="yes-tone2""#) && yes.contains("20_f_s3.png") && yes.ends_with("</span>z</p>"), "{yes}");
         let back = crate::sanitize(&yes);
         assert!(back.contains(r#"class="emoji""#) && back.contains(r#"data-id="yes-tone2""#) && back.contains(r#"alt="👍🏼""#), "{back}");
+        // a pasted image keeps its place until it is uploaded
+        let mut body = outgoing(r#"<div>a <img class="att" data-at="0" src="media://localhost/pasted/x.png"> b</div>"#);
+        assert_eq!(body, r#"<p>a <img data-at="0"> b</p>"#);
+        super::place_image(&mut body, Some(0), r#"<p><img id="0-a"></p>"#);
+        super::place_image(&mut body, None, r#"<p><img id="0-b"></p>"#);
+        assert_eq!(body, r#"<p>a <img id="0-a"> b</p><p><img id="0-b"></p>"#);
         assert_eq!(outgoing("<ul><li>a</li></ul><blockquote>q</blockquote>"), "<ul><li>a</li></ul><blockquote>q</blockquote>");
     }
 }

@@ -5789,6 +5789,7 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "chrono",
+ "gtk",
  "serde",
  "serde_json",
  "tauri",

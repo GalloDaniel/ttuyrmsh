@@ -158,7 +158,7 @@ DICT.es = {
   "Couldn't load older messages: {0}": "No se pudieron cargar mensajes anteriores: {0}",
   "Couldn't move it: {0}": "No se pudo mover: {0}",
   "Couldn't open it: {0}": "No se pudo abrir: {0}",
-  "Couldn't paste the image: {0}": "No se pudo pegar la imagen: {0}",
+  "Couldn't paste it: {0}": "No se pudo pegar: {0}",
   "Couldn't react: {0}": "No se pudo reaccionar: {0}",
   "Couldn't read the calendar: {e}": "No se pudo leer el calendario: {e}",
   "Couldn't read the history: {0}": "No se pudo leer el historial: {0}",

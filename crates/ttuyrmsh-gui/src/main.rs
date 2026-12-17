@@ -20,6 +20,7 @@ mod panels;
 mod people;
 mod live;
 mod marks;
+mod paste;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -345,7 +346,7 @@ pub(crate) fn sanitize(src: &str) -> String {
     .collect();
     let clean = ammonia::Builder::default()
         .tags(tags)
-        .add_tag_attributes("img", ["src", "width", "height", "alt", "title", "loading", "data-full", "data-id"])
+        .add_tag_attributes("img", ["src", "width", "height", "alt", "title", "loading", "data-full", "data-id", "data-at"])
         .add_tag_attributes("blockquote", ["data-mid"])
         .add_tag_attributes("span", ["data-item"])
         .allowed_classes(
@@ -483,7 +484,10 @@ fn images(src: &str) -> String {
         let tag_end = rest[i..].find('>').map_or(rest.len(), |e| i + e + 1);
         let tag = &rest[i..tag_end];
         let url = attr(tag, "src").map(|u| u.replace("&amp;", "&"));
-        if tag.contains("schema.skype.com/Emoji") {
+        if let Some(n) = attr(tag, "data-at").filter(|_| url.is_none()).and_then(|n| n.parse::<usize>().ok()) {
+            // pasted and on its way out: the page has it (app.js, withPasted)
+            out.push_str(&format!(r#"<img class="pic" data-at="{n}" alt="image">"#));
+        } else if tag.contains("schema.skype.com/Emoji") {
             // still HTML-escaped as in the source; ammonia re-checks it
             let alt = attr(tag, "alt").unwrap_or("");
             match attr(tag, "itemid").and_then(|id| Some((id, emoji_src(id)?))) {
@@ -687,7 +691,8 @@ fn main() {
             list::set_nick,
             list::set_tags,
             live::pick_files,
-            live::paste_image,
+            paste::paste_image,
+            paste::paste_files,
             live::emoji_groups,
             live::emoji_group,
             live::emoji_find,

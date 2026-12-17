@@ -357,6 +357,8 @@ body.previews .chat .prev { display: block; }
   display: block; max-width: min(360px, 100%); height: auto; margin: 6px 0; border-radius: 4px;
   cursor: zoom-in; background: var(--chip-bg);
 }
+/* in the box, as Teams shows a pasted one */
+.editor img.att, .editor img.pic { max-width: min(320px, 100%); max-height: 180px; width: auto; height: auto; margin: 4px 2px; border-radius: 4px; vertical-align: bottom; }
 .file {
   display: flex; align-items: center; gap: 8px; margin-top: 6px; padding: 8px 12px; min-width: 240px;
   border: 1px solid var(--line); border-radius: 4px; background: var(--card); text-align: left;

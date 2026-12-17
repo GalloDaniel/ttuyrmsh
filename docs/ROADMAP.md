@@ -715,6 +715,13 @@ there when the other needs it. Checked items are done in the GUI.
       copy text and link, save, pin, remind, mark unread, edit history
 - [x] A mention loses any word of the name, whole words only, as in Teams
       (a chip for each word, sent as one mention; the TUI only the last)
+- [x] Pasting as in Teams (2026-12-17): an image (a screenshot, or an image
+      file copied in the file manager) goes in the text at the caret and is
+      sent there; other copied files are attached. WebKitGTK shows the page
+      none of it, so Rust reads the clipboard (`paste.rs`). Editing a message
+      keeps its images (they became the word "image") and takes new ones.
+      Not yet: files dropped on the window; in the TUI a pasted image still
+      goes at the end (Alt+V)
 - [x] Composer: formatting, mentions, attachments (files, pasted images),
       scheduled send, drafts kept per chat, emoji
 - [x] The rest of Teams' formatting bar: highlight, font color and size,

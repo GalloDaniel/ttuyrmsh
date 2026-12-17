@@ -1419,14 +1419,15 @@ $("claude-btn").addEventListener("click", async (e) => {
     act: async () => {
       if (isEmpty()) return toast(t("Write something first"));
       const before = compose.innerHTML;
+      const pics = [...compose.querySelectorAll("img.att, img.pic")].map((i) => i.outerHTML).join(""); // not Claude's to lose
       toast(`✦ ${names[how] || en}…`);
       try {
-        const html = await invoke("rewrite", { htmlIn: composed().html, how });
+        const html = await invoke("rewrite", { htmlIn: composed().html.replace(/<img[^>]* data-(at|full)=[^>]*>/g, ""), how });
         if (compose.innerHTML !== before) return toast(t("✦ The box changed meanwhile: rewrite left out"));
         // as an edit, so Ctrl+Z brings the old text back
         compose.focus();
         document.execCommand("selectAll");
-        document.execCommand("insertHTML", false, html);
+        document.execCommand("insertHTML", false, html + pics);
         if (compose.querySelector("pre")) tidyCode();
         placeholder();
         toast(t("✦ Rewritten · Ctrl+Z undoes it"));
@@ -3219,7 +3220,7 @@ function toast(text) {
 // one that fails to load becomes a placeholder
 $("msgs").addEventListener("click", (e) => {
   const img = e.target.closest("img.pic");
-  if (!img) return;
+  if (!img || !img.dataset.full) return; // still on its way out
   toast(t("Opening the image…"));
   invoke("open_image", { full: img.dataset.full }).catch((err) => toast(t("Couldn't open it: {0}", { 0: err })));
 });
@@ -3424,6 +3425,7 @@ const compose = $("compose");
 let typingSent = 0;
 let attachments = []; // { path, name, image }
 const drafts = new Map(); // chat id -> { html, attachments }
+const pasted = new Map(); // the src of an image in the text -> its attachment
 
 if (LIVE) {
   compose.contentEditable = "true";
@@ -3433,7 +3435,7 @@ if (LIVE) {
 
 // textContent, not innerText: that one depends on layout
 // "\u200b": what holds the caret in or after a piece of code (code.js)
-const isEmpty = () => !compose.textContent.replace(/\u200b/g, "").trim() && !compose.querySelector(".mention, img.emoji");
+const isEmpty = () => !compose.textContent.replace(/\u200b/g, "").trim() && !compose.querySelector(".mention, img");
 // an emptied box is emptied for real: WebKit leaves <br>, <div><br></div>
 // and the like behind, which kept the box two lines tall and pushed the
 // placeholder below the tools
@@ -3473,10 +3475,21 @@ function setEditor(html) {
 }
 
 // the composer's HTML for sending: chips become "@Name" (the core makes
-// them Teams mentions), with the people they stand for
+// them Teams mentions), with the people they stand for; pasted images a
+// mark of their place, with the images
 function composed() {
   const copy = compose.cloneNode(true);
   const people = [];
+  const images = [];
+  const shown = compose.querySelectorAll("img.att");
+  copy.querySelectorAll("img.att").forEach((img, i) => {
+    const a = pasted.get(img.getAttribute("src"));
+    if (!a) return img.remove();
+    const mark = el("img");
+    mark.dataset.at = images.length;
+    images.push({ ...a, at: images.length, w: shown[i].naturalWidth, h: shown[i].naturalHeight });
+    img.replaceWith(mark);
+  });
   for (const chip of copy.querySelectorAll(".mention")) {
     if (!copy.contains(chip)) continue; // joined to the one before
     let name = chip.textContent.replace(/^@/, "");
@@ -3494,8 +3507,25 @@ function composed() {
   for (const c of copy.querySelectorAll("code")) if (!c.textContent.replace(/\u200b/g, "")) c.remove();
   // the empty line kept after a block is only to write on
   const last = copy.lastElementChild;
-  if (last && !last.nextSibling && !last.textContent.trim() && last.previousSibling && /^(PRE|TABLE|HR)$/.test(last.previousSibling.nodeName)) last.remove();
-  return { html: copy.innerHTML.replace(/\u200b/g, ""), people };
+  if (last && !last.nextSibling && !last.textContent.trim() && !last.querySelector("img") && last.previousSibling && /^(PRE|TABLE|HR)$/.test(last.previousSibling.nodeName)) last.remove();
+  return { html: copy.innerHTML.replace(/\u200b/g, ""), people, images };
+}
+
+// a message on its way out shows its pasted images from here
+function withPasted(html, images) {
+  if (!images.length) return html;
+  const box = document.createElement("template");
+  box.innerHTML = html; // sanitized in Rust
+  for (const img of box.content.querySelectorAll("img[data-at]")) {
+    const a = images[img.dataset.at];
+    if (!a) continue;
+    img.setAttribute("src", a.src);
+    if (a.w && a.h) {
+      img.setAttribute("width", a.w);
+      img.setAttribute("height", a.h);
+    }
+  }
+  return box.innerHTML;
 }
 
 // leaving a chat keeps what was being written; coming back restores it
@@ -3542,36 +3572,81 @@ compose.addEventListener("keydown", (e) => {
   }
 });
 
-// pasting: an image becomes an attachment, anything else plain text
+// pasting: an image goes in the text, as in Teams, other files are
+// attached, anything else is plain text
 compose.addEventListener("paste", async (e) => {
-  const file = [...(e.clipboardData.files || [])].find((f) => f.type.startsWith("image/"));
   e.preventDefault();
-  if (!file) {
-    const text = e.clipboardData.getData("text/plain");
-    // a link: over marked text it links that text; else it goes in as a link
-    if (/^https?:\/\/\S+$/i.test(text.trim())) {
-      const url = text.trim();
-      const sel = window.getSelection();
-      if (sel.rangeCount && !sel.isCollapsed && compose.contains(sel.anchorNode)) document.execCommand("createLink", false, url);
-      else document.execCommand("insertHTML", false, `<a href="${escapeHtml(url)}">${escapeHtml(url)}</a>&nbsp;`);
-      placeholder();
-      return;
+  let text = e.clipboardData.getData("text/plain");
+  const pics = [...(e.clipboardData.files || [])].filter((f) => f.type.startsWith("image/"));
+  // WebKitGTK hides from the page an image, a text beside one (a
+  // spreadsheet's cells) and a file's path, and some copy a file with its
+  // path as the text: Rust looks.
+  const look = !text || e.clipboardData.types.includes("text/uri-list") || /^(\/|file:)/.test(text);
+  const chat = current;
+  if (!look) return pasteText(text);
+  let got = [];
+  try {
+    for (const f of pics) got.push(await invoke("paste_image", { data: await base64Of(f) }));
+    if (!got.length) {
+      const more = await invoke("paste_files");
+      got = more.files;
+      text = more.text || text;
     }
-    document.execCommand("insertText", false, text);
+  } catch (err) {
+    return toast(t("Couldn't paste it: {0}", { 0: err }));
+  }
+  if (current !== chat) return;
+  if (!got.length) return text && pasteText(text);
+  putPasted(got);
+});
+
+const base64Of = (file) => new Promise((ok, no) => {
+  const r = new FileReader();
+  r.onload = () => ok(String(r.result).split(",")[1]);
+  r.onerror = () => no(r.error);
+  r.readAsDataURL(file);
+});
+
+function pasteText(text) {
+  // a link: over marked text it links that text; else it goes in as a link
+  if (/^https?:\/\/\S+$/i.test(text.trim())) {
+    const url = text.trim();
+    const sel = window.getSelection();
+    if (sel.rangeCount && !sel.isCollapsed && compose.contains(sel.anchorNode)) document.execCommand("createLink", false, url);
+    else document.execCommand("insertHTML", false, `<a href="${escapeHtml(url)}">${escapeHtml(url)}</a>&nbsp;`);
+    placeholder();
     return;
   }
-  const data = await new Promise((ok) => {
-    const r = new FileReader();
-    r.onload = () => ok(String(r.result).split(",")[1]);
-    r.readAsDataURL(file);
-  });
-  try {
-    attachments.push(await invoke("paste_image", { data }));
+  document.execCommand("insertText", false, text);
+}
+
+function putPasted(got) {
+  const pics = got.filter((a) => a.image);
+  const files = got.filter((a) => !a.image);
+  if (files.length) {
+    attachments.push(...files);
     drawAttachments();
-  } catch (err) {
-    toast(t("Couldn't paste the image: {0}", { 0: err }));
   }
-});
+  if (!pics.length) return;
+  for (const a of pics) pasted.set(a.src, a);
+  compose.focus();
+  const pre = caretBlock();
+  if (pre) { // not into code: after it
+    const line = el("div");
+    line.appendChild(el("br"));
+    pre.after(line);
+    putCaret(line);
+  }
+  // as an edit, so Ctrl+Z takes it out
+  document.execCommand("insertHTML", false, pics.map((a) => `<img class="att" src="${escapeHtml(a.src)}" alt="${escapeHtml(a.name)}">`).join(""));
+  placeholder();
+}
+// its height is known only now
+compose.addEventListener("load", (e) => {
+  if (!e.target.matches("img.att")) return;
+  fitBox();
+  compose.scrollTop = compose.scrollHeight;
+}, true);
 
 const escapeHtml = (t) => t.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 $("send").addEventListener("click", () => sendNow());
@@ -4030,7 +4105,8 @@ async function sendNow(atMs) {
   drawSched();
   const chat = current;
   const ctx = context;
-  const { html: raw, people } = composed();
+  const { html: raw, people, images } = composed();
+  const written = compose.innerHTML; // back in the box if it can't be scheduled
   const files = attachments;
   setEditor("");
   attachments = [];
@@ -4043,11 +4119,11 @@ async function sendNow(atMs) {
   if (ctx && ctx.kind === "edit") {
     const m = ctx.m;
     const before = m.html;
-    m.html = (await invoke("draft", { html: raw })).html;
+    m.html = withPasted((await invoke("draft", { html: raw })).html, images);
     m.edited = true;
     redrawMsg(m);
     try {
-      m.html = await invoke("edit", { conv: chat.id, id: String(m.id), html: raw, people });
+      m.html = await invoke("edit", { conv: chat.id, id: String(m.id), html: raw, people, images });
       redrawMsg(m);
     } catch (e) {
       m.html = before;
@@ -4056,28 +4132,34 @@ async function sendNow(atMs) {
     }
     return;
   }
-  const { html, cmid } = await invoke("draft", { html: raw });
+  const sent = await invoke("draft", { html: raw });
+  const cmid = sent.cmid;
+  const html = withPasted(sent.html, images);
   const reply = ctx && ctx.kind === "reply"
     ? { id: String(ctx.m.id), mri: ctx.m.sender_mri, name: ctx.m.sender, html: ctx.m.html } // Rust sends their own name, not this one
     : null;
   if (editing) {
     try {
-      await invoke("scheduled_edit", { id: editing.id, html: raw, people, atMs });
+      await invoke("scheduled_edit", { id: editing.id, html: raw, people, images, atMs });
       toast(t("Changed"));
     } catch (e) {
       toast(t("Couldn't: {0}", { 0: e }));
-      setEditor(raw);
+      setEditor(written);
+      attachments = files;
+      drawAttachments();
     }
     return loadScheduled();
   }
   if (atMs) {
     try {
-      await invoke("send", { conv: chat.id, html: raw, people, cmid, reply, attachments: files, atMs });
+      await invoke("send", { conv: chat.id, html: raw, people, cmid, reply, attachments: [...images, ...files], atMs });
       toast(t("Scheduled for {0}", { 0: new Date(atMs).toLocaleString(LOCALE, { weekday: "short", hour: HOUR, minute: "2-digit" }) }));
       loadScheduled();
     } catch (e) {
       toast(t("Couldn't schedule: {0}", { 0: e }));
-      setEditor(raw);
+      setEditor(written);
+      attachments = files;
+      drawAttachments();
     }
     return;
   }
@@ -4088,7 +4170,7 @@ async function sendNow(atMs) {
   const echo = {
     id: now, cmid, sender: "", mine: true, ms: now, html: quote + html, edited: false, deleted: false, reactions: [],
     files: files.map((f) => ({ name: f.name, kind: f.image ? "image" : "", url: null })),
-    pending: true, raw, people, reply, attachments: files,
+    pending: true, raw, people, reply, attachments: [...images, ...files],
   };
   msgs.push(echo);
   $("msgs").appendChild(item(msgs.length - 1));

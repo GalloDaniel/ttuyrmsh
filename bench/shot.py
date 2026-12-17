@@ -251,6 +251,20 @@ SCENES = {
   return true;
 })()
 """,
+    "pasted": """
+(async () => {
+  closeMention();
+  setContext(null);
+  setEditor("");
+  $("compose").focus();
+  document.execCommand("insertText", false, "Ficou assim: ");
+  const src = document.querySelector(".body img.pic").getAttribute("src");
+  putPasted([{ path: "/x/tela.png", name: "tela.png", image: true, src }, { path: "/x/notas.txt", name: "notas.txt", image: false }]);
+  document.execCommand("insertText", false, " o que acham?");
+  await new Promise((r) => setTimeout(r, 300));
+  return true;
+})()
+""",
     "format": """
 (async () => {
   closeMention();
