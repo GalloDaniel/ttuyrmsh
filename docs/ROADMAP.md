@@ -70,16 +70,22 @@ screen lives in memory.
   selected event now has buttons under it (a✓ t? d✗, j join, m⋯) and a
   menu (right-click or `m`: join, its chat, the answers, with a message,
   Outlook, cancel yours). Try them on a real invitation.
-- **The ring of a 1:1 call (the user, with someone who calls).** Mapping
-  it needs a real incoming call: with netcap running on Teams web, have
-  someone call, then read which Trouter registration and push it used
-  (`/registrar/prod/V2/registrations` bodies, the pushed frame's path).
-  Today only calls posted in the chat (group calls, meetings) are noticed.
+- **The ring of a 1:1 call (the user, with someone who calls).** Mapped by
+  rusty-teams (see [`api/peers.md`](api/peers.md#the-ring-of-a-11-call)):
+  a second registration (`SkypeSpacesWeb_2.6`, `productContext`) and a
+  pushed `{evt: 107|109, gp|cp}` naming the caller. Still needs a real
+  call to confirm it here. Today only calls posted in the chat (group
+  calls, meetings) are noticed.
 - **A message blocked by policy (the user, when one shows up).** None of
   the 304,764 cached messages has a policy/DLP property, so its shape is
   unknown. If one comes, `ttuyrmsh inventory` lists its fields (no
   content) and the bubble can say "blocked by policy" instead of showing
   it as a normal message.
+
+What rusty-teams and mautrix-teams already know that we can use (presence
+by push, rarer polling, device-code login, the window around a message,
+transcripts, the emoticon table…), ranked, is in
+[`api/peers.md`](api/peers.md).
 
 ## Known issue to check first
 
