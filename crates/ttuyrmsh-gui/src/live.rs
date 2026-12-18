@@ -833,6 +833,7 @@ async fn deliver(h: &AppHandle, app: &App, b: &Backend, events: Vec<Event>) {
             let (conversation, message, new) = match e {
                 Event::NewMessage { conversation, message } => {
                     crate::alerts::message(app, &conversation, &message);
+                    crate::alerts::meeting_bar(h, app, &conversation, &message);
                     (conversation, message, true)
                 }
                 Event::Changed { conversation, message, .. } => (conversation, message, false),

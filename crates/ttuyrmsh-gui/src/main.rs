@@ -740,6 +740,7 @@ fn main() {
             people::statuses,
             alerts::viewing,
             alerts::notify_prefs,
+            alerts::meetings_on,
             about,
             claude::privates,
             claude::remove_private,

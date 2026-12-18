@@ -131,6 +131,18 @@ body {
   background: var(--rail);
 }
 button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+/* "Meeting started", across the window's top as Teams' (measured: 36 px,
+   its brand tint, the title in the brand colour) */
+body.meeting-on { padding-top: 36px; }
+.meetbar {
+  position: fixed; top: 0; left: 0; right: 0; height: 36px; z-index: 25; display: flex; align-items: center; gap: 8px;
+  padding: 0 8px 0 12px; background: var(--brand-bg); color: var(--brand); border-bottom: 1px solid var(--line); font-size: 14px;
+}
+.meetbar > .ico { width: 18px; height: 18px; }
+.meetbar-title { flex: 1; min-width: 0; text-align: left; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: inherit; padding: 0; }
+.meetbar-title:hover { text-decoration: underline; }
+.meetbar .meetbar-join { height: 26px; padding: 0 12px; font-size: 13px; }
+.meetbar .icon-btn { color: var(--fg); }
 .ico { width: 20px; height: 20px; flex: none; }
 
 /* the search in the middle of it, as wide as there is room */

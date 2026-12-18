@@ -196,3 +196,84 @@ mod tests {
         assert_eq!(news(ME, &names, &chat(true), &at_me, false, 100).map(|n| n.0), Some("@ Projeto".to_string()));
     }
 }
+
+// ---- "Meeting started": the bar across the top, as Teams' ---------------------------
+
+/// How long a meeting's call counts as on without its end coming.
+const CALL_ON_MS: u64 = 4 * 3600 * 1000;
+
+#[derive(serde::Serialize, Clone)]
+pub struct MeetingOn {
+    conv: String,
+    title: String,
+    /// when its call started (ms)
+    at: u64,
+    on: bool,
+}
+
+/// A meeting chat's call started (true) or ended (false), by someone else.
+fn meeting_call(me: &str, c: &Conversation, m: &Message) -> Option<bool> {
+    if c.kind() != ConversationKind::Meeting {
+        return None;
+    }
+    match m.activity()? {
+        Activity::CallStarted { by } => (by != me).then_some(true),
+        Activity::CallEnded { .. } => Some(false),
+        _ => None,
+    }
+}
+
+/// A new message came: tells the page when it starts or ends a meeting's call.
+pub fn meeting_bar(h: &AppHandle, app: &App, c: &Conversation, m: &Message) {
+    use tauri::Emitter;
+    let Some(on) = meeting_call(&app.me, c, m) else { return };
+    let Ok(names) = app.names.read() else { return };
+    let _ = h.emit("meeting_call", MeetingOn { conv: c.id.clone(), title: c.title(&app.me, &names), at: m.sort_key().0, on });
+}
+
+/// The meetings whose call is on now, from the cache (newest first): for
+/// the bar when the app opens during one.
+#[tauri::command]
+pub fn meetings_on(h: AppHandle) -> Vec<MeetingOn> {
+    let app = h.state::<App>();
+    let now = Utc::now().timestamp_millis().max(0) as u64;
+    let Ok(convs) = app.cache.conversations(crate::CHATS) else { return Vec::new() };
+    let Ok(names) = app.names.read() else { return Vec::new() };
+    let mut on: Vec<MeetingOn> = convs
+        .iter()
+        .filter(|c| c.kind() == ConversationKind::Meeting && now.saturating_sub(c.last_message_ms()) < CALL_ON_MS)
+        .filter_map(|c| {
+            let recent = app.cache.messages_before(&c.id, None, 40).ok()?;
+            // the newest start or end of its call
+            let (m, started) = recent.iter().rev().find_map(|m| meeting_call(&app.me, c, m).map(|s| (m, s)))?;
+            let at = m.sort_key().0;
+            (started && now.saturating_sub(at) < CALL_ON_MS).then(|| MeetingOn { conv: c.id.clone(), title: c.title(&app.me, &names), at, on: true })
+        })
+        .collect();
+    on.sort_by(|a, b| b.at.cmp(&a.at));
+    on
+}
+
+#[cfg(test)]
+mod meeting_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn conv(id: &str) -> Conversation {
+        serde_json::from_value(json!({ "id": id, "threadProperties": { "threadType": "meeting" } })).unwrap()
+    }
+    fn event(content: &str, from: &str) -> Message {
+        serde_json::from_value(json!({ "id": "1", "messagetype": "Event/Call", "content": content, "from": format!("https://x/v1/users/ME/contacts/{from}") })).unwrap()
+    }
+
+    #[test]
+    fn a_meetings_call() {
+        let started = event(r#"<partlist type="started" alt=""><part identity="8:orgid:a"></part></partlist>"#, "8:orgid:a");
+        let ended = event(r#"<partlist type="ended" alt=""><part identity="8:orgid:a"><duration>60</duration></part></partlist><ended/>"#, "8:orgid:a");
+        let meeting = conv("19:meeting_x@thread.v2");
+        assert_eq!(meeting_call("8:orgid:me", &meeting, &started), Some(true));
+        assert_eq!(meeting_call("8:orgid:me", &meeting, &ended), Some(false));
+        // one you started yourself: you are in it
+        assert_eq!(meeting_call("8:orgid:a", &meeting, &started), None);
+    }
+}

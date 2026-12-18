@@ -17,6 +17,12 @@
 <script src="settings.js" defer></script>
 </head>
 <body>
+<div class="meetbar" id="meetbar" role="status" hidden>
+  <svg class="ico"><use href="icons.svg#video-camera"/></svg>
+  <button class="meetbar-title" id="meetbar-title"></button>
+  <button class="btn primary meetbar-join" id="meetbar-join">Join</button>
+  <button class="icon-btn" id="meetbar-x" title="Close"><svg class="ico"><use href="icons.svg#x"/></svg></button>
+</div>
 <header class="topbar">
   <div class="top-left"><div class="offline" id="offline" hidden title="Teams' push channel is down: checking for new messages every few seconds">Reconnecting…</div></div>
   <div class="search">

@@ -3838,6 +3838,50 @@ for (const ev of ["keydown", "mousedown", "wheel", "focus"]) {
 }
 
 // someone calling us: a banner while it rings; answering is in Teams web
+// ---- "Meeting started": the bar across the top, as Teams' ---------------------------
+
+// meetings whose call is on, by chat; the ones closed by their start
+const meetingsOn = new Map();
+const meetbarClosed = new Set();
+const MEETING_ON_MS = 4 * 3600e3; // as Rust's: the end may never come
+function drawMeetbar() {
+  for (const [k, m] of meetingsOn) if (Date.now() - m.at > MEETING_ON_MS) meetingsOn.delete(k);
+  const m = [...meetingsOn.values()].filter((x) => !meetbarClosed.has(x.conv + x.at)).sort((a, b) => b.at - a.at)[0];
+  const bar = $("meetbar");
+  bar.hidden = !m;
+  document.body.classList.toggle("meeting-on", !!m);
+  if (!m) return;
+  bar.meeting = m;
+  $("meetbar-title").textContent = t("Meeting started: {0}", { 0: m.title });
+  $("meetbar-title").title = t("Open the meeting's chat");
+}
+$("meetbar-title").addEventListener("click", () => openChat($("meetbar").meeting.conv));
+$("meetbar-join").textContent = t("Join");
+$("meetbar-join").addEventListener("click", () => {
+  const m = $("meetbar").meeting;
+  invoke("join", { conv: m.conv }).catch((e) => toast(t("Couldn't join: {0}", { 0: e })));
+  meetbarClosed.add(m.conv + m.at); // as Teams: joining puts it away
+  drawMeetbar();
+});
+$("meetbar-x").title = t("Close");
+$("meetbar-x").addEventListener("click", () => {
+  const m = $("meetbar").meeting;
+  meetbarClosed.add(m.conv + m.at);
+  drawMeetbar();
+});
+listen("meeting_call", ({ payload: m }) => {
+  if (m.on) meetingsOn.set(m.conv, m);
+  else meetingsOn.delete(m.conv);
+  drawMeetbar();
+});
+if (LIVE) {
+  invoke("meetings_on").then((list) => {
+    for (const m of list) if (!meetingsOn.has(m.conv)) meetingsOn.set(m.conv, m);
+    drawMeetbar();
+  }).catch(() => {});
+  setInterval(drawMeetbar, 60e3);
+}
+
 listen("ring", ({ payload: { name, video, conv } }) => {
   toast(video ? t("📞 {0} is calling you (video): answer in Teams", { 0: name }) : t("📞 {0} is calling you: answer in Teams", { 0: name }));
   const tt = $("toast");

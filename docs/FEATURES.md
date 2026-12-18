@@ -68,6 +68,7 @@ server (`ttuyrmsh mcp`, Teams for Claude Code and other agents). The CLI
 | Presence, profile card                          | ✅ | ✅ | ✅ | ◐ `presence` (counts only) |
 | Your status and status message                  | ✅ | ✅ | ✅ | — |
 | Agenda, the meeting on now, Join                | ✅ | ✅ | ✅ | ✅ `agenda` |
+| "Meeting started" bar, Join                     | ✅ | — | ✅ | — |
 | Answer invitations, new Teams meeting           | ✅ | ✅ | ✅ | — |
 | Call history                                    | ✅ | ✅ | ✅ | — |
 | Calls and meetings (audio, video, screen)       | ✅ | 🌐 | 🌐 | 🌐 |

@@ -617,4 +617,5 @@ DICT.pt = {
   "Upload": "Carregar",
   "Video": "Vídeo",
   "Web browser": "Navegador da web",
+  "Meeting started: {0}": "Reunião iniciada: {0}",
 };
