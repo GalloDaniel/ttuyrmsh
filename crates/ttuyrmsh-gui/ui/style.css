@@ -304,6 +304,7 @@ body.previews .chat .prev { display: block; }
 .body blockquote.quote::before { content: ""; position: absolute; left: 4px; top: 4px; bottom: 4px; width: 3px; border-radius: 2px; background: var(--chip-line); }
 /* a reply's quote: the name and time small and grey, as Teams' */
 .body blockquote.quote > b:first-child, .body blockquote.quote > strong:first-child { display: inline-block; margin-bottom: 2px; font-size: 12px; font-weight: 400; color: var(--fg2); }
+.body blockquote.quote > .qtime { margin-left: 8px; font-size: 12px; color: var(--fg2); }
 /* a forwarded message, as Teams': a card with a grey bar, ↪, the
    author's picture, name and the date it was first sent */
 .body blockquote.fwd {

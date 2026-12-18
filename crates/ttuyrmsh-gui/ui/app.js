@@ -2964,6 +2964,7 @@ function drawMessage(m, first) {
   else body.innerHTML = m.html; // sanitized in Rust (ammonia); CSP forbids inline script
   body.querySelectorAll("img.pic").forEach(reservePic);
   if (!m.deleted && m.forwards && m.forwards.length) forwardHeads(body, m.forwards);
+  if (!m.deleted) quoteTimes(body);
   b.appendChild(body);
   for (const c of m.links || []) b.appendChild(linkCard(c));
   // a link that came without a card: Teams' preview service, once shown
@@ -2999,6 +3000,16 @@ function drawMessage(m, first) {
   if (reacts) col.appendChild(reacts);
   row.appendChild(col);
   return row;
+}
+
+// a reply's quote: the quoted message's date and time beside its author,
+// as Teams' "18/12/2026 10:36" (its id is when it was sent)
+function quoteTimes(body) {
+  body.querySelectorAll("blockquote.quote[data-mid]").forEach((q) => {
+    const ms = Number(q.dataset.mid), who = q.querySelector(":scope > b:first-child, :scope > strong:first-child");
+    if (!who || !(ms > 1e12 && ms < 1e13) || q.querySelector(".qtime")) return;
+    who.after(el("span", "qtime", `${dateText(new Date(ms), { day: "2-digit", month: "2-digit", year: "numeric" })} ${hm(ms)}`));
+  });
 }
 
 // a forwarded message's quote: ↪, who wrote it and when, as Teams'
