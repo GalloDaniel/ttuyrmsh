@@ -101,6 +101,8 @@ MOCK = """
       case "send": return new Promise(() => {});  // stays "Sending…" in the picture
       case "chat_info": return { pinned: [], members: [["8:orgid:1", "Ana Souza", "Ana Souza"], ["8:orgid:2", "Bibi", "Bia Rocha"], ["8:orgid:3", "Caio Lima", "Caio Lima"]], meeting: a.conv.startsWith("19:meeting"), horizons: [["8:orgid:me", 9e12], ["8:orgid:1", 9e12], ["8:orgid:2", 1]] };
       case "saved_ids": return [];
+      // Teams' own pictures for a group, public
+      case "group_picture_choices": return ["Beetle", "Unicorn", "DogFace", "ThinkingFace", "GlobeShowingEuropeAfrica", "Teamwork", "NurtureGrowth", "FosteringInnovation", "HoldingMagic", "Partnership", "HandsFormingHeartShape", "ScreamingMegaphone", "MultitaskingOctopus", "BuoyTheBeachGuard", "MagicBunny", "Research", "ThingsGoneWrong", "Camera", "Calendar", "Rocket", "Cup", "Notification", "Boombox", "Heart"].map((f) => [f, f, `https://teams.public.onecdn.static.microsoft/evergreen-assets/illustrations/tfw/groupchatavatar/120/${f}.png`]);
       case "code_langs": return [["plaintext", "Plain text"], ["json", "JSON"], ["ruby", "Ruby"], ["yaml", "YAML"]];
       // roughly what code.rs says
       case "code_colors": return a.lang === "plaintext" ? [] : [...a.text.matchAll(/(#.*)|("[^"\\n]*")|\\b(def|end|if|return)\\b|\\b([A-Z]\\w*|\\w+(?=\\())/g)].map((m) => [m.index, m.index + m[0].length, "hljs-" + (m[1] ? "comment" : m[2] ? "string" : m[3] ? "keyword" : "function")]);
@@ -207,6 +209,8 @@ MOCK = """
 
 # extra scenes, after the main one: --scene NAME
 SCENES = {
+    # a group's picture: Teams' "Change avatar"
+    "grouppic": 'groupPicture(current)',
     "frame": """
 (async () => {
   closeMention();

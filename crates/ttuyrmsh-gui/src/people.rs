@@ -4,12 +4,12 @@
 
 use std::collections::HashMap;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 use ttuyrmsh_core::profiles;
 use ttuyrmsh_core::teams;
 
-use crate::live::{client_of, err, live, resolve};
+use crate::live::{client_of, err, fresh_session, live, resolve};
 use crate::App;
 
 #[derive(Serialize)]
@@ -207,4 +207,81 @@ pub async fn set_note(h: AppHandle, note: String) -> Result<(), String> {
 #[tauri::command]
 pub fn statuses() -> Vec<(&'static str, &'static str)> {
     teams::STATUSES.to_vec()
+}
+
+// ---- a group's picture ---------------------------------------------------------------
+
+/// Teams' ready-made pictures for a group: (file, name, picture for the page).
+#[tauri::command]
+pub fn group_picture_choices() -> Vec<(String, String, String)> {
+    ttuyrmsh_core::group_picture::ILLUSTRATIONS
+        .iter()
+        .filter_map(|(file, name)| {
+            let url = ttuyrmsh_core::group_picture::illustration_url(file)?;
+            Some((file.to_string(), name.to_string(), crate::media_url(&url)))
+        })
+        .collect()
+}
+
+/// An image of one's own for a group: chosen in a file dialog, made into the
+/// small square Teams keeps, and held here until saved. Its picture for the
+/// page, or nothing if none was chosen.
+#[tauri::command]
+pub async fn pick_group_picture(h: AppHandle) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    h.dialog().file().set_title("Group picture").add_filter("PNG, JPEG", &["png", "jpg", "jpeg"]).pick_file(move |p| {
+        let _ = tx.send(p);
+    });
+    let Some(path) = rx.await.map_err(|e| e.to_string())?.and_then(|f| f.into_path().ok()) else { return Ok(None) };
+    if std::fs::metadata(&path).map_err(|e| e.to_string())?.len() > ttuyrmsh_core::group_picture::MAX_BYTES as u64 {
+        return Err("over 4 MB".into());
+    }
+    let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+    let jpeg = tokio::task::spawn_blocking(move || ttuyrmsh_core::group_picture::from_image(&bytes)).await.map_err(|e| e.to_string())?.map_err(err)?;
+    Ok(crate::paste::keep(&jpeg, None)?.src)
+}
+
+/// What the group's picture becomes.
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PictureChoice {
+    /// one of Teams' (`group_picture_choices`)
+    Illustration(String),
+    /// an emoji's id, on this background
+    Emoji { id: String, background: [u8; 3] },
+    /// what `pick_group_picture` made: its picture for the page
+    Picked(String),
+}
+
+/// Sets a group's picture, as everyone in it sees it. Its picture for the page.
+#[tauri::command]
+pub async fn set_group_picture(h: AppHandle, conv: String, choice: PictureChoice) -> Result<String, String> {
+    use ttuyrmsh_core::group_picture as gp;
+    if !conv.ends_with("@thread.v2") || conv.starts_with("19:meeting_") {
+        return Err("only a group chat has a picture".into());
+    }
+    let (b, c) = client_of(&h).await?;
+    let jpeg = match choice {
+        PictureChoice::Picked(src) => {
+            let file = src.rsplit_once("/pasted/").map(|(_, f)| f).ok_or("no picture chosen")?;
+            crate::paste::kept(file).ok_or("the chosen picture is gone")?
+        }
+        PictureChoice::Illustration(file) => {
+            let url = gp::illustration_url(&file).ok_or("no such picture")?;
+            let png = gp::public_picture(&b.http, &url).await.map_err(err)?;
+            tokio::task::spawn_blocking(move || gp::from_image(&png)).await.map_err(|e| e.to_string())?.map_err(err)?
+        }
+        PictureChoice::Emoji { id, background } => {
+            let url = ttuyrmsh_core::emoji::picture_url(&id, 100).ok_or("no such emoji")?;
+            let png = gp::public_picture(&b.http, &url).await.map_err(err)?;
+            tokio::task::spawn_blocking(move || gp::from_emoji(&png, background)).await.map_err(|e| e.to_string())?.map_err(err)?
+        }
+    };
+    let s = fresh_session(&b).await?;
+    let view = gp::upload(&b.http, &s, &conv, jpeg).await.map_err(err)?;
+    c.set_picture(&conv, &view).await.map_err(err)?;
+    b.wake.notify_one();
+    let url = ttuyrmsh_core::photos::group_url(&gp::property(&view)).ok_or("odd picture address")?;
+    Ok(crate::group_picture_src(&url))
 }

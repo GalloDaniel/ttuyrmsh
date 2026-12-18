@@ -18,7 +18,7 @@ const PREFIX: &str = "pasted-";
 
 /// An image for the composer, kept in the private image folder until sent;
 /// the page shows it from there (`kept`).
-fn keep(bytes: &[u8], name: Option<String>) -> Result<Attachment, String> {
+pub(crate) fn keep(bytes: &[u8], name: Option<String>) -> Result<Attachment, String> {
     static N: AtomicU32 = AtomicU32::new(0);
     let kind = upload::image_kind(bytes).ok_or("not an image")?;
     if bytes.len() > upload::MAX_BYTES {

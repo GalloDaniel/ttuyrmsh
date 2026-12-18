@@ -30,6 +30,7 @@ pub mod emoji;
 mod emoji_ids;
 pub mod code;
 pub mod feed;
+pub mod group_picture;
 pub mod html;
 pub mod links;
 pub mod media;

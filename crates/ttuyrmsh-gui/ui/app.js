@@ -628,7 +628,7 @@ async function setIcon(key, name) {
     if (n) icons[key] = n;
     else delete icons[key];
     drawChats();
-    if (current && current.id === key) $("conv-avatar").replaceWith(Object.assign(avatar(current.title, current.kind, key), { id: "conv-avatar" }));
+    if (current && current.id === key) headAvatar(current);
   };
   show(name);
   try {
@@ -876,7 +876,7 @@ async function openChat(id) {
   $("conv").hidden = false;
   $("conv-title").textContent = c.title;
   drawSub(c);
-  $("conv-avatar").replaceWith(Object.assign(avatar(c.title, c.kind, c.id), { id: "conv-avatar" }));
+  headAvatar(c);
   $("msgs").replaceChildren();
   drawTyping();
   drawToBar(c);
@@ -2332,6 +2332,7 @@ function membersDialog(c, anchor = $("people-btn")) {
         }
         toast(t("Added {0}", { 0: picked.map((p) => p.name).join(", ") }));
       }) },
+      ...(hasPicture(c) ? [{ icon: "camera", label: t("Change picture"), act: () => groupPicture(c) }] : []),
       { icon: "pencil-simple", label: t("Rename"), act: () => modal(t("Rename the group"), (card2, close2) => {
         const input = el("input", "field");
         input.value = c.real !== c.title ? "" : c.title;
@@ -3322,6 +3323,117 @@ document.addEventListener("keydown", (e) => {
     row.click();
   }
 }, true);
+
+// ---- a group's picture, as Teams' "Change avatar" -----------------------------------
+
+// a group chat; a meeting's chat keeps the meeting's
+const hasPicture = (c) => c && c.kind === "group" && /@thread\.v2$/.test(c.id) && !c.id.startsWith("19:meeting_");
+function headAvatar(c) {
+  const a = Object.assign(avatar(c.title, c.kind, c.id), { id: "conv-avatar" });
+  if (LIVE && hasPicture(c)) {
+    a.classList.add("changeable");
+    a.title = t("Change picture");
+    a.setAttribute("role", "button");
+    const cam = el("span", "cam");
+    cam.appendChild(icon("camera"));
+    a.appendChild(cam);
+    a.addEventListener("click", () => groupPicture(c));
+  }
+  $("conv-avatar").replaceWith(a);
+}
+let pictureChoices = null;
+// the lavender of Teams' own pictures, behind an emoji
+const EMOJI_BACK = [232, 235, 250];
+async function groupPicture(c) {
+  if (!pictureChoices) pictureChoices = await invoke("group_picture_choices").catch(() => null);
+  modal(t("Group picture"), (card, close) => {
+    card.classList.add("gpic");
+    const x = el("button", "gpic-x");
+    x.title = t("Close");
+    x.appendChild(icon("x"));
+    x.addEventListener("click", close);
+    const preview = el("div", "gpic-preview");
+    const grid = el("div", "gpic-grid");
+    const save = el("button", "btn primary", t("Save"));
+    save.disabled = true;
+    let chosen = null;
+    const big = (src) => {
+      const a = el("div", "avatar big");
+      if (src) putPhoto(a, src);
+      return a;
+    };
+    const emojiFace = (e) => {
+      const a = el("div", "avatar big gpic-emoji");
+      a.style.background = `rgb(${EMOJI_BACK.join(",")})`;
+      a.appendChild(emojiImg(e[0], e[1]));
+      return a;
+    };
+    const choose = (b, choice, face) => {
+      chosen = choice;
+      for (const o of grid.children) o.classList.toggle("on", o === b);
+      preview.replaceChildren(face());
+      save.disabled = !choice;
+    };
+    const present = () => Object.assign(avatar(c.title, c.kind, c.id), { className: "avatar big" });
+    const mine = el("button", "gpic-opt on");
+    mine.title = t("Current picture");
+    mine.appendChild(avatar(c.title, c.kind, c.id));
+    mine.addEventListener("click", () => choose(mine, null, present));
+    grid.appendChild(mine);
+    for (const [file, name, src] of pictureChoices || []) {
+      const b = el("button", "gpic-opt");
+      b.title = t(name);
+      const img = el("img");
+      img.alt = t(name);
+      img.loading = "lazy";
+      img.src = src;
+      b.appendChild(img);
+      b.addEventListener("click", () => choose(b, { illustration: file }, () => big(src)));
+      grid.appendChild(b);
+    }
+    preview.appendChild(present());
+    const row = el("div", "gpic-row");
+    const up = el("button", "gpic-act");
+    up.title = t("Upload an image from your computer. For the best result, choose an image of at least 1600 x 1600 px. Maximum size 4 MB.");
+    up.append(icon("upload-simple"), el("span", null, t("Upload")));
+    up.addEventListener("click", async () => {
+      try {
+        const src = await invoke("pick_group_picture");
+        if (src) choose(null, { picked: src }, () => big(src));
+      } catch (e) {
+        toast(String(e));
+      }
+    });
+    const emo = el("button", "gpic-act");
+    emo.title = t("Choose an emoji for the group's picture");
+    emo.append(icon("smiley"), el("span", null, t("Emoji")));
+    emo.addEventListener("click", async () => {
+      await emojiPicker(emo, (e) => {
+        if (e[5]) return toast(t("Only Teams' own emoji can be the picture")); // the organization's own
+        choose(null, { emoji: { id: e[0], background: EMOJI_BACK } }, () => emojiFace(e));
+      });
+      const pop = $("menu");
+      if (pop) pop.style.zIndex = 31; // over this dialog
+    });
+    save.addEventListener("click", async () => {
+      save.disabled = true;
+      save.textContent = t("Saving…");
+      try {
+        c.picture = await invoke("set_group_picture", { conv: c.id, choice: chosen });
+        close();
+        toast(t("Picture changed"));
+        if (current && current.id === c.id) headAvatar(current);
+        drawChats();
+      } catch (e) {
+        toast(String(e));
+        save.textContent = t("Save");
+        save.disabled = false;
+      }
+    });
+    row.append(up, emo, el("span", "grow"), save);
+    card.append(x, preview, el("div", "sep"), grid, row);
+  });
+}
 
 function closeMenu() {
   $("menu")?.remove();

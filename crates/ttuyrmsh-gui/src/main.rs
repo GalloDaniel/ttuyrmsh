@@ -234,7 +234,7 @@ fn chat_rows(app: &App) -> anyhow::Result<Vec<ChatRow>> {
                 ms: c.last_message_ms(),
                 unread: c.is_unread(&app.me) && read_here.get(&c.id).is_none_or(|&ms| ms < c.last_message_ms()),
                 muted: c.is_muted(),
-                picture: c.thread_properties["picture"].as_str().and_then(ttuyrmsh_core::photos::group_url).map(|u| format!("{}/group/{}", media_base(), B64.encode(u))),
+                picture: c.thread_properties["picture"].as_str().and_then(ttuyrmsh_core::photos::group_url).map(|u| group_picture_src(&u)),
                 kind,
             })
         })
@@ -448,6 +448,11 @@ pub(crate) fn link_cards(cards: Vec<ttuyrmsh_core::links::LinkPreview>) -> Vec<t
 /// `media://localhost/<base64url>`: the app's own scheme for images, served
 /// by `media` below. WebView2 has no schemes of an app's own: there Tauri
 /// serves it as a host.
+/// A group's picture for the page (`live::media_response`).
+pub(crate) fn group_picture_src(url: &str) -> String {
+    format!("{}/group/{}", media_base(), B64.encode(url))
+}
+
 pub(crate) fn media_url(url: &str) -> String {
     format!("{}/{}", media_base(), B64.encode(url))
 }
@@ -724,6 +729,9 @@ fn main() {
             people::profile,
             people::create_group,
             people::rename,
+            people::group_picture_choices,
+            people::pick_group_picture,
+            people::set_group_picture,
             people::add_member,
             people::remove_member,
             people::leave,

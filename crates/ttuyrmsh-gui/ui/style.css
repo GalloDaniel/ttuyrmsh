@@ -413,6 +413,34 @@ button.react { cursor: pointer; }
   background: var(--card); border-radius: 8px; padding: 20px 24px; box-shadow: 0 8px 32px rgba(0,0,0,calc(.25 * var(--shadow)));
 }
 .card h3 { margin: 0; font-size: 18px; }
+/* a group's picture: as Teams' dialog, the picture big on top, then the
+   choices six to a row */
+.card.gpic { width: min(600px, 92vw); position: relative; padding: 20px 24px 16px; }
+.card.gpic h3 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+.gpic-x { position: absolute; top: 16px; right: 16px; width: 32px; height: 32px; border: 0; border-radius: 4px; background: none; color: var(--fg-icon); display: flex; align-items: center; justify-content: center; }
+.gpic-x:hover { background: var(--hover); color: var(--fg); }
+.gpic-x .ico { width: 18px; height: 18px; }
+.gpic-preview { display: flex; justify-content: center; padding: 8px 0 4px; }
+.gpic-preview .avatar.big { width: 120px; height: 120px; font-size: 40px; }
+.gpic-preview .avatar.big .ico { width: 48px; height: 48px; }
+.gpic-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 12px; padding: 8px 12px; overflow-y: auto; min-height: 0; }
+.gpic-opt { justify-self: center; width: 64px; height: 64px; padding: 3px; border: 2px solid transparent; border-radius: 50%; background: none; cursor: pointer; }
+.gpic-opt:hover { border-color: var(--line); }
+.gpic-opt.on { border-color: var(--brand); }
+.gpic-opt img, .gpic-opt .avatar { width: 54px; height: 54px; border-radius: 50%; display: flex; object-fit: cover; }
+.gpic-emoji { display: flex; align-items: center; justify-content: center; }
+.gpic-emoji img.emoji { width: 60%; height: 60%; }
+.gpic-row { display: flex; align-items: flex-end; gap: 8px; }
+.gpic-row .grow { flex: 1; }
+.gpic-act { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 4px 8px; border: 0; border-radius: 4px; background: none; color: var(--fg); font-size: 12px; }
+.gpic-act:hover { background: var(--hover); }
+.gpic-act .ico { width: 20px; height: 20px; }
+.btn:disabled { opacity: .45; cursor: default; }
+/* the header's group picture: a camera over it to change it */
+.conv-head #conv-avatar.changeable { cursor: pointer; }
+#conv-avatar .cam { position: absolute; inset: 0; border-radius: 50%; display: none; align-items: center; justify-content: center; background: rgba(0,0,0,.45); color: #fff; z-index: 1; }
+#conv-avatar .cam .ico { width: 16px; height: 16px; }
+#conv-avatar.changeable:hover .cam { display: flex; }
 .btns { display: flex; justify-content: flex-end; gap: 8px; }
 .btn { padding: 6px 16px; border-radius: 4px; border: 1px solid var(--line); background: var(--card); font-weight: 600; }
 .btn.primary { background: var(--brand); border-color: var(--brand); color: var(--on-brand); }

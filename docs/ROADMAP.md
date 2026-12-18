@@ -436,7 +436,14 @@ to be confirmed with `inventory`):
    makes everyone Admin (all 25 recent groups and meetings), so the panel
    shows "· organizer" on a meeting's organizer, and the thread's role
    only in a chat where not everyone has the same. Changing someone's
-   role: not done (it touches other people).
+   role: not done (it touches other people). A group's picture, as
+   Teams' "Change avatar" (GUI: the camera over the header's picture, or
+   the group's menu): Teams' 35 illustrations, an emoji on lavender, or
+   one's own PNG/JPEG up to 4 MB, cut to a square JPEG under 16 KB, sent
+   as an `avatar/group` media object and set as the chat's `picture`.
+   Proven live in a group with only the user in it. Not done: the
+   collage of members' faces Teams shows for a group without a picture
+   (ours shows an icon); the TUI.
 8. **Search**: local first with SQLite FTS5 over the cache filled by the
    backfill (instant, no network, no new token), server search for what
    was never downloaded. Local done: a contentless FTS5 table (`search`, the
