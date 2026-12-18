@@ -1120,6 +1120,23 @@ async fn person_photo(h: &AppHandle, who: &str, big: bool) -> Result<Option<Vec<
     if !photos::is_person(who) {
         return Ok(None);
     }
+    // the same person asked for twice at once (two forwards of theirs):
+    // one question to Graph, the second waits and reads what it kept
+    static ASKING: std::sync::Mutex<Vec<(String, Arc<tokio::sync::Mutex<()>>)>> = std::sync::Mutex::new(Vec::new());
+    let key = format!("{big}:{}", who.to_ascii_lowercase());
+    let turn = {
+        let mut asking = ASKING.lock().map_err(|_| "photos".to_string())?;
+        asking.retain(|(_, m)| Arc::strong_count(m) > 1);
+        match asking.iter().find(|(k, _)| *k == key) {
+            Some((_, m)) => m.clone(),
+            None => {
+                let m = Arc::new(tokio::sync::Mutex::new(()));
+                asking.push((key, m.clone()));
+                m
+            }
+        }
+    };
+    let _turn = turn.lock().await;
     match photos::person_kept(who, big) {
         Kept::Known(found, old) => {
             if old {

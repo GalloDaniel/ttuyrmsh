@@ -86,10 +86,18 @@ function putPhoto(a, src) {
   i.loading = "lazy"; // only those near the screen
   i.decoding = "async";
   i.draggable = false;
+  // once more a little later (Graph may have said "too many" while a
+  // chat's photos came at once), then the initials for this run
   i.addEventListener("error", () => {
+    if (!i.dataset.again) {
+      i.dataset.again = "1";
+      i.style.visibility = "hidden";
+      return setTimeout(() => i.isConnected && (i.src = `${src}${src.includes("?") ? "&" : "?"}again`), 4000);
+    }
     noPhoto.add(src);
     i.remove();
   });
+  i.addEventListener("load", () => (i.style.visibility = ""));
   i.src = src;
   a.appendChild(i);
 }
