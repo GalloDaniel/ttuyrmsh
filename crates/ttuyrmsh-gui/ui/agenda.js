@@ -420,6 +420,12 @@ function eventLine(ev) {
     meetingButtons(ev, acts, "small");
     what.appendChild(acts);
   }
+  // cancelled: off the calendar from its line, as Teams' mobile app
+  if (ev.cancelled) {
+    const acts = el("div", "ag-line-acts");
+    acts.appendChild(removeButton(ev, "small"));
+    what.appendChild(acts);
+  }
   row.addEventListener("click", () => openDetail(ev));
   return row;
 }
@@ -487,6 +493,27 @@ function meetingButtons(ev, box, size) {
   }
 }
 
+// a cancelled meeting stays in the calendar until taken away (Outlook's
+// "Remove from calendar"): only yours, the organizer already told everyone
+function removeButton(ev, size) {
+  const b = el("span", "btn " + size, t("Remove from calendar"));
+  b.setAttribute("role", "button");
+  b.addEventListener("click", async (e) => {
+    e.stopPropagation();
+    try {
+      await invoke("delete_event", { id: ev.id });
+      toast(t("Removed from your calendar"));
+      agenda.events = agenda.events.filter((x) => x !== ev);
+      if (agenda.detail === ev) agenda.detail = null;
+      drawAgenda();
+      loadAgenda(true);
+    } catch (err) {
+      toast(t("Couldn't: {e}", { e: err }));
+    }
+  });
+  return b;
+}
+
 function joinEvent(ev) {
   invoke("open_url", { url: ev.join_url }).catch((e) => toast(String(e)));
 }
@@ -539,6 +566,7 @@ function drawDetail(ev) {
     ]), e.currentTarget));
     acts.appendChild(rsvp);
   }
+  if (ev.cancelled && ev.response !== "organizer") acts.appendChild(removeButton(ev, ""));
   if (acts.childNodes.length) body.appendChild(acts);
   if (ev.preview.trim()) {
     const desc = el("p", "ag-desc clamp", ev.preview.trim());

@@ -618,4 +618,6 @@ DICT.es = {
   "Video": "Vídeo",
   "Web browser": "Navegador web",
   "Meeting started: {0}": "Reunión iniciada: {0}",
+  "Remove from calendar": "Quitar del calendario",
+  "Removed from your calendar": "Quitado de tu calendario",
 };
