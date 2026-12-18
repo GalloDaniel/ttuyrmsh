@@ -69,6 +69,7 @@ tags:
   - name: Reading
   - name: Saved and reminders
   - name: Group chats
+  - name: Apps
   - name: Scheduled send
   - name: Sections
   - name: People and presence
@@ -677,6 +678,75 @@ paths:
         "200": { description: Gone. }
 
   # ---------------------------------------------------- people and presence
+
+  /v1/agents/{bot}/invoke:
+    parameters:
+      - { name: bot, in: path, required: true, schema: { type: string }, example: "28:fd931076-bbfb-4a38-a85c-1f0fb5b61bee" }
+    post:
+      tags: [Apps]
+      summary: Invoke an app's bot in a chat (message extensions, card actions)
+      description: |
+        As Teams sends it: `name` is the invoke (`composeExtension/fetchTask`,
+        `composeExtension/submitAction`, `adaptiveCard/action`), `appId` the
+        app, `userAadToken` your token for api.spaces.skype.com (the app acts
+        as you with it). The language comes from `ClientInfo: lcid=pt-br` and
+        `Accept-Language`.
+
+        A poll (Polls, from Microsoft Forms): `submitAction` with the form's
+        data answers `{composeExtension: {type: botMessagePreview,
+        activityPreview}}`; the same invoke with `botMessagePreviewAction:
+        send` and that `botActivityPreview` has the bot post the card, as you
+        "via Polls". Teams' Forms dialog is skipped: our own fills the data.
+      x-ttuyrmsh: chatsvc::ChatClient::app_invoke, polls::{preview, send}
+      requestBody:
+        content:
+          application/json:
+            example:
+              name: composeExtension/submitAction
+              appId: 0e3bedea-4720-48b5-9e13-5a1ce1387d45
+              value:
+                commandId: collectFormData
+                commandContext: compose
+                data:
+                  title: "Almoço?"
+                  isMultiChoice: false
+                  settingFlag: 52
+                  options: [{ text: Sim }, { text: Não }]
+                  questions: [{ type: Question.Choice, title: "Almoço?", questionInfo: '{"ChoiceType":1,"Choices":[{"Description":"Sim"},{"Description":"Não"}]}' }]
+              imdisplayname: Ana Souza
+              userAadToken: "<aad token>"
+              conversation: { id: "19:00000000000000000000000000000000@thread.v2" }
+      responses:
+        "200": { description: "The bot's answer: a preview, a task (a page or a card to show), a card, or empty." }
+        "404": { description: "Not a chat the bot can be in (Notes, for one)." }
+
+  /api/mt/{region}/beta/chats/{conversation}/apps/chatentitlements:
+    servers: [{ url: https://teams.microsoft.com }]
+    parameters:
+      - { name: region, in: path, required: true, schema: { type: string } }
+      - { $ref: "#/components/parameters/conversation" }
+    get:
+      tags: [Apps]
+      summary: The apps of a chat, and their definitions
+      description: "`value.entitlements`: `{id, state}` (Installed, InstalledAndPermanent, InstalledAndHidden, PreConsented…); `value.definitions`: the apps' manifests."
+      x-ttuyrmsh: polls::ensure_app
+      security: [{ aad: [], skypetoken: [] }]
+      responses:
+        "200": { description: "{ value: { entitlements, definitions } }" }
+
+  /api/mt/{region}/beta/chats/{conversation}/apps/entitlements:
+    servers: [{ url: https://teams.microsoft.com }]
+    parameters:
+      - { name: region, in: path, required: true, schema: { type: string } }
+      - { $ref: "#/components/parameters/conversation" }
+    post:
+      tags: [Apps]
+      summary: Add an app to a chat
+      description: "The body is the app's definition, as `chatentitlements` or `users/apps/aggregatedEntitlements` (`value.definitions`) give it, without `supportedLanguages`. Teams does it the first time someone uses the app in the chat."
+      x-ttuyrmsh: polls::ensure_app
+      security: [{ aad: [], skypetoken: [] }]
+      responses:
+        "201": { description: Added. }
 
   /api/mt/{region}/beta/users/fetchShortProfile:
     servers: [{ url: https://teams.microsoft.com }]

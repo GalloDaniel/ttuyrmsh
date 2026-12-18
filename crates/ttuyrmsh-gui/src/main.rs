@@ -13,6 +13,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod alerts;
+mod apps;
 mod claude;
 mod find;
 mod list;
@@ -294,8 +295,9 @@ pub(crate) fn row(app: &App, m: &Message) -> Option<MessageRow> {
         html: if deleted || event.is_some() {
             String::new()
         } else {
-            // some clients write "Display Name" as a quote's author: the person is in the MRI
-            let name_of = |q: &str| if q == app.me { Some("You".to_string()) } else { names.get(q).map(str::to_string) };
+            // some clients write "Display Name" as a quote's author: the person is in the MRI.
+            // You by your name, as Teams (an English "You" here would stay untranslated)
+            let name_of = |q: &str| names.get(q).map(str::to_string);
             sanitize(&ttuyrmsh_core::html::name_quote_authors(&body, name_of))
         },
         edited: m.is_edited(),
@@ -736,6 +738,7 @@ fn main() {
             people::group_picture_choices,
             people::pick_group_picture,
             people::set_group_picture,
+            apps::create_poll,
             people::add_member,
             people::remove_member,
             people::leave,
@@ -780,6 +783,7 @@ fn main() {
             live::emoji_groups,
             live::emoji_group,
             live::emoji_find,
+            live::emoji_keys,
             live::custom_emoji,
             live::link_preview,
             live::card_view,

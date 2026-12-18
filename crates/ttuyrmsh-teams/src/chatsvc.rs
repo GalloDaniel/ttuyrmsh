@@ -1120,6 +1120,42 @@ impl ChatClient {
         self.ok(self.req(reqwest::Method::PUT, &path).json(&json!({ "picture": crate::group_picture::property(view) })), "group picture").await
     }
 
+    /// An invoke of an app's bot in a chat, as Teams sends it (a message
+    /// extension's `composeExtension/submitAction`, for one): the bot's
+    /// answer. `aad` is your token for api.spaces.skype.com, which the app
+    /// uses to act as you (Polls makes the form in your Forms). `lang`
+    /// ("pt-br") is the language the app answers and posts in.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn app_invoke(&self, conv_id: &str, bot: &str, app: &str, name: &str, value: Value, me_name: &str, aad: &str, lang: &str) -> Result<Value> {
+        let body = json!({
+            "name": name,
+            "appId": app,
+            "value": value,
+            "imdisplayname": me_name,
+            "userAadToken": aad,
+            "conversation": { "id": conv_id },
+        });
+        let path = format!("/v1/agents/{}/invoke", encode(bot));
+        let lang = if !lang.is_empty() && lang.bytes().all(|b| b.is_ascii_alphabetic() || b == b'-') { lang } else { "en-us" };
+        let req = self.req(reqwest::Method::POST, &path).header("ClientInfo", format!("lcid={lang}")).header("Accept-Language", lang);
+        let resp = req.json(&body).send().await.map_err(|e| {
+            if e.is_connect() {
+                anyhow!("Teams couldn't be reached ({e}); nothing was sent")
+            } else {
+                anyhow!("no answer came ({e}); look in Teams before trying again")
+            }
+        })?;
+        let status = resp.status();
+        let text = resp.text().await.map_err(|e| anyhow!("the answer didn't arrive whole ({e}); look in Teams before trying again"))?;
+        if !status.is_success() {
+            bail!("{name}: HTTP {status}: {}", text.chars().take(300).collect::<String>());
+        }
+        if text.trim().is_empty() {
+            return Ok(Value::Null);
+        }
+        serde_json::from_str(&text).map_err(|e| anyhow!("{name}: an answer that can't be read ({e})"))
+    }
+
     /// Adds someone to a group chat.
     pub async fn add_member(&self, conv_id: &str, mri: &str) -> Result<()> {
         let path = format!("/v1/threads/{}/members/{}", encode(conv_id), encode(mri));

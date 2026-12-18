@@ -61,6 +61,16 @@ function recentEmoji() {
     return [];
   }
 }
+// the recents of the picker before Teams' own emoji were kept by name
+// ("eyes"): Teams' keys for them, once (else they go out as reactions and
+// emoji no Teams shows)
+if (LIVE && !localStorage.recentKeys) {
+  const old = recentEmoji();
+  invoke("emoji_keys", { ids: old.map((e) => e[0]) }).then((keys) => {
+    localStorage.recentEmojis = JSON.stringify(old.map((e, i) => [keys[i], ...e.slice(1)]));
+    localStorage.recentKeys = "1";
+  }).catch(() => {});
+}
 function usedEmoji(e) {
   localStorage.recentEmojis = JSON.stringify([e, ...recentEmoji().filter((x) => x[0] !== e[0])].slice(0, 36));
 }

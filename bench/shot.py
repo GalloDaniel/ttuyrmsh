@@ -66,7 +66,7 @@ def fixtures(now):
         msg(34, t + 820_000, "", "", event="Call ended 12m 5s", event_icon="video-camera"),
         msg(4, now - 3_000_000, "", "<p>Vou testar no meu notebook à tarde.</p>", mine=True),
         msg(5, now - 2_900_000, "", "<p>Alguém lembra qual era o <b>limite de memória</b> que combinamos?</p>", mine=True, edited=True),
-        msg(6, now - 120_000, "Bia Rocha", '<blockquote class="quote" data-mid="' + str(now - 2_900_000) + '">Alguém lembra qual era o limite de memória que combinamos?</blockquote><p><span class="mention" data-item="0">Ana Souza</span>, 250 MB com tudo ligado.</p>', mentions=[["0", "8:orgid:1"]]),
+        msg(6, now - 120_000, "Bia Rocha", '<blockquote class="quote" data-mid="' + str(now - 2_900_000) + '"><strong>Ana Souza</strong><p>Alguém lembra qual era o limite de memória que combinamos?</p></blockquote><p><span class="mention" data-item="0">Ana Souza</span>, 250 MB com tudo ligado.</p>', mentions=[["0", "8:orgid:1"]]),
         msg(8, now - 90_000, "Bia Rocha", '<p>troca o <code>limite</code> aqui:</p><pre class="language-ruby"><code><span class="hljs-keyword">def</span> <span class="hljs-function">limite</span>(tudo)  <span class="hljs-comment"># em MB</span><br>  tudo ? 250 : <span class="hljs-function">Config</span>.fetch(<span class="hljs-string">"limite"</span>)<br><span class="hljs-keyword">end</span></code></pre>'),
         msg(7, now - 60_000, "Bia Rocha", "<p>Ficou ótimo, só ajustaria o espaçamento entre as bolhas.</p>"),
     ]
@@ -203,6 +203,7 @@ MOCK = """
           { id: "e0", subject: "Biblioteca de componentes", start_ms: at(0, live, 0), end_ms: at(0, live + 1, 0), all_day: false, cancelled: false, show_as: "busy", response: "accepted", organizer: "Ana Souza", location: "Microsoft Teams Meeting; Sala Economia", join_url: "https://example.com/j", chat: "19:meeting_x@thread.v2", web_link: "https://example.com/o", attendees: 5, people: [], guests: g, recurring: false, preview: "" },
           { id: "e4", subject: "Férias do Caio", start_ms: Date.parse(new Date(at(1, 0, 0)).toISOString().slice(0, 10) + "T00:00:00Z") + 864e5, end_ms: Date.parse(new Date(at(1, 0, 0)).toISOString().slice(0, 10) + "T00:00:00Z") + 2 * 864e5, all_day: true, cancelled: false, show_as: "free", response: "none", organizer: "Caio Lima", location: "", join_url: null, chat: null, web_link: null, attendees: 9, people: [], guests: [], recurring: false, preview: "" },
           { id: "e5", subject: "Pré-refino", start_ms: at(1, 10, 0), end_ms: at(1, 11, 0), all_day: false, cancelled: false, show_as: "busy", response: "accepted", organizer: "Ana Souza", location: "Microsoft Teams Meeting", join_url: "https://example.com/j", chat: null, web_link: null, attendees: 4, people: [], guests: g.slice(0, 4), recurring: true, preview: "Reunião do Microsoft Teams. Ingressar: https://example.com/meet/123 ID da reunião: 229 899 885 195 Senha: abc123. Pauta: revisar as histórias da sprint, estimativas e riscos." },
+          { id: "e7", subject: "Daily", start_ms: at(1, 9, 0), end_ms: at(1, 9, 15), all_day: false, cancelled: true, show_as: "free", response: "none", organizer: "Ana Souza", location: "Microsoft Teams Meeting", join_url: "https://example.com/j", chat: null, web_link: null, attendees: 4, people: [], guests: [], recurring: true, preview: "" },
           { id: "e6", subject: "Consulta", start_ms: at(1, 13, 0), end_ms: at(1, 15, 30), all_day: false, cancelled: false, show_as: "tentative", response: "none", organizer: "Davi Prado", location: "Microsoft Teams Meeting", join_url: "https://example.com/j", chat: null, web_link: null, attendees: 2, people: [], guests: [], recurring: false, preview: "" },
           { id: "e1", subject: "Weekly sync", start_ms: at(0, 10, 0), end_ms: at(0, 10, 30), all_day: false, cancelled: false, show_as: "busy", response: "accepted", organizer: "Caio Lima", location: "Microsoft Teams", join_url: "https://example.com/j", chat: "19:meeting_x@thread.v2", web_link: "https://example.com/o", attendees: 6, people: [], preview: "" },
           { id: "e2", subject: "Design review", start_ms: at(1, 14, 0), end_ms: at(1, 15, 0), all_day: false, cancelled: false, show_as: "tentative", response: "none", organizer: "Ana Souza", location: "Sala 3", join_url: null, chat: null, web_link: null, attendees: 4, people: [], preview: "" },
@@ -248,6 +249,20 @@ SCENES = {
     "meetbar": 'meetingsOn.set("19:meeting_w@thread.v2", { conv: "19:meeting_w@thread.v2", title: "Weekly sync", at: Date.now() - 120e3, on: true }); drawMeetbar()',
     # a group's picture: Teams' "Change avatar"
     "grouppic": 'groupPicture(current)',
+    # a poll, made by hand as Polls' dialog
+    "poll": """
+(() => {
+  pollDialog(current);
+  const d = document.querySelector(".poll-dialog");
+  const set = (i, v) => { i.value = v; i.dispatchEvent(new Event("input")); };
+  set(d.querySelector(".poll-q"), "Onde almoçamos sexta?");
+  d.querySelector(".poll-add").click();
+  const o = d.querySelectorAll(".poll-opt input");
+  set(o[0], "Japonês"); set(o[1], "Pizza"); set(o[2], "Self-service");
+  document.activeElement.blur();
+  return true;
+})()
+""",
     "frame": """
 (async () => {
   closeMention();
