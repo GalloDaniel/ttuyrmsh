@@ -13,6 +13,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod alerts;
+mod apps;
 mod claude;
 mod find;
 mod list;
@@ -733,6 +734,7 @@ fn main() {
             people::group_picture_choices,
             people::pick_group_picture,
             people::set_group_picture,
+            apps::create_poll,
             people::add_member,
             people::remove_member,
             people::leave,

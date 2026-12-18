@@ -49,6 +49,7 @@ server (`ttuyrmsh mcp`, Teams for Claude Code and other agents). The CLI
 | Images: see, paste, send                        | ✅ | ◐ previews in kitty, WezTerm, foot… | ✅ | ◐ `send --file` |
 | Files: send (OneDrive, as Teams), download, open | ✅ | ✅ | ✅ | ✅ `send --file`, `download_file` |
 | Cards, Loop components, polls                   | ✅ | ◐ shown as text and a link | ◐ shown as text and a link | ◐ |
+| Make a poll (Polls, from Microsoft Forms)       | ✅ | — | ✅ group chats, our own dialog | — |
 | Urgent / important                              | ✅ | ◐ shown | ◐ shown | — |
 | Copy a message's link                           | ✅ | ✅ | ✅ | — |
 

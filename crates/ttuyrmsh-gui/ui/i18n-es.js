@@ -620,4 +620,13 @@ DICT.es = {
   "Meeting started: {0}": "Reunión iniciada: {0}",
   "Remove from calendar": "Quitar del calendario",
   "Removed from your calendar": "Quitado de tu calendario",
+  "Poll": "Encuesta",
+  "Question": "Pregunta",
+  "Add option": "Agregar opción",
+  "Option {n}": "Opción {n}",
+  "Remove option": "Quitar opción",
+  "Multiple answers": "Varias respuestas",
+  "Record names of respondents (visible only to you)": "Registrar los nombres de quienes respondan (visible solo para ti)",
+  "Share aggregate results with respondents": "Compartir los resultados agregados con quienes respondan",
+  "The poll wasn't sent: {why}": "La encuesta no se envió: {why}",
 };

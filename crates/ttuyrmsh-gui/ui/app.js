@@ -860,6 +860,7 @@ async function openChat(id) {
   closePanel();
   if (!sideOpening) closeSide();
   current = c;
+  $("apps-btn").hidden = !(c.kind === "group" || c.kind === "meeting");
   tellViewing();
   msgs = [];
   info = { pinned: new Set(), members: [], meeting: false, horizons: [] };
@@ -3478,6 +3479,109 @@ document.addEventListener("mouseup", (e) => {
   const sel = getSelection();
   if (!sel.isCollapsed) sel.removeAllRanges();
 }, true);
+
+// Teams' apps by hand: what their pages would send, from our own dialogs
+$("apps-btn").addEventListener("click", (e) => {
+  const c = current;
+  if (!c) return;
+  showMenu([{ icon: "chart-bar", label: t("Poll"), act: () => pollDialog(c) }], e.currentTarget);
+});
+
+// as Polls' (Microsoft Forms) dialog: a question, 2 to 10 options, one or
+// more answers, whether names are kept and results shared
+function pollDialog(c) {
+  const MAX = 10;
+  modal(t("Poll"), (card, close) => {
+    card.classList.add("poll-dialog");
+    const question = el("input", "poll-q");
+    question.placeholder = t("Question");
+    question.maxLength = 400;
+    const list = el("div", "poll-opts");
+    const multi = Object.assign(el("input", "switch"), { type: "checkbox" });
+    const add = el("button", "poll-add");
+    add.append(icon("plus"), el("span", null, t("Add option")));
+    const send = el("button", "btn primary", t("Send"));
+    const options = () => [...list.querySelectorAll("input")];
+    const check = () => {
+      const filled = options().map((i) => i.value.trim()).filter(Boolean);
+      send.disabled = !question.value.trim() || filled.length < 2 || new Set(filled.map((o) => o.toLowerCase())).size < filled.length;
+      add.disabled = options().length >= MAX;
+      list.classList.toggle("multi", multi.checked);
+      options().forEach((i, n) => (i.placeholder = t("Option {n}", { n: n + 1 })));
+      for (const x of list.querySelectorAll(".poll-x")) x.hidden = options().length <= 2;
+    };
+    const option = () => {
+      const row = el("div", "poll-opt");
+      const input = el("input");
+      input.maxLength = 200;
+      input.addEventListener("input", check);
+      input.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter") return;
+        e.preventDefault();
+        const all = options(), at = all.indexOf(input);
+        if (at < all.length - 1) all[at + 1].focus();
+        else if (all.length < MAX) add.click();
+      });
+      const x = el("button", "icon-btn poll-x");
+      x.title = t("Remove option");
+      x.appendChild(icon("trash"));
+      x.addEventListener("click", () => {
+        row.remove();
+        check();
+      });
+      row.append(el("span", "poll-mark"), input, x);
+      list.appendChild(row);
+      return input;
+    };
+    add.addEventListener("click", () => {
+      if (options().length >= MAX) return;
+      option().focus();
+      check();
+    });
+    question.addEventListener("input", check);
+    question.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        options()[0].focus();
+      }
+    });
+    multi.addEventListener("change", check);
+    option();
+    option();
+    const row = el("div", "poll-row");
+    const multiLabel = el("label", "poll-multi");
+    multiLabel.append(multi, el("span", null, t("Multiple answers")));
+    row.append(add, multiLabel);
+    const box = (text, on) => {
+      const l = el("label", "poll-check");
+      const i = Object.assign(el("input"), { type: "checkbox", checked: on });
+      l.append(i, el("span", null, text));
+      return [l, i];
+    };
+    const [namesLabel, names] = box(t("Record names of respondents (visible only to you)"), false);
+    const [shareLabel, share] = box(t("Share aggregate results with respondents"), true);
+    const btns = el("div", "btns");
+    const cancel = el("button", "btn", t("Cancel"));
+    cancel.addEventListener("click", close);
+    send.addEventListener("click", async () => {
+      send.disabled = true;
+      send.textContent = t("Sending…");
+      const poll = { question: question.value, options: options().map((i) => i.value), multi: multi.checked, names: names.checked, share: share.checked };
+      try {
+        await invoke("create_poll", { conv: c.id, poll, lang: LANG });
+        close();
+      } catch (e) {
+        toast(t("The poll wasn't sent: {why}", { why: String(e) }));
+        send.textContent = t("Send");
+        check();
+      }
+    });
+    btns.append(cancel, send);
+    card.append(question, list, row, namesLabel, shareLabel, btns);
+    check();
+    setTimeout(() => question.focus());
+  });
+}
 
 function modal(title, build) {
   const back = el("div", "modal");

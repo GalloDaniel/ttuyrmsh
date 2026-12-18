@@ -215,6 +215,20 @@ SCENES = {
     "meetbar": 'meetingsOn.set("19:meeting_w@thread.v2", { conv: "19:meeting_w@thread.v2", title: "Weekly sync", at: Date.now() - 120e3, on: true }); drawMeetbar()',
     # a group's picture: Teams' "Change avatar"
     "grouppic": 'groupPicture(current)',
+    # a poll, made by hand as Polls' dialog
+    "poll": """
+(() => {
+  pollDialog(current);
+  const d = document.querySelector(".poll-dialog");
+  const set = (i, v) => { i.value = v; i.dispatchEvent(new Event("input")); };
+  set(d.querySelector(".poll-q"), "Onde almoçamos sexta?");
+  d.querySelector(".poll-add").click();
+  const o = d.querySelectorAll(".poll-opt input");
+  set(o[0], "Japonês"); set(o[1], "Pizza"); set(o[2], "Self-service");
+  document.activeElement.blur();
+  return true;
+})()
+""",
     "frame": """
 (async () => {
   closeMention();
