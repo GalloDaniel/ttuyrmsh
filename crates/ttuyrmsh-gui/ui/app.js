@@ -2979,7 +2979,7 @@ function drawMessage(m, first) {
     for (const x of m.reactions) {
       const chip = el("button", "react" + (x.mine ? " mine" : ""), x.n > 1 ? ` ${x.n}` : "");
       chip.prepend(x.picture ? emojiImg(x.key, x.emoji, x.picture) : x.emoji);
-      chip.title = (x.who && x.who.length ? x.who.join(", ") + "\n" : "") + (x.mine ? t("Click to remove yours") : t("Click to react"));
+      chip.title = (x.who && x.who.length ? x.who.map((w) => (x.mine && w === "You" ? t("You") : w)).join(", ") + "\n" : "") + (x.mine ? t("Click to remove yours") : t("Click to react"));
       chip.addEventListener("click", () => toggleReaction(m, x.key));
       r.appendChild(chip);
     }

@@ -291,8 +291,9 @@ pub(crate) fn row(app: &App, m: &Message) -> Option<MessageRow> {
         html: if deleted || event.is_some() {
             String::new()
         } else {
-            // some clients write "Display Name" as a quote's author: the person is in the MRI
-            let name_of = |q: &str| if q == app.me { Some("You".to_string()) } else { names.get(q).map(str::to_string) };
+            // some clients write "Display Name" as a quote's author: the person is in the MRI.
+            // You by your name, as Teams (an English "You" here would stay untranslated)
+            let name_of = |q: &str| names.get(q).map(str::to_string);
             sanitize(&ttuyrmsh_core::html::name_quote_authors(&body, name_of))
         },
         edited: m.is_edited(),
