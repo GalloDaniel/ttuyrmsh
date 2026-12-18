@@ -246,6 +246,60 @@ function insertTable(rows, cols) {
   putCaret(table.rows[0].cells[0]);
 }
 
+// cells pasted from a spreadsheet or a page: their rows of texts, or null.
+// A page's table comes as HTML (not on Linux, where WebKitGTK hides it);
+// a spreadsheet's cells as lines of tab-separated texts, a cell with a line
+// break in quotes, as Excel and LibreOffice write them.
+function pastedRows(text, html) {
+  if (html && /<table[\s>]/i.test(html)) {
+    const table = new DOMParser().parseFromString(html, "text/html").querySelector("table");
+    const rows = table ? [...table.rows].map((r) => [...r.cells].map((c) => c.innerText.trim())).filter((r) => r.length) : [];
+    if (rows.length && rows.some((r) => r.length > 1)) return rows;
+  }
+  if (!text || !text.includes("\t")) return null;
+  const rows = [];
+  let row = [], cell = "", quoted = false;
+  const s = text.replace(/\r\n?/g, "\n").replace(/\n$/, "");
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (quoted) {
+      if (ch === '"' && s[i + 1] === '"') { cell += '"'; i++; }
+      else if (ch === '"') quoted = false;
+      else cell += ch;
+    } else if (ch === '"' && cell === "") quoted = true;
+    else if (ch === "\t") { row.push(cell); cell = ""; }
+    else if (ch === "\n") { row.push(cell); rows.push(row); row = []; cell = ""; }
+    else cell += ch;
+  }
+  row.push(cell);
+  rows.push(row);
+  // a table: every line as many cells, two or more (code indented with tabs isn't)
+  const cols = rows[0].length;
+  return cols > 1 && rows.every((r) => r.length === cols) ? rows : null;
+}
+function pasteTable(rows) {
+  const table = el("table"), body = el("tbody");
+  table.appendChild(body);
+  const cols = Math.max(...rows.map((r) => r.length));
+  for (const r of rows) {
+    const tr = el("tr");
+    for (let c = 0; c < cols; c++) {
+      const td = el("td");
+      const lines = (r[c] || "").split("\n");
+      lines.forEach((l, i) => {
+        if (i) td.appendChild(el("br"));
+        if (l) td.appendChild(document.createTextNode(l));
+      });
+      if (!td.childNodes.length) td.appendChild(el("br"));
+      tr.appendChild(td);
+    }
+    body.appendChild(tr);
+  }
+  place(table);
+  putCaret(table.nextSibling || table.rows[0].cells[0]);
+  changed();
+}
+
 function addRow(after) {
   const cell = caretCell();
   const row = cell.parentNode, tr = el("tr");

@@ -4098,6 +4098,9 @@ compose.addEventListener("paste", async (e) => {
   // path as the text: Rust looks.
   const look = !text || e.clipboardData.types.includes("text/uri-list") || /^(\/|file:)/.test(text);
   const chat = current;
+  // cells of a spreadsheet or a page's table: a table, as Teams (not in a code block)
+  const rows = !upTo(codeNode(), "pre") && pastedRows(text, e.clipboardData.getData("text/html"));
+  if (rows && !pics.length) return pasteTable(rows);
   if (!look) return pasteText(text);
   let got = [];
   try {
@@ -4111,7 +4114,10 @@ compose.addEventListener("paste", async (e) => {
     return toast(t("Couldn't paste it: {0}", { 0: err }));
   }
   if (current !== chat) return;
-  if (!got.length) return text && pasteText(text);
+  if (!got.length) {
+    const cells = text && !upTo(codeNode(), "pre") && pastedRows(text, "");
+    return cells ? pasteTable(cells) : text && pasteText(text);
+  }
   putPasted(got);
 });
 
