@@ -4511,6 +4511,20 @@ function setContext(kind, m) {
     chipMentions(m.mentions || []);
   }
   compose.focus();
+  if (kind === "edit") caretAtEnd();
+}
+// the caret after the text, inside its last paragraph, as Teams: focus
+// leaves it before the first <p>, where WebKitGTK draws a line of its own
+// and what is typed lands outside the paragraphs
+function caretAtEnd() {
+  let n = compose;
+  while (n.lastChild && n.lastChild.nodeType === 1 && !/^(BR|IMG|HR)$/.test(n.lastChild.nodeName) && n.lastChild.contentEditable !== "false") n = n.lastChild;
+  const r = document.createRange();
+  r.selectNodeContents(n);
+  r.collapse(false);
+  const sel = getSelection();
+  sel.removeAllRanges();
+  sel.addRange(r);
 }
 $("context-x").addEventListener("click", () => {
   if (context && context.kind === "edit") setEditor("");
