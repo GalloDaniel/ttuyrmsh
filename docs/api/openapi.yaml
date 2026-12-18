@@ -452,18 +452,19 @@ paths:
   /v1/threads/{conversation}/properties:
     parameters:
       - { $ref: "#/components/parameters/conversation" }
-      - { name: name, in: query, required: true, schema: { enum: [topic, pinnedItems] } }
+      - { name: name, in: query, required: true, schema: { enum: [topic, pinnedItems, picture] } }
     put:
       tags: [Group chats]
-      summary: Rename a chat, or set its pinned messages (for everyone)
-      description: "Pins are the whole list, newest first: read, change, write back."
-      x-ttuyrmsh: chatsvc::ChatClient::{rename, set_pinned}
+      summary: Rename a chat, set its pinned messages, or a group's picture (for everyone)
+      description: "Pins are the whole list, newest first: read, change, write back. The picture is `URL@` and the `avatar_fullsize` view of an `avatar/group` object."
+      x-ttuyrmsh: chatsvc::ChatClient::{rename, set_pinned, set_picture}
       requestBody:
         content:
           application/json:
             examples:
               topic: { value: { topic: Lunch } }
               pins: { value: { pinnedItems: '[{"itemId":"1765900000000","itemType":"Message"}]' } }
+              picture: { value: { picture: "URL@https://amer-prod.asyncgw.teams.microsoft.com/v1/objects/0-x/views/avatar_fullsize" } }
       responses:
         "200": { description: Set. }
 
@@ -783,13 +784,15 @@ paths:
     servers: [{ url: "https://{region}-prod.asyncgw.teams.microsoft.com", variables: { region: { default: amer } } }]
     post:
       tags: [Media]
-      summary: Make an image object (step 1 of pasting an image)
-      x-ttuyrmsh: upload::image
+      summary: Make an image object (step 1 of pasting an image, or of a group's picture)
+      x-ttuyrmsh: upload::image, group_picture::upload
       security: [{ amsToken: [] }]
       requestBody:
         content:
           application/json:
-            example: { type: pish/image, permissions: { "19:x@thread.v2": [read] }, filename: shot.png, sharingMode: Inline }
+            examples:
+              pasted: { value: { type: pish/image, permissions: { "19:x@thread.v2": [read] }, filename: shot.png, sharingMode: Inline } }
+              group picture: { value: { type: avatar/group, permissions: { "19:x@thread.v2": [read] } } }
       responses:
         "201": { description: "{ id }" }
 
@@ -804,6 +807,20 @@ paths:
       security: [{ amsToken: [] }]
       requestBody:
         content: { image/png: {}, image/jpeg: {}, image/gif: {} }
+      responses:
+        "201": { description: Uploaded. }
+
+  /v1/objects/{object}/content/avatar:
+    servers: [{ url: "https://{region}-prod.asyncgw.teams.microsoft.com", variables: { region: { default: amer } } }]
+    parameters: [{ name: object, in: path, required: true, schema: { type: string } }]
+    put:
+      tags: [Media]
+      summary: Upload a group picture's bytes (step 2)
+      description: A small square JPEG (Teams' own are 5-18 KB), with `Content-Range bytes 0-{n-1}/{n}`. The service makes the `avatar_fullsize` view from it; then the chat's `picture` property names that view.
+      x-ttuyrmsh: group_picture::upload
+      security: [{ amsToken: [] }]
+      requestBody:
+        content: { application/octet-stream: {} }
       responses:
         "201": { description: Uploaded. }
 

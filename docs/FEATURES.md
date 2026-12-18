@@ -25,6 +25,7 @@ server (`ttuyrmsh mcp`, Teams for Claude Code and other agents). The CLI
 | Icons for sections and groups                   | ✅ emoji, picture | — | ✅ only here | — |
 | New chat, group with a name                     | ✅ | ✅ | ✅ | — |
 | Members: add, remove, rename, leave             | ✅ | ✅ | ✅ | — |
+| Group picture: Teams' pictures, emoji, upload   | ✅ | — | ✅ | — |
 | Shared tab (files and links of a chat)          | ✅ | ✅ | ✅ | — |
 | Long history, offline, from the disk            | ◐ | ✅ | ✅ | ✅ |
 | History backfill for local search               | — | ✅ | ✅ | ✅ `backfill` |
@@ -67,6 +68,7 @@ server (`ttuyrmsh mcp`, Teams for Claude Code and other agents). The CLI
 | Presence, profile card                          | ✅ | ✅ | ✅ | ◐ `presence` (counts only) |
 | Your status and status message                  | ✅ | ✅ | ✅ | — |
 | Agenda, the meeting on now, Join                | ✅ | ✅ | ✅ | ✅ `agenda` |
+| "Meeting started" bar, Join                     | ✅ | — | ✅ | — |
 | Answer invitations, new Teams meeting           | ✅ | ✅ | ✅ | — |
 | Call history                                    | ✅ | ✅ | ✅ | — |
 | Calls and meetings (audio, video, screen)       | ✅ | 🌐 | 🌐 | 🌐 |

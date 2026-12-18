@@ -12,6 +12,9 @@ function emojiImg(id, glyph, src) {
   img.alt = glyph;
   img.loading = "lazy";
   if (id) img.dataset.id = id;
+  // its own listener too: one that fails before it is in the page (a
+  // known miss) never reaches the document's
+  img.addEventListener("error", () => emojiFailed(img));
   img.src = src || emojiUrl(id);
   return img;
 }
@@ -19,12 +22,17 @@ function emojiImg(id, glyph, src) {
 // picture in its place if it comes on a later try
 document.addEventListener("error", (e) => {
   const img = e.target;
-  if (!img.matches || !img.matches("img.emoji")) return;
+  if (img.matches && img.matches("img.emoji")) emojiFailed(img);
+}, true);
+function emojiFailed(img) {
+  if (img.dataset.failed) return; // once; the tries again have their own
+  img.dataset.failed = "1";
   if (img.closest("#compose")) return img.replaceWith(img.alt); // it is sent as Teams' anyway
   const glyph = el("span", "", img.alt);
-  img.replaceWith(glyph);
+  if (img.parentNode) img.replaceWith(glyph);
+  else setTimeout(() => img.parentNode && img.replaceWith(glyph)); // being put in its place
   emojiAgain(img, glyph, 0);
-}, true);
+}
 function emojiAgain(img, glyph, n) {
   const wait = [2, 10, 60][n];
   if (wait) setTimeout(() => {

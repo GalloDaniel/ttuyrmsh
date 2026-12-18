@@ -436,7 +436,14 @@ to be confirmed with `inventory`):
    makes everyone Admin (all 25 recent groups and meetings), so the panel
    shows "· organizer" on a meeting's organizer, and the thread's role
    only in a chat where not everyone has the same. Changing someone's
-   role: not done (it touches other people).
+   role: not done (it touches other people). A group's picture, as
+   Teams' "Change avatar" (GUI: the camera over the header's picture, or
+   the group's menu): Teams' 35 illustrations, an emoji on lavender, or
+   one's own PNG/JPEG up to 4 MB, cut to a square JPEG under 16 KB, sent
+   as an `avatar/group` media object and set as the chat's `picture`.
+   Proven live in a group with only the user in it. Not done: the
+   collage of members' faces Teams shows for a group without a picture
+   (ours shows an icon); the TUI.
 8. **Search**: local first with SQLite FTS5 over the cache filled by the
    backfill (instant, no network, no new token), server search for what
    was never downloaded. Local done: a contentless FTS5 table (`search`, the
@@ -714,6 +721,12 @@ there when the other needs it. Checked items are done in the GUI.
       picture is fetched when it first shows (~2 KB) and kept in the cache
       folder; memory is the same as with the system's glyphs
 - [x] The organization's emoji in messages too (`CustomEmoji`)
+- [x] People's photos and groups' own pictures, over the initials
+      (`teams/src/photos.rs`, `putPhoto` in `ui/app.js`): 64×64 from Graph
+      (~2 KB), 240×240 on the profile; only those near the screen are
+      fetched, and kept in the cache folder (a person's asked for again
+      after 7 days). Memory at the first screen, offline, 7 photos in
+      it: 259 → 263 MB PSS (3 runs each)
 - [ ] GIFs and stickers in the picker
 - [x] Message menu: reply, edit (also ↑ in an empty box), delete, forward,
       copy text and link, save, pin, remind, mark unread, edit history
@@ -793,8 +806,9 @@ there when the other needs it. Checked items are done in the GUI.
       Mentions, Saved, Reminders and a button per section with its unread count: its
       chats come out beside it under the mouse. Dragging a column well past
       its least folds it, and its strip's line brings it back (`panes.js`).
-      The calendar's has the next 12 events by their times, with a card
-      under the mouse
+      The calendar's has the events from today by their times, more as it
+      is scrolled, with now between two of them or down the one going on,
+      and a card under the mouse
 - [x] AI (`ai.rs`, now in the core): a summary of the chat (its menu:
       80 messages, 24 hours, 7 days) kept as a private line, shown at the
       chat's end with the TUI's own (talkback, drafts: use, copy, remove);
@@ -997,10 +1011,26 @@ Left as they are, and why:
   group's people, does it).
 - A deleted message's look and the "New messages" line: the Teams chat
   used for the comparison showed neither, so ours are unchanged.
-- Teams' list rows show photos; ours show initials (we don't load
-  photos, to keep memory down).
 - The idle PSS cap asked for was 235 MB; the calendar pane, added just
   before, keeps it at ~238.5 MB (see the calendar entry above).
+- GUI memory, 2026-12-17, the real account on an offscreen display (PSS,
+  same build profile): 213 → 178 MB at rest, 236 → 195 MB while messages
+  arrive. What held it, found by taking the page apart:
+  - date formatters: each `toLocaleString` made its own, 222 000 ICU strings
+    at the start (`dateText`, one per shape);
+  - the chat list: a row in full is ~124 KB, and 300 were drawn for the ~20
+    seen (`fillRows`: the others stay empty at their height);
+  - Mesa's driver with LLVM in our own process, loaded by WebKit's question
+    about the GPU (`no_gpu_driver_here`), and a malloc arena per thread
+    (`few_arenas`).
+  CPU: GTK's overlay scrollbars fade out, and without the GPU each step
+  painted the whole window: 3.2 s of CPU in the 5 s after a chat opens,
+  0.25 s with our own (`.gtk ::-webkit-scrollbar`).
+  Scrolling a long chat up (840 messages, offline): 52-56% -> 36% of a
+  core, 249 -> 211 MB. Over 4 040 messages in a minute the memory stays at
+  207-216 MB: no growth. JSC's JIT on: the same CPU, +20 MB, so still off.
+  Tried, no gain: WebKit's cache model (the smallest one costs more), media
+  and WebGL off, other font lists, unusual characters in titles.
 
 ## Housekeeping
 

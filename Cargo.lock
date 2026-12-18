@@ -5821,6 +5821,7 @@ dependencies = [
  "dirs 5.0.1",
  "flate2",
  "futures-util",
+ "image",
  "pulldown-cmark",
  "rand 0.8.8",
  "reqwest 0.12.28",

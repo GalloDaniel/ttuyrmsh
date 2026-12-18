@@ -31,6 +31,7 @@ def fixtures(now):
     ]
     for c in chats:
         c.update(key="8:orgid:" + c["title"].split()[0].lower() if c["kind"] == "one" else c["id"], tags=[], real=c["title"], hidden=False, read_ms=0, claude=0, link="https://teams.microsoft.com/l/chat/" + c["id"])
+    chats[0]["picture"] = "/photo/group"
     chats[1]["tags"] = ["design"]
     chats[0]["read_ms"] = now - 2_000_000
     chats[4]["muted"] = True
@@ -54,6 +55,7 @@ def fixtures(now):
         msg(2, t + 60_000, "Ana Souza", '<p>O link está no <a href="https://example.com">board</a>.</p>'),
         msg(3, t + 600_000, "Caio Lima", "<p>Olhei agora: a lista ficou bem mais leve " + emoji("clap", "👏") + "</p>" + pic, reactions=[react("like", "👍", 2, True), react("heart", "❤️", 1)]),
         msg(31, t + 660_000, "Caio Lima", "", files=[dict(name="layout-v2.fig", kind="fig", url="https://example.com/f")]),
+        msg(33, t + 670_000, "Caio Lima", "", files=[dict(name="cartaz.jpeg", kind="jpeg", url="https://example.com/c", preview=["/photo/group", [387, 516]])]),
         msg(32, t + 680_000, "Caio Lima", '<p>Referência: <a href="https://example.com/guia">https://example.com/guia</a></p>',
             links=[dict(url="https://example.com/guia", title="Guia de espaçamento", site="example.com",
                         description="Como alinhar listas e cartões numa grade de 4 px, com exemplos.", image=None)]),
@@ -86,6 +88,7 @@ MOCK = """
   const handlers = {};
   window.__TTUYRMSH_CHATS__ = data.chats;
   window.__TTUYRMSH_LIVE__ = true;
+  window.__TTUYRMSH_PERSON__ = "/photo/";
   window.__emit = (name, payload) => (handlers[name] || []).forEach((h) => h({ payload }));
   // the poll as the bot shows it: to vote, then its results with your vote
   const pollCard = (voted) => {
@@ -117,6 +120,9 @@ MOCK = """
       case "saved_ids": return [];
       case "card_view": return { title: null, cards: [pollCard(null)] };
       case "card_action": return { card: pollCard(a.inputs.selectedAnswers || ""), note: null, changed: false };
+      case "meetings_on": return window.__MEETING_ON ? [{ conv: "19:meeting_w@thread.v2", title: "Weekly sync", at: Date.now() - 120e3, on: true }] : [];
+      // Teams' own pictures for a group, public
+      case "group_picture_choices": return ["Beetle", "Unicorn", "DogFace", "ThinkingFace", "GlobeShowingEuropeAfrica", "Teamwork", "NurtureGrowth", "FosteringInnovation", "HoldingMagic", "Partnership", "HandsFormingHeartShape", "ScreamingMegaphone", "MultitaskingOctopus", "BuoyTheBeachGuard", "MagicBunny", "Research", "ThingsGoneWrong", "Camera", "Calendar", "Rocket", "Cup", "Notification", "Boombox", "Heart"].map((f) => [f, f, `https://teams.public.onecdn.static.microsoft/evergreen-assets/illustrations/tfw/groupchatavatar/120/${f}.png`]);
       case "code_langs": return [["plaintext", "Plain text"], ["json", "JSON"], ["ruby", "Ruby"], ["yaml", "YAML"]];
       // roughly what code.rs says
       case "code_colors": return a.lang === "plaintext" ? [] : [...a.text.matchAll(/(#.*)|("[^"\\n]*")|\\b(def|end|if|return)\\b|\\b([A-Z]\\w*|\\w+(?=\\())/g)].map((m) => [m.index, m.index + m[0].length, "hljs-" + (m[1] ? "comment" : m[2] ? "string" : m[3] ? "keyword" : "function")]);
@@ -185,8 +191,15 @@ MOCK = """
         const off = Math.round((today.getTime() - a.fromMs) / 864e5);
         const at = (d, h, m) => { const t = new Date(a.fromMs + (d + off) * 864e5); t.setHours(h, m, 0, 0); return t.getTime(); };
         const now = new Date(); const live = now.getHours();
+        // scrolled on: the weeks after the first two have a meeting or two
+        const later = [];
+        for (let d = a.fromMs > +now ? 0 : 14; a.fromMs + d * 864e5 < a.toMs; d++) {
+          const s = new Date(a.fromMs + d * 864e5); s.setHours(10, 0, 0, 0);
+          if ([1, 2].includes(s.getDay())) later.push({ id: "w" + (+s), subject: "Weekly sync", start_ms: +s, end_ms: +s + 18e5, all_day: false, cancelled: false, show_as: "busy", response: "accepted", organizer: "Caio Lima", location: "Microsoft Teams", join_url: "https://example.com/j", chat: null, web_link: null, attendees: 6, people: [], guests: [], recurring: true, preview: "" });
+        }
         const g = [["Caio Lima", "caio@example.com", "accepted"], ["Ana Souza", "ana@example.com", "accepted"], ["Bia Rocha", "bia@example.com", "none"], ["Davi Prado", "davi@example.com", "tentativelyAccepted"], ["Eva Lins", "eva@example.com", "declined"]];
-        return [
+        if (a.fromMs > +now) return later;
+        return [...later,
           { id: "e0", subject: "Biblioteca de componentes", start_ms: at(0, live, 0), end_ms: at(0, live + 1, 0), all_day: false, cancelled: false, show_as: "busy", response: "accepted", organizer: "Ana Souza", location: "Microsoft Teams Meeting; Sala Economia", join_url: "https://example.com/j", chat: "19:meeting_x@thread.v2", web_link: "https://example.com/o", attendees: 5, people: [], guests: g, recurring: false, preview: "" },
           { id: "e4", subject: "Férias do Caio", start_ms: Date.parse(new Date(at(1, 0, 0)).toISOString().slice(0, 10) + "T00:00:00Z") + 864e5, end_ms: Date.parse(new Date(at(1, 0, 0)).toISOString().slice(0, 10) + "T00:00:00Z") + 2 * 864e5, all_day: true, cancelled: false, show_as: "free", response: "none", organizer: "Caio Lima", location: "", join_url: null, chat: null, web_link: null, attendees: 9, people: [], guests: [], recurring: false, preview: "" },
           { id: "e5", subject: "Pré-refino", start_ms: at(1, 10, 0), end_ms: at(1, 11, 0), all_day: false, cancelled: false, show_as: "busy", response: "accepted", organizer: "Ana Souza", location: "Microsoft Teams Meeting", join_url: "https://example.com/j", chat: null, web_link: null, attendees: 4, people: [], guests: g.slice(0, 4), recurring: true, preview: "Reunião do Microsoft Teams. Ingressar: https://example.com/meet/123 ID da reunião: 229 899 885 195 Senha: abc123. Pauta: revisar as histórias da sprint, estimativas e riscos." },
@@ -231,6 +244,10 @@ SCENES = {
   return true;
 })()
 """,
+    # a meeting's call started: the bar across the top
+    "meetbar": 'meetingsOn.set("19:meeting_w@thread.v2", { conv: "19:meeting_w@thread.v2", title: "Weekly sync", at: Date.now() - 120e3, on: true }); drawMeetbar()',
+    # a group's picture: Teams' "Change avatar"
+    "grouppic": 'groupPicture(current)',
     "frame": """
 (async () => {
   closeMention();
@@ -490,6 +507,21 @@ def main():
     class Quiet(http.server.SimpleHTTPRequestHandler):
         def log_message(self, *args):
             pass
+
+        # made-up photos: Ana and a group have one, the others don't
+        def do_GET(self):
+            if not self.path.startswith("/photo/"):
+                return super().do_GET()
+            if not self.path.endswith(("/ana", "/1", "/ana@example.com", "/group")):
+                return self.send_error(404)
+            hue = 170 if self.path.endswith("/group") else 25
+            svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="hsl({hue},60%,70%)"/>'
+                   f'<circle cx="32" cy="25" r="12" fill="hsl({hue},40%,30%)"/><ellipse cx="32" cy="60" rx="23" ry="20" fill="hsl({hue},40%,30%)"/></svg>').encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "image/svg+xml")
+            self.send_header("Content-Length", str(len(svg)))
+            self.end_headers()
+            self.wfile.write(svg)
     handler = functools.partial(Quiet, directory=UI)
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()

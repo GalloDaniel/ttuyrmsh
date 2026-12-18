@@ -64,6 +64,8 @@ pub(crate) struct ChatRow {
     muted: bool,
     /// "one" | "group" | "meeting" | "notes"
     kind: &'static str,
+    /// a group's own picture (media://)
+    picture: Option<String>,
     /// whom nicknames and tags are about: the other person of a 1:1, else the chat
     key: String,
     /// its tags, and the other person's in a 1:1
@@ -154,6 +156,8 @@ pub(crate) struct FileRow {
     name: String,
     kind: String,
     url: Option<String>,
+    /// an image's reduced one (media://) and its width and height
+    preview: Option<(String, Option<(u32, u32)>)>,
 }
 
 /// Prints when `what` happened, in seconds since the process started (for
@@ -233,6 +237,7 @@ fn chat_rows(app: &App) -> anyhow::Result<Vec<ChatRow>> {
                 ms: c.last_message_ms(),
                 unread: c.is_unread(&app.me) && read_here.get(&c.id).is_none_or(|&ms| ms < c.last_message_ms()),
                 muted: c.is_muted(),
+                picture: c.thread_properties["picture"].as_str().and_then(ttuyrmsh_core::photos::group_url).map(|u| group_picture_src(&u)),
                 kind,
             })
         })
@@ -312,7 +317,7 @@ pub(crate) fn row(app: &App, m: &Message) -> Option<MessageRow> {
                 key: r.key,
             })
             .collect(),
-        files: if deleted { Vec::new() } else { m.files().into_iter().map(|f| FileRow { name: f.name, kind: f.kind, url: f.url }).collect() },
+        files: if deleted { Vec::new() } else { m.files().into_iter().map(|f| FileRow { name: f.name, kind: f.kind, url: f.url, preview: f.preview.map(|p| (media_url(&p.url), p.size)) }).collect() },
         links: if deleted { Vec::new() } else { link_cards(ttuyrmsh_core::links::previews(m)) },
         link_ask: if deleted { None } else { ttuyrmsh_core::links::without_preview(m).filter(|_| ttuyrmsh_core::links::previews(m).is_empty()) },
         card_ask: (!deleted && m.has_card_actions()).then(|| ttuyrmsh_core::activity::card_rev(&serde_json::Value::Array(m.bot_cards()))),
@@ -447,9 +452,21 @@ pub(crate) fn link_cards(cards: Vec<ttuyrmsh_core::links::LinkPreview>) -> Vec<t
 /// `media://localhost/<base64url>`: the app's own scheme for images, served
 /// by `media` below. WebView2 has no schemes of an app's own: there Tauri
 /// serves it as a host.
+/// A group's picture for the page (`live::media_response`).
+pub(crate) fn group_picture_src(url: &str) -> String {
+    format!("{}/group/{}", media_base(), B64.encode(url))
+}
+
 pub(crate) fn media_url(url: &str) -> String {
-    let base = if cfg!(windows) { "http://media.localhost" } else { "media://localhost" };
-    format!("{base}/{}", B64.encode(url))
+    format!("{}/{}", media_base(), B64.encode(url))
+}
+
+pub(crate) fn media_base() -> &'static str {
+    if cfg!(windows) {
+        "http://media.localhost"
+    } else {
+        "media://localhost"
+    }
 }
 
 /// Teams' media service for this account. The kept session tells it, as the
@@ -569,12 +586,64 @@ fn lean_webkit() {
     }
 }
 
+/// Two malloc arenas for our own process, not one per thread (-7 MB): the
+/// threads mostly wait for the network.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn few_arenas() {
+    extern "C" {
+        fn mallopt(param: std::ffi::c_int, value: std::ffi::c_int) -> std::ffi::c_int;
+    }
+    const M_ARENA_MAX: std::ffi::c_int = -8;
+    // SAFETY: glibc's own setting, before any other thread starts
+    unsafe { mallopt(M_ARENA_MAX, 2) };
+}
+
+/// Our own process draws nothing with the GPU (`lean_webkit`), but WebKit
+/// asks EGL about it when the page loads, and that loads Mesa's driver with
+/// LLVM (-14 MB without). EGL reads its list of drivers once, at the first
+/// call: made here with an empty list. WebKit's page process, which does
+/// not start without a driver, gets the usual one: the variable is gone by
+/// then.
+#[cfg(target_os = "linux")]
+fn no_gpu_driver_here() {
+    use std::ffi::{c_char, c_int, c_void};
+    extern "C" {
+        fn dlopen(file: *const c_char, mode: c_int) -> *mut c_void;
+        fn dlsym(lib: *mut c_void, name: *const c_char) -> *mut c_void;
+    }
+    const LIST: &str = "__EGL_VENDOR_LIBRARY_FILENAMES";
+    const RTLD_NOW: c_int = 2;
+    const EGL_EXTENSIONS: c_int = 0x3055;
+    // someone who asked for compositing, or chose a driver, gets it
+    if std::env::var_os("WEBKIT_DISABLE_COMPOSITING_MODE").is_none_or(|v| v != "1") || std::env::var_os(LIST).is_some() {
+        return;
+    }
+    std::env::set_var(LIST, "/dev/null");
+    // SAFETY: eglQueryString with no display is how EGL's client extensions
+    // are asked for; the signature is EGL's
+    unsafe {
+        let lib = dlopen(c"libEGL.so.1".as_ptr(), RTLD_NOW);
+        if !lib.is_null() {
+            let f = dlsym(lib, c"eglQueryString".as_ptr());
+            if !f.is_null() {
+                let query: extern "C" fn(*mut c_void, c_int) -> *const c_char = std::mem::transmute(f);
+                query(std::ptr::null_mut(), EGL_EXTENSIONS);
+            }
+        }
+    }
+    std::env::remove_var(LIST);
+}
+
 fn main() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    few_arenas();
     STARTED.get_or_init(|| {
         let epoch = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
         (Instant::now(), epoch.as_secs_f64() * 1000.0)
     });
     lean_webkit();
+    #[cfg(target_os = "linux")]
+    no_gpu_driver_here();
     let cache = Cache::open_default().expect("the ttuyrmsh cache: run ttuyrmsh once first");
     let me = Session::load().map(|s| s.me).unwrap_or_default();
     let app = App {
@@ -593,13 +662,14 @@ fn main() {
     }
     // JSON is a JS expression: the page finds its first screen ready
     let first = format!(
-        "window.__TTUYRMSH_CHATS__ = {}; window.__TTUYRMSH_LIVE__ = {}; window.__TTUYRMSH_ME__ = {}; window.__TTUYRMSH_MYNAME__ = {}; window.__TTUYRMSH_EMOJI__ = {:?};",
+        "window.__TTUYRMSH_CHATS__ = {}; window.__TTUYRMSH_LIVE__ = {}; window.__TTUYRMSH_ME__ = {}; window.__TTUYRMSH_MYNAME__ = {}; window.__TTUYRMSH_EMOJI__ = {:?}; window.__TTUYRMSH_PERSON__ = \"{}/person/\";",
         serde_json::to_string(&chat_rows(&app).unwrap_or_default()).unwrap_or_else(|_| "null".into()),
         app.live.get().is_some(),
         serde_json::to_string(&app.me).unwrap_or_else(|_| "\"\"".into()),
         serde_json::to_string(&app.names.read().ok().and_then(|n| n.get(&app.me).map(str::to_string)).unwrap_or_else(|| "Me".into()))
             .unwrap_or_else(|_| "\"Me\"".into()),
         emoji_src("ID").unwrap_or_default(),
+        media_base(),
     );
     // for the benchmark: open this chat straight away
     let open = std::env::var("TTUYRMSH_GUI_OPEN").unwrap_or_default();
@@ -663,6 +733,9 @@ fn main() {
             people::profile,
             people::create_group,
             people::rename,
+            people::group_picture_choices,
+            people::pick_group_picture,
+            people::set_group_picture,
             people::add_member,
             people::remove_member,
             people::leave,
@@ -671,6 +744,7 @@ fn main() {
             people::statuses,
             alerts::viewing,
             alerts::notify_prefs,
+            alerts::meetings_on,
             about,
             claude::privates,
             claude::remove_private,

@@ -1111,6 +1111,15 @@ impl ChatClient {
         self.ok(self.req(reqwest::Method::PUT, &path).json(&json!({ "topic": topic.trim() })), "rename").await
     }
 
+    /// Sets a group's picture to a view `group_picture::upload` made.
+    pub async fn set_picture(&self, conv_id: &str, view: &str) -> Result<()> {
+        if !crate::media::is_teams_media(view) {
+            bail!("group picture: not on Teams' media service");
+        }
+        let path = format!("/v1/threads/{}/properties?name=picture", encode(conv_id));
+        self.ok(self.req(reqwest::Method::PUT, &path).json(&json!({ "picture": crate::group_picture::property(view) })), "group picture").await
+    }
+
     /// Adds someone to a group chat.
     pub async fn add_member(&self, conv_id: &str, mri: &str) -> Result<()> {
         let path = format!("/v1/threads/{}/members/{}", encode(conv_id), encode(mri));

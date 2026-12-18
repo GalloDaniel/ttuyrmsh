@@ -18,6 +18,16 @@ pub struct FileRef {
     pub kind: String,
     /// where to open it: the share link, else the file's own URL
     pub url: Option<String>,
+    /// an image's reduced copy, on Teams' media service, shown in the
+    /// file's place as Teams does
+    pub preview: Option<FilePreview>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FilePreview {
+    pub url: String,
+    /// width and height, as Teams gives them
+    pub size: Option<(u32, u32)>,
 }
 
 /// A thread or call event, to show as a quiet line between bubbles.
@@ -182,7 +192,14 @@ impl Message {
                 let url = s(&f["fileInfo"]["shareUrl"])
                     .or_else(|| s(&f["objectUrl"]))
                     .or_else(|| s(&f["fileInfo"]["fileUrl"]));
-                Some(FileRef { name, kind: s(&f["fileType"]).unwrap_or_default(), url })
+                // an image sent as a file: Teams keeps a reduced one, which
+                // it shows in the file's place
+                let p = &f["filePreview"];
+                let side = |v: &Value| v.as_u64().or_else(|| v.as_str()?.parse().ok()).filter(|n| (1..=20_000).contains(n)).map(|n| n as u32);
+                let preview = s(&p["previewUrl"])
+                    .filter(|u| crate::media::is_teams_media(u))
+                    .map(|url| FilePreview { url, size: side(&p["previewWidth"]).zip(side(&p["previewHeight"])) });
+                Some(FileRef { name, kind: s(&f["fileType"]).unwrap_or_default(), url, preview })
             })
             .collect()
     }
@@ -885,8 +902,21 @@ mod tests {
         assert!(!m.is_deleted() && m.is_chat());
         assert_eq!(
             m.files(),
-            [FileRef { name: "report.xlsx".into(), kind: "xlsx".into(), url: Some("https://contoso.sharepoint.com/s/x".into()) }]
+            [FileRef { name: "report.xlsx".into(), kind: "xlsx".into(), url: Some("https://contoso.sharepoint.com/s/x".into()), preview: None }]
         );
+        // an image sent as a file: its reduced copy, only from Teams' media service
+        let files = json!([
+            { "fileName": "photo.jpeg", "fileType": "jpeg", "objectUrl": "https://contoso.sharepoint.com/p.jpeg",
+              "filePreview": { "previewUrl": "https://br-prod.asyncgw.teams.microsoft.com/v1/objects/0-x/views/imgo", "previewWidth": 387, "previewHeight": "516" } },
+            { "fileName": "odd.png", "fileType": "png", "filePreview": { "previewUrl": "https://example.com/p.png", "previewWidth": 9, "previewHeight": 9 } },
+        ])
+        .to_string();
+        let got = msg("RichText/Html", "", json!({ "files": files })).files();
+        assert_eq!(
+            got[0].preview,
+            Some(FilePreview { url: "https://br-prod.asyncgw.teams.microsoft.com/v1/objects/0-x/views/imgo".into(), size: Some((387, 516)) })
+        );
+        assert_eq!(got[1].preview, None);
         // empty content and no files: still deleted
         assert!(msg("RichText/Html", "", json!({ "files": "[]" })).is_deleted());
     }

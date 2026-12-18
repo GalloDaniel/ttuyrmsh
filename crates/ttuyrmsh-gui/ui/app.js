@@ -9,6 +9,8 @@ const $ = (id) => document.getElementById(id);
 const PAGE = 40;
 // started by the benchmark (it opens a chat): report when things show
 const BENCH = location.hash !== "";
+// WebKitGTK: its scrollbars are ours (style.css)
+document.documentElement.classList.toggle("gtk", !/Chrome|Macintosh/.test(navigator.userAgent));
 // a session and the network (not the benchmark's offline mode)
 const LIVE = !!window.__TTUYRMSH_LIVE__;
 
@@ -61,8 +63,40 @@ function initials(name) {
   return (a + b).toUpperCase();
 }
 
-// `id`: the chat's, whose own icon (if you gave it one) takes the usual's place
-function avatar(name, kind, id) {
+// addresses that had no photo to give: not asked for again for now
+const noPhoto = new Set();
+
+// where the photo is: of a person (`who`: their mri, or an address), or of
+// the chat `id` (the other person's in a one-on-one, the group's own)
+function photoOf(who, id, big) {
+  if (!who && id) {
+    const c = chats.find((x) => x.id === id);
+    if (c && c.kind !== "one") return c.picture || null;
+    who = c && c.key;
+  }
+  const person = /^8:orgid:([\w-]+)$/.exec(who || "")?.[1] || (/^[\w.+'-]+@[\w.-]+$/.test(who || "") && who);
+  return person && window.__TTUYRMSH_PERSON__ ? window.__TTUYRMSH_PERSON__ + (big ? "big/" : "") + person : null;
+}
+
+// over the initials, which show until it comes, or stay when there is none
+function putPhoto(a, src) {
+  if (!src || noPhoto.has(src)) return;
+  const i = el("img", "photo");
+  i.alt = "";
+  i.loading = "lazy"; // only those near the screen
+  i.decoding = "async";
+  i.draggable = false;
+  i.addEventListener("error", () => {
+    noPhoto.add(src);
+    i.remove();
+  });
+  i.src = src;
+  a.appendChild(i);
+}
+
+// `id`: the chat's, whose own icon (if you gave it one) takes the usual's
+// place; `who`: the person's mri or address, for their photo
+function avatar(name, kind, id, who, big) {
   const a = el("div", "avatar");
   const [bg, fg] = COLORS[hash(name) % COLORS.length];
   a.style.background = bg;
@@ -72,6 +106,7 @@ function avatar(name, kind, id) {
   else if (kind === "meeting") a.appendChild(icon("calendar-blank"));
   else if (kind === "notes") a.appendChild(icon("note-pencil"));
   else a.textContent = initials(name);
+  if (!(id && icons[id]) && kind !== "notes") putPhoto(a, photoOf(who, id, big));
   return a;
 }
 
@@ -80,16 +115,16 @@ const sameDay = (a, b) => a.toDateString() === b.toDateString();
 function listTime(ms) {
   if (!ms) return "";
   const d = new Date(ms), now = new Date();
-  if (sameDay(d, now)) return d.toLocaleTimeString(LOCALE, { hour: HOUR, minute: "2-digit" });
-  if (now - d < 6 * 864e5) return d.toLocaleDateString(LOCALE, { weekday: "short" });
-  return d.toLocaleDateString(LOCALE, { day: "2-digit", month: "2-digit" });
+  if (sameDay(d, now)) return dateText(d, { hour: HOUR, minute: "2-digit" });
+  if (now - d < 6 * 864e5) return dateText(d, { weekday: "short" });
+  return dateText(d, { day: "2-digit", month: "2-digit" });
 }
 
 function dayLabel(d) {
   const now = new Date();
   if (sameDay(d, now)) return t("Today");
   if (sameDay(d, new Date(now - 864e5))) return t("Yesterday");
-  return d.toLocaleDateString(LOCALE, { weekday: "long", day: "numeric", month: "long", year: d.getFullYear() === now.getFullYear() ? undefined : "numeric" });
+  return dateText(d, { weekday: "long", day: "numeric", month: "long", year: d.getFullYear() === now.getFullYear() ? undefined : "numeric" });
 }
 
 function report(what) {
@@ -176,6 +211,7 @@ const FLY = {
       chatClick(e);
     });
     ul.addEventListener("contextmenu", chatContext);
+    ul.addEventListener("scroll", () => fillRows(ul), { passive: true });
     return [el("h3", null, secName(got.sec)), ul];
   },
 };
@@ -195,7 +231,7 @@ function openFly(anchor) {
   // level with its button, up a little when it would not fit; offsets, not
   // rectangles: they do not change with the zoom
   const pane = anchor.offsetParent;
-  let y = anchor.offsetTop - anchor.parentElement.scrollTop;
+  let y = anchor.offsetTop - anchor.closest(".strip").scrollTop;
   for (let p = pane; p && p !== document.body; p = p.offsetParent) y += p.offsetTop;
   box.style.marginTop = Math.max(8, Math.min(y, document.body.clientHeight - box.offsetHeight - 8)) + "px";
 }
@@ -208,7 +244,9 @@ function fillFly() {
   if (!got) return closeFly();
   const top = box.querySelector("ul")?.scrollTop || 0;
   box.replaceChildren(...got);
+  const ul = box.querySelector("ul.fly-chats");
   if (top) box.querySelector("ul").scrollTop = top;
+  if (ul) fillRows(ul);
   return true;
 }
 
@@ -258,10 +296,35 @@ function keeps(c, f) {
   return fold(c.title).includes(f) || fold(c.real).includes(f);
 }
 
+// A chat's row starts empty, at its height, and is filled when it comes near
+// the screen (`fillRows`): 300 full ones took 37 MB and most of the start-up.
 function chatRow(c) {
-  const li = el("li", "chat" + (c.unread ? " unread" : "") + (current && current.id === c.id ? " on" : ""));
+  const li = el("li", "chat hollow" + (c.unread ? " unread" : "") + (current && current.id === c.id ? " on" : ""));
   li.setAttribute("role", "option");
+  li.setAttribute("aria-label", c.title);
   li.dataset.id = c.id;
+  li.chat = c;
+  return li;
+}
+
+// the empty rows of `ul` on screen or less than a screen away
+function fillRows(ul) {
+  if (!ul.querySelector(".hollow")) return;
+  const box = ul.getBoundingClientRect();
+  const from = box.top - box.height, to = box.bottom + box.height;
+  const near = [];
+  for (const li of ul.children) {
+    const r = li.getBoundingClientRect();
+    if (r.top > to) break;
+    if (r.bottom >= from && li.classList.contains("hollow")) near.push(li);
+  }
+  near.forEach(fillRow);
+}
+
+function fillRow(li) {
+  const c = li.chat;
+  li.classList.remove("hollow");
+  li.removeAttribute("aria-label");
   const draft = drafts.get(c.id) && !(current && current.id === c.id);
   // the core writes "You: " before your own last message
   const preview = c.preview.startsWith("You: ") ? t("You") + ": " + c.preview.slice(5) : c.preview;
@@ -283,8 +346,13 @@ function chatRow(c) {
   more.appendChild(icon("dots-three"));
   const av = avatar(c.title, c.kind, c.id);
   if (c.kind === "one" && presences.has(c.key)) av.appendChild(badge(presences.get(c.key)));
+  if (li.grip) {
+    const grip = el("span", "grip");
+    grip.title = t("Drag to reorder");
+    grip.appendChild(icon("dots-six-vertical"));
+    li.appendChild(grip);
+  }
   li.append(av, name, el("span", "when", listTime(c.ms)), prev, more);
-  return li;
 }
 
 function sectionOf(id) {
@@ -331,6 +399,7 @@ function drawChats() {
     for (const c of chats) if (keeps(c, f)) frag.appendChild(chatRow(c));
     if (!frag.childNodes.length) frag.appendChild(el("li", "nothing", f || chip ? t("No chats match") : t("No chats yet")));
     ul.replaceChildren(frag);
+    fillRows(ul);
     return;
   }
   for (const { sec, list } of sectionLists()) {
@@ -359,17 +428,15 @@ function drawChats() {
     const grips = LIVE && sec.sort === "custom" && sec.kind !== "recent" && list.length > 1;
     for (const c of list) {
       const row = chatRow(c);
-      if (grips) {
-        const grip = el("span", "grip");
-        grip.title = t("Drag to reorder");
-        grip.appendChild(icon("dots-six-vertical"));
-        row.prepend(grip);
-      }
+      row.grip = grips;
       frag.appendChild(row);
     }
   }
   ul.replaceChildren(frag);
+  fillRows(ul);
 }
+$("chats").addEventListener("scroll", () => fillRows($("chats")), { passive: true });
+window.addEventListener("resize", () => fillRows($("chats")));
 
 // -- a section in your own order: its chats are dragged by their dots. With
 // pointer events: Tauri keeps the page's own drag and drop for files.
@@ -561,7 +628,7 @@ async function setIcon(key, name) {
     if (n) icons[key] = n;
     else delete icons[key];
     drawChats();
-    if (current && current.id === key) $("conv-avatar").replaceWith(Object.assign(avatar(current.title, current.kind, key), { id: "conv-avatar" }));
+    if (current && current.id === key) headAvatar(current);
   };
   show(name);
   try {
@@ -810,7 +877,7 @@ async function openChat(id) {
   $("conv").hidden = false;
   $("conv-title").textContent = c.title;
   drawSub(c);
-  $("conv-avatar").replaceWith(Object.assign(avatar(c.title, c.kind, c.id), { id: "conv-avatar" }));
+  headAvatar(c);
   $("msgs").replaceChildren();
   drawTyping();
   drawToBar(c);
@@ -1114,10 +1181,10 @@ function hitRow(h) {
   const who = el("div", "scard-who");
   const line = el("div", "scard-line");
   line.append(el("span", null, h.row.mine ? t("You") : h.row.sender),
-    el("span", "hit-when", when.toLocaleString(LOCALE, { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }).replace(",", "")));
+    el("span", "hit-when", dateText(when, { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }).replace(",", "")));
   const col = el("div", "scard-col");
   col.append(line, marked(textOf(h.row).replace(/\s+/g, " "), search.q));
-  who.append(avatar(h.row.mine ? window.__TTUYRMSH_MYNAME__ || t("You") : h.row.sender || "?", "one"), col);
+  who.append(avatar(h.row.mine ? window.__TTUYRMSH_MYNAME__ || t("You") : h.row.sender || "?", "one", null, h.row.sender_mri), col);
   li.append(conv, who);
   li.addEventListener("click", () => openHit(h));
   return li;
@@ -1253,7 +1320,7 @@ function itemButton(label, title, run) {
   return b;
 }
 
-const dateLabel = (ms) => new Date(ms).toLocaleString(LOCALE, { weekday: "short", day: "numeric", month: "short", hour: HOUR, minute: "2-digit" });
+const dateLabel = (ms) => dateText(new Date(ms), { weekday: "short", day: "numeric", month: "short", hour: HOUR, minute: "2-digit" });
 
 // -- saved
 // taken away here but still in Teams' list for a few seconds: kept out of it
@@ -2128,7 +2195,7 @@ async function profileCard(mri) {
     x.appendChild(icon("x"));
     x.addEventListener("click", close);
     const top = el("div", "pc-top");
-    const av = avatar(p.name, "one");
+    const av = avatar(p.name, "one", null, mri, true);
     av.classList.add("big");
     if (p.presence) av.appendChild(badge(p.presence));
     const id = el("div", "pc-id");
@@ -2220,7 +2287,7 @@ function membersDialog(c, anchor = $("people-btn")) {
     head.textContent = t("People ({0})", { 0: sorted.length });
     list.replaceChildren(...sorted.map(([mri, name]) => {
       const row = el("button", "mi pp-row");
-      const av = avatar(name || "?", "one");
+      const av = avatar(name || "?", "one", null, mri);
       if (pres[mri]) av.appendChild(badge(pres[mri]));
       const txt = el("span", "lbl");
       txt.appendChild(el("span", "pp-name", name || mri));
@@ -2266,6 +2333,7 @@ function membersDialog(c, anchor = $("people-btn")) {
         }
         toast(t("Added {0}", { 0: picked.map((p) => p.name).join(", ") }));
       }) },
+      ...(hasPicture(c) ? [{ icon: "camera", label: t("Change picture"), act: () => groupPicture(c) }] : []),
       { icon: "pencil-simple", label: t("Rename"), act: () => modal(t("Rename the group"), (card2, close2) => {
         const input = el("input", "field");
         input.value = c.real !== c.title ? "" : c.title;
@@ -2324,7 +2392,7 @@ function pickPeople(title, label, start, done, extra, nobodyOk) {
         if (n !== asked) return;
         found.replaceChildren(...list.filter((p) => !picked.some((x) => x.mri === p.mri)).map((p) => {
           const b = el("button", "mi");
-          b.append(avatar(p.name, "one"), el("span", null, p.name), el("span", "detail", p.detail));
+          b.append(avatar(p.name, "one", null, p.mri), el("span", null, p.name), el("span", "detail", p.detail));
           b.addEventListener("click", () => {
             picked.push(p);
             drawChips();
@@ -2382,7 +2450,7 @@ function drawToBar(c) {
   };
   const drawChips = () => chips.replaceChildren(...c.fresh.people.map((p, i) => {
     const chip = el("span", "chip");
-    chip.append(avatar(p.name, "one"), el("span", null, p.name));
+    chip.append(avatar(p.name, "one", null, p.mri), el("span", null, p.name));
     const x = el("button", "x");
     x.appendChild(icon("x"));
     x.title = t("Remove");
@@ -2407,7 +2475,7 @@ function drawToBar(c) {
         const b = el("button", "mi");
         const txt = el("span", "lbl");
         txt.append(el("span", null, p.name), el("span", "detail", p.detail || ""));
-        b.append(avatar(p.name, "one"), txt);
+        b.append(avatar(p.name, "one", null, p.mri), txt);
         b.addEventListener("mousedown", (e) => e.preventDefault());
         b.addEventListener("click", () => {
           c.fresh.people.push(p);
@@ -2519,7 +2587,7 @@ async function loadMe() {
   if (!LIVE) return;
   const me = window.__TTUYRMSH_ME__;
   $("me").hidden = false;
-  $("me-avatar").replaceWith(Object.assign(avatar(window.__TTUYRMSH_MYNAME__ || t("Me"), "one"), { id: "me-avatar" }));
+  $("me-avatar").replaceWith(Object.assign(avatar(window.__TTUYRMSH_MYNAME__ || t("Me"), "one", null, me), { id: "me-avatar" }));
   myPresence = (await invoke("presence", { mris: [me] }).catch(() => ({})))[me] || null;
   if (typeof sendNotifyPrefs === "function") sendNotifyPrefs(); // settings.js, once loaded
   const d = $("me-dot");
@@ -2569,7 +2637,7 @@ $("me").addEventListener("click", async (e) => {
   const pauseFor = (ms) => () => {
     localStorage.setItem("pausedUntil", String(ms));
     if (typeof sendNotifyPrefs === "function") sendNotifyPrefs();
-    toast(ms ? t("Notifications paused until {0}", { 0: new Date(ms).toLocaleString(LOCALE, { weekday: "short", hour: HOUR, minute: "2-digit" }) }) : t("Notifications back on"));
+    toast(ms ? t("Notifications paused until {0}", { 0: dateText(new Date(ms), { weekday: "short", hour: HOUR, minute: "2-digit" }) }) : t("Notifications back on"));
   };
   const in_ = (min) => Date.now() + min * 60e3;
   const tomorrow = new Date();
@@ -2581,7 +2649,7 @@ $("me").addEventListener("click", async (e) => {
   menu.id = "menu";
   const org = el("div", "mc-org", (myCard && myCard.company) || "");
   const id = el("div", "mc-id");
-  const av = avatar(window.__TTUYRMSH_MYNAME__ || t("Me"), "one");
+  const av = avatar(window.__TTUYRMSH_MYNAME__ || t("Me"), "one", null, window.__TTUYRMSH_ME__);
   av.appendChild(badge(myPresence));
   const who = el("div");
   who.append(el("div", "mc-name", window.__TTUYRMSH_MYNAME__ || ""), el("div", "mc-mail", (myCard && myCard.email) || ""));
@@ -2858,7 +2926,7 @@ async function loadNewer() {
 }
 
 const QUICK = [["like", "👍"], ["heart", "❤️"], ["laugh", "😆"], ["surprised", "😮"], ["sad", "😢"], ["angry", "😠"]];
-const clock = (ms) => new Date(ms).toLocaleTimeString(LOCALE, { hour: HOUR, minute: "2-digit" });
+const clock = (ms) => dateText(new Date(ms), { hour: HOUR, minute: "2-digit" });
 
 // a thread or call event: a quiet line
 // as Teams': its icon where the avatar goes, the time, then the line
@@ -3133,7 +3201,7 @@ function drawCardButtons(conv, m, n, c, card, buttons, fields, hidden) {
 function drawMessage(m, first) {
   const row = el("div", "msg" + (m.mine ? " mine" : "") + (first ? " first" : "") + (m.pending && !m.sent ? " pending" : "") + (m.failed ? " failed" : ""));
   row.msg = m;
-  row.appendChild(avatar(m.sender || "?", "one"));
+  row.appendChild(avatar(m.sender || "?", "one", null, m.sender_mri));
   const b = el("div", "bubble");
   const meta = el("div", "meta");
   if (!m.mine) {
@@ -3171,7 +3239,7 @@ function drawMessage(m, first) {
   // message of the same run shows them only when something is to say
   const col = el("div", "col");
   if (first || meta.querySelector(".ed, .fail")) col.appendChild(meta);
-  b.title = new Date(m.ms).toLocaleString(LOCALE, { weekday: "short", day: "numeric", month: "short", hour: HOUR, minute: "2-digit" });
+  b.title = dateText(new Date(m.ms), { weekday: "short", day: "numeric", month: "short", hour: HOUR, minute: "2-digit" });
   const body = el("div", "body");
   if (m.deleted) body.appendChild(el("span", "deleted", t("This message has been deleted.")));
   else body.innerHTML = m.html; // sanitized in Rust (ammonia); CSP forbids inline script
@@ -3188,13 +3256,7 @@ function drawMessage(m, first) {
   // a bot's card answered here (a poll): as the bot shows it to you, with
   // its choices and buttons; the text version until then
   if (LIVE && m.card_ask && !m.deleted) cardsInto(body, current.id, m);
-  for (const f of m.files || []) {
-    const card = el("button", "file");
-    card.title = f.url ? t("Download and open") : t("No link to this file");
-    card.append(icon("paperclip"), el("span", "fname", f.name), el("span", "fkind", (f.kind || "").toUpperCase()));
-    card.addEventListener("click", () => openFile(f));
-    b.appendChild(card);
-  }
+  for (const f of m.files || []) b.appendChild(f.preview ? filePic(f) : fileCard(f));
   let reacts = null;
   if (m.reactions.length) {
     const r = el("div", "reacts");
@@ -3239,10 +3301,10 @@ function forwardHeads(body, forwards) {
         profileCard(f.mri);
       });
     }
-    head.append(icon("arrow-bend-up-right"), avatar(name, "one"), who);
+    head.append(icon("arrow-bend-up-right"), avatar(name, "one", null, f.mri), who);
     if (f.ms) {
       const d = new Date(f.ms);
-      head.appendChild(el("span", "at", d.toLocaleDateString(LOCALE, { day: "2-digit", month: "2-digit", year: "numeric" }) + " " + clock(f.ms)));
+      head.appendChild(el("span", "at", dateText(d, { day: "2-digit", month: "2-digit", year: "numeric" }) + " " + clock(f.ms)));
     }
     q.prepend(head);
   });
@@ -3394,7 +3456,7 @@ function countReminders() {
 }
 
 function remindItems(m) {
-  const at = (ms) => () => act(t("I'll remind you {0}", { 0: new Date(ms).toLocaleString(LOCALE, { weekday: "short", hour: HOUR, minute: "2-digit" }) }), "remind", { conv: current.id, id: String(m.id), atMs: ms }, () => {
+  const at = (ms) => () => act(t("I'll remind you {0}", { 0: dateText(new Date(ms), { weekday: "short", hour: HOUR, minute: "2-digit" }) }), "remind", { conv: current.id, id: String(m.id), atMs: ms }, () => {
     remindersOpen++;
     remindIds.add(String(m.id));
     redrawMsg(m);
@@ -3443,6 +3505,35 @@ function copy(text) {
   toast(ok ? t("Copied") : t("Couldn't copy"));
 }
 
+function fileCard(f) {
+  const card = el("button", "file");
+  card.title = f.url ? t("Download and open") : t("No link to this file");
+  card.append(icon("paperclip"), el("span", "fname", f.name), el("span", "fkind", (f.kind || "").toUpperCase()));
+  card.addEventListener("click", () => openFile(f));
+  return card;
+}
+// an image sent as a file: Teams' reduced copy in its place, the file
+// itself on a click; the card if the copy doesn't come
+function filePic(f) {
+  const [src, size] = f.preview;
+  const b = el("button", "filepic");
+  b.title = f.name;
+  const img = el("img");
+  img.alt = f.name;
+  img.loading = "lazy";
+  img.decoding = "async";
+  if (size) {
+    // as big as it shows, so the chat doesn't jump when it comes
+    const k = Math.min(1, 240 / size[1], 360 / size[0]);
+    img.style.width = `${Math.round(size[0] * k)}px`;
+    img.style.height = `${Math.round(size[1] * k)}px`;
+  }
+  img.addEventListener("error", () => b.replaceWith(fileCard(f)));
+  img.src = src;
+  b.appendChild(img);
+  b.addEventListener("click", () => openFile(f));
+  return b;
+}
 function openFile(f) {
   if (!f.url) return toast(t("No link to this file"));
   toast(t("Downloading {0}…", { 0: f.name }));
@@ -3518,6 +3609,117 @@ document.addEventListener("keydown", (e) => {
     row.click();
   }
 }, true);
+
+// ---- a group's picture, as Teams' "Change avatar" -----------------------------------
+
+// a group chat; a meeting's chat keeps the meeting's
+const hasPicture = (c) => c && c.kind === "group" && /@thread\.v2$/.test(c.id) && !c.id.startsWith("19:meeting_");
+function headAvatar(c) {
+  const a = Object.assign(avatar(c.title, c.kind, c.id), { id: "conv-avatar" });
+  if (LIVE && hasPicture(c)) {
+    a.classList.add("changeable");
+    a.title = t("Change picture");
+    a.setAttribute("role", "button");
+    const cam = el("span", "cam");
+    cam.appendChild(icon("camera"));
+    a.appendChild(cam);
+    a.addEventListener("click", () => groupPicture(c));
+  }
+  $("conv-avatar").replaceWith(a);
+}
+let pictureChoices = null;
+// the lavender of Teams' own pictures, behind an emoji
+const EMOJI_BACK = [232, 235, 250];
+async function groupPicture(c) {
+  if (!pictureChoices) pictureChoices = await invoke("group_picture_choices").catch(() => null);
+  modal(t("Group picture"), (card, close) => {
+    card.classList.add("gpic");
+    const x = el("button", "gpic-x");
+    x.title = t("Close");
+    x.appendChild(icon("x"));
+    x.addEventListener("click", close);
+    const preview = el("div", "gpic-preview");
+    const grid = el("div", "gpic-grid");
+    const save = el("button", "btn primary", t("Save"));
+    save.disabled = true;
+    let chosen = null;
+    const big = (src) => {
+      const a = el("div", "avatar big");
+      if (src) putPhoto(a, src);
+      return a;
+    };
+    const emojiFace = (e) => {
+      const a = el("div", "avatar big gpic-emoji");
+      a.style.background = `rgb(${EMOJI_BACK.join(",")})`;
+      a.appendChild(emojiImg(e[0], e[1]));
+      return a;
+    };
+    const choose = (b, choice, face) => {
+      chosen = choice;
+      for (const o of grid.children) o.classList.toggle("on", o === b);
+      preview.replaceChildren(face());
+      save.disabled = !choice;
+    };
+    const present = () => Object.assign(avatar(c.title, c.kind, c.id), { className: "avatar big" });
+    const mine = el("button", "gpic-opt on");
+    mine.title = t("Current picture");
+    mine.appendChild(avatar(c.title, c.kind, c.id));
+    mine.addEventListener("click", () => choose(mine, null, present));
+    grid.appendChild(mine);
+    for (const [file, name, src] of pictureChoices || []) {
+      const b = el("button", "gpic-opt");
+      b.title = t(name);
+      const img = el("img");
+      img.alt = t(name);
+      img.loading = "lazy";
+      img.src = src;
+      b.appendChild(img);
+      b.addEventListener("click", () => choose(b, { illustration: file }, () => big(src)));
+      grid.appendChild(b);
+    }
+    preview.appendChild(present());
+    const row = el("div", "gpic-row");
+    const up = el("button", "gpic-act");
+    up.title = t("Upload an image from your computer. For the best result, choose an image of at least 1600 x 1600 px. Maximum size 4 MB.");
+    up.append(icon("upload-simple"), el("span", null, t("Upload")));
+    up.addEventListener("click", async () => {
+      try {
+        const src = await invoke("pick_group_picture");
+        if (src) choose(null, { picked: src }, () => big(src));
+      } catch (e) {
+        toast(String(e));
+      }
+    });
+    const emo = el("button", "gpic-act");
+    emo.title = t("Choose an emoji for the group's picture");
+    emo.append(icon("smiley"), el("span", null, t("Emoji")));
+    emo.addEventListener("click", async () => {
+      await emojiPicker(emo, (e) => {
+        if (e[5]) return toast(t("Only Teams' own emoji can be the picture")); // the organization's own
+        choose(null, { emoji: { id: e[0], background: EMOJI_BACK } }, () => emojiFace(e));
+      });
+      const pop = $("menu");
+      if (pop) pop.style.zIndex = 31; // over this dialog
+    });
+    save.addEventListener("click", async () => {
+      save.disabled = true;
+      save.textContent = t("Saving…");
+      try {
+        c.picture = await invoke("set_group_picture", { conv: c.id, choice: chosen });
+        close();
+        toast(t("Picture changed"));
+        if (current && current.id === c.id) headAvatar(current);
+        drawChats();
+      } catch (e) {
+        toast(String(e));
+        save.textContent = t("Save");
+        save.disabled = false;
+      }
+    });
+    row.append(up, emo, el("span", "grow"), save);
+    card.append(x, preview, el("div", "sep"), grid, row);
+  });
+}
 
 function closeMenu() {
   $("menu")?.remove();
@@ -3599,7 +3801,7 @@ function forwardDialog(m) {
     const drawChips = () => {
       chips.replaceChildren(...picked.map((p, i) => {
         const chip = el("span", "chip");
-        chip.append(avatar(name(p), p.chat ? p.chat.kind : "one", p.chat?.id), el("span", null, name(p)));
+        chip.append(avatar(name(p), p.chat ? p.chat.kind : "one", p.chat?.id, p.person?.mri), el("span", null, name(p)));
         const x = el("button", "x", "×");
         x.title = t("Remove");
         x.addEventListener("click", (e) => {
@@ -3623,7 +3825,7 @@ function forwardDialog(m) {
       const b = el("button", "mi");
       const txt = el("span", "lbl");
       txt.append(el("span", null, title), el("span", "detail", detail || ""));
-      b.append(avatar(title, kind, p.chat?.id), txt);
+      b.append(avatar(title, kind, p.chat?.id, p.person?.mri), txt);
       b.addEventListener("mousedown", (e) => e.preventDefault());
       b.addEventListener("click", () => add(p));
       return b;
@@ -3775,7 +3977,7 @@ $("msgs").addEventListener("click", (e) => {
   invoke("open_image", { full: img.dataset.full }).catch((err) => toast(t("Couldn't open it: {0}", { 0: err })));
 });
 $("msgs").addEventListener("error", (e) => {
-  if (e.target.tagName !== "IMG" || e.target.matches(".emoji")) return; // emoji.js has those
+  if (e.target.tagName !== "IMG" || e.target.matches(".emoji") || e.target.closest(".filepic")) return; // emoji.js and filePic have those
   if (BENCH) invoke("ready", { what: "image failed", at: Date.now() });
   e.target.replaceWith(el("span", "imgph", t("Image unavailable")));
 }, true);
@@ -3902,6 +4104,7 @@ window.addEventListener("focus", () => {
 listen("push", ({ payload: up }) => {
   $("offline").hidden = up;
   pushUp = up;
+  if (up) noPhoto.clear(); // what failed offline may come now
   if (BENCH && up) invoke("ready", { what: "push up", at: Date.now() });
 });
 
@@ -3921,6 +4124,50 @@ for (const ev of ["keydown", "mousedown", "wheel", "focus"]) {
 }
 
 // someone calling us: a banner while it rings; answering is in Teams web
+// ---- "Meeting started": the bar across the top, as Teams' ---------------------------
+
+// meetings whose call is on, by chat; the ones closed by their start
+const meetingsOn = new Map();
+const meetbarClosed = new Set();
+const MEETING_ON_MS = 4 * 3600e3; // as Rust's: the end may never come
+function drawMeetbar() {
+  for (const [k, m] of meetingsOn) if (Date.now() - m.at > MEETING_ON_MS) meetingsOn.delete(k);
+  const m = [...meetingsOn.values()].filter((x) => !meetbarClosed.has(x.conv + x.at)).sort((a, b) => b.at - a.at)[0];
+  const bar = $("meetbar");
+  bar.hidden = !m;
+  document.body.classList.toggle("meeting-on", !!m);
+  if (!m) return;
+  bar.meeting = m;
+  $("meetbar-title").textContent = t("Meeting started: {0}", { 0: m.title });
+  $("meetbar-title").title = t("Open the meeting's chat");
+}
+$("meetbar-title").addEventListener("click", () => openChat($("meetbar").meeting.conv));
+$("meetbar-join").textContent = t("Join");
+$("meetbar-join").addEventListener("click", () => {
+  const m = $("meetbar").meeting;
+  invoke("join", { conv: m.conv }).catch((e) => toast(t("Couldn't join: {0}", { 0: e })));
+  meetbarClosed.add(m.conv + m.at); // as Teams: joining puts it away
+  drawMeetbar();
+});
+$("meetbar-x").title = t("Close");
+$("meetbar-x").addEventListener("click", () => {
+  const m = $("meetbar").meeting;
+  meetbarClosed.add(m.conv + m.at);
+  drawMeetbar();
+});
+listen("meeting_call", ({ payload: m }) => {
+  if (m.on) meetingsOn.set(m.conv, m);
+  else meetingsOn.delete(m.conv);
+  drawMeetbar();
+});
+if (LIVE) {
+  invoke("meetings_on").then((list) => {
+    for (const m of list) if (!meetingsOn.has(m.conv)) meetingsOn.set(m.conv, m);
+    drawMeetbar();
+  }).catch(() => {});
+  setInterval(drawMeetbar, 60e3);
+}
+
 listen("ring", ({ payload: { name, video, conv } }) => {
   toast(video ? t("📞 {0} is calling you (video): answer in Teams", { 0: name }) : t("📞 {0} is calling you: answer in Teams", { 0: name }));
   const tt = $("toast");
@@ -4308,9 +4555,9 @@ function mentionPopup() {
   const pop = el("div", "menu mention-pop");
   pop.id = "mention-pop";
   pop.appendChild(el("div", "mention-h", t("Suggestions")));
-  list.forEach(([, name, real], i) => {
+  list.forEach(([mri, name, real], i) => {
     const b = el("button", "mi" + (i === 0 ? " sel" : ""));
-    b.append(avatar(real, "one"), el("span", null, real));
+    b.append(avatar(real, "one", null, mri), el("span", null, real));
     if (name !== real) b.appendChild(el("span", "detail", name)); // what you call them, only here
     b.addEventListener("mousedown", (e) => {
       e.preventDefault();
@@ -4563,8 +4810,8 @@ $("context-x").addEventListener("click", () => {
 let schedAt = 0;      // when what is in the box goes, if set
 let schedEdit = null; // the scheduled message the box is changing
 
-const longDay = (ms) => new Date(ms).toLocaleDateString(LOCALE, { weekday: "long", day: "numeric", month: "short" });
-const hm = (ms) => new Date(ms).toLocaleTimeString(LOCALE, { hour: HOUR, minute: "2-digit" });
+const longDay = (ms) => dateText(new Date(ms), { weekday: "long", day: "numeric", month: "short" });
+const hm = (ms) => dateText(new Date(ms), { hour: HOUR, minute: "2-digit" });
 
 function drawSched() {
   $("sched-bar").hidden = !schedAt;
@@ -4627,9 +4874,9 @@ function schedPopover() {
     prev.disabled = month <= new Date(today.getFullYear(), today.getMonth(), 1);
     prev.addEventListener("click", () => { month = new Date(month.getFullYear(), month.getMonth() - 1, 1); drawCal(); });
     next.addEventListener("click", () => { month = new Date(month.getFullYear(), month.getMonth() + 1, 1); drawCal(); });
-    head.append(prev, el("span", null, month.toLocaleDateString(LOCALE, { month: "long", year: "numeric" })), next);
+    head.append(prev, el("span", null, dateText(month, { month: "long", year: "numeric" })), next);
     const grid = el("div", "sp-grid");
-    for (let k = 0; k < 7; k++) grid.appendChild(el("span", "sp-wd", new Date(2023, 0, 1 + k).toLocaleDateString(LOCALE, { weekday: "narrow" })));
+    for (let k = 0; k < 7; k++) grid.appendChild(el("span", "sp-wd", dateText(new Date(2023, 0, 1 + k), { weekday: "narrow" })));
     for (let k = 0; k < month.getDay(); k++) grid.appendChild(el("span"));
     for (let d = new Date(month); d.getMonth() === month.getMonth(); d.setDate(d.getDate() + 1)) {
       const b = el("button", "sp-d" + (sameDay(d, day) ? " on" : "") + (sameDay(d, today) ? " today" : ""), String(d.getDate()));
@@ -4765,7 +5012,7 @@ async function sendNow(atMs) {
   if (atMs) {
     try {
       await invoke("send", { conv: chat.id, html: raw, people, cmid, reply, attachments: [...images, ...files], atMs });
-      toast(t("Scheduled for {0}", { 0: new Date(atMs).toLocaleString(LOCALE, { weekday: "short", hour: HOUR, minute: "2-digit" }) }));
+      toast(t("Scheduled for {0}", { 0: dateText(new Date(atMs), { weekday: "short", hour: HOUR, minute: "2-digit" }) }));
       loadScheduled();
     } catch (e) {
       toast(t("Couldn't schedule: {0}", { 0: e }));

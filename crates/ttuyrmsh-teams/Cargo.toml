@@ -17,6 +17,8 @@ chrono.workspace = true
 dirs.workspace = true
 flate2.workspace = true
 futures-util.workspace = true
+# a group's picture: read a PNG or JPEG, write a small JPEG
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 pulldown-cmark.workspace = true
 rand.workspace = true
 reqwest.workspace = true

@@ -396,6 +396,39 @@ pub fn key_for(emoji: &str, name: &str) -> String {
     format!("{}_{name}", hex.join("_"))
 }
 
+/// Whether Teams knows this key: its catalog (a skin tone on one that has
+/// them), the code point keys, the names it sends, or the quick ones.
+pub fn is_teams_key(key: &str) -> bool {
+    let (base, tone) = match key.rsplit_once("-tone") {
+        Some((b, t)) if matches!(t, "1" | "2" | "3" | "4" | "5") => (b, true),
+        _ => (key, false),
+    };
+    catalog().get(base).is_some_and(|(_, toned)| *toned || !tone)
+        || (!tone && (KNOWN_KEYS.contains(&base) || SEND_AS.contains(&base) || QUICK.iter().any(|(k, _)| *k == base)))
+}
+
+/// The key to send for what someone asked for: an emoji, a key Teams knows,
+/// or a common name ("eyes", "fire", "rocket"); nothing for a word Teams
+/// would not show.
+pub fn key_of(asked: &str) -> Option<String> {
+    let asked = asked.trim();
+    if asked.is_empty() {
+        return None;
+    }
+    // newer emoji come as code points before the catalog has them
+    if is_teams_key(asked) || code_points(asked).is_some() {
+        return Some(asked.to_string());
+    }
+    let word = asked.trim_matches(':').to_ascii_lowercase();
+    if let Some((_, emoji)) = NAMED.iter().find(|(k, _)| *k == word) {
+        return Some(key_for(emoji, &word));
+    }
+    if word.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+        return is_teams_key(&word).then_some(word);
+    }
+    Some(key_for(asked, ""))
+}
+
 /// Same emoji, whatever the presentation selector.
 pub fn same_emoji(a: &str, b: &str) -> bool {
     a.replace('\u{fe0f}', "") == b.replace('\u{fe0f}', "")
@@ -427,6 +460,21 @@ mod tests {
         assert_eq!(key_for("🦀", "crab"), "1f980_crab");
         assert_eq!(key_for("‼️", "double exclamation mark"), "203c_doubleexclamationmark");
         assert_eq!(emoji_for(&key_for("🦀", "crab")), "🦀");
+    }
+
+    #[test]
+    fn only_keys_teams_knows() {
+        // "eyes" is a name, not a key: Teams shows nothing for it
+        assert!(!is_teams_key("eyes"));
+        assert!(is_teams_key("1f440_eyes") && is_teams_key("like") && is_teams_key("heart") && is_teams_key("yes-tone4"));
+        assert_eq!(key_of("eyes").as_deref(), Some("1f440_eyes"));
+        assert_eq!(key_of(":eyes:").as_deref(), Some("1f440_eyes"));
+        assert_eq!(key_of("👀").as_deref(), Some("1f440_eyes"));
+        assert_eq!(key_of("like").as_deref(), Some("like"));
+        assert_eq!(key_of("rocket").as_deref(), Some("launch"));
+        assert_eq!(key_of("1fae9_facewithbagsundereyes").as_deref(), Some("1fae9_facewithbagsundereyes"));
+        assert_eq!(key_of("nosuchthing"), None);
+        assert_eq!(key_of(" "), None);
     }
 
     #[test]
