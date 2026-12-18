@@ -474,6 +474,13 @@ fn emoji_row(e: &Emoji) -> EmojiRow {
     (e.id.clone(), e.glyph.clone(), e.name.clone(), e.code.clone(), e.tones)
 }
 
+/// Teams' keys for emoji ids kept by an older picker (`eyes` -> `1f440_eyes`);
+/// the organization's own (`name;id`) and unknown ones stay.
+#[tauri::command]
+pub fn emoji_keys(ids: Vec<String>) -> Vec<String> {
+    ids.into_iter().map(|id| if id.contains(';') { id } else { ttuyrmsh_core::reactions::key_of(&id).unwrap_or(id) }).collect()
+}
+
 /// The picker's groups, by name.
 #[tauri::command]
 pub async fn emoji_groups(h: AppHandle, lang: String) -> Vec<String> {
@@ -858,6 +865,9 @@ pub(crate) async fn client_of(h: &AppHandle) -> Result<(Arc<Backend>, ChatClient
 #[tauri::command]
 pub async fn react(h: AppHandle, conv: String, id: String, key: String, add: bool) -> Result<(), String> {
     let (b, c) = client_of(&h).await?;
+    // a name kept from before (the picker's recents had "eyes" for 1f440_eyes);
+    // taking one back goes by the key it has
+    let key = if key.contains(';') || !add { key } else { ttuyrmsh_core::reactions::key_of(&key).unwrap_or(key) };
     c.react(&conv, &id, &key, add).await.map_err(err)?;
     b.wake.notify_one();
     Ok(())

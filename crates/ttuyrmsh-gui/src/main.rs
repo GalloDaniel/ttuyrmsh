@@ -777,6 +777,7 @@ fn main() {
             live::emoji_groups,
             live::emoji_group,
             live::emoji_find,
+            live::emoji_keys,
             live::custom_emoji,
             live::link_preview,
             live::active,
