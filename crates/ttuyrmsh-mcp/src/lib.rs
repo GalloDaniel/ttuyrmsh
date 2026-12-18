@@ -131,11 +131,8 @@ impl Server {
                 let chat = self.resolve(s("chat").ok_or_else(|| anyhow!("chat is required"))?).await?;
                 let id = s("message_id").ok_or_else(|| anyhow!("message_id is required"))?;
                 let reaction = s("reaction").unwrap_or("like");
-                let key = if reaction.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
-                    reaction.to_string()
-                } else {
-                    reactions::key_for(reaction, "")
-                };
+                // a name such as "eyes" is not a key Teams knows: it would be a reaction nobody sees
+                let key = reactions::key_of(reaction).ok_or_else(|| anyhow!("unknown reaction {reaction:?}: give an emoji or a Teams reaction name"))?;
                 let remove = args["remove"].as_bool().unwrap_or(false);
                 self.client().await?.react(&chat, id, &key, !remove).await?;
                 Ok(json!({ "chat": chat, "message_id": id, "reaction": key, "added": !remove }))
